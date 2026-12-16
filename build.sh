@@ -1,7 +1,9 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}"
-export MACOSX_DEPLOYMENT_TARGET=14.0
+MACOSX_DEPLOYMENT_TARGET="$(plutil -extract LSMinimumSystemVersion raw Info.plist)"
+export MACOSX_DEPLOYMENT_TARGET
+swiftTarget="arm64-apple-macos${MACOSX_DEPLOYMENT_TARGET}"
 mkdir -p .build
 # Pin the public certificate fingerprint. Never generate a replacement identity
 # or fall back to ad-hoc signing during an update.
@@ -26,7 +28,7 @@ esac
 # Build a clean bundle, including when upgrading a test copy that contained CEF.
 if [[ -d "$out" ]]; then mv "$out" "$(mktemp -d .build/prior-build.XXXXXX)/bundle"; fi
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
-swiftc -module-cache-path .build/modules Sources/*.swift KeyService/Protocol.swift "${flags[@]}" -o "$out/Contents/MacOS/Nook"
+swiftc -target "$swiftTarget" -module-cache-path .build/modules Sources/*.swift KeyService/Protocol.swift "${flags[@]}" -o "$out/Contents/MacOS/Nook"
 cp Info.plist "$out/Contents/"
 cp UI/* "$out/Contents/Resources/"
 if [[ "$bundleID" == local.nook.test ]]; then
@@ -58,13 +60,14 @@ candidate="$priorApp/Contents/XPCServices/NookKeys.xpc"
 if [[ "$bundleID" == local.nook.test ]]; then candidate="$cache/NookKeys.xpc"; fi
 mkdir -p "$serviceRoot"
 if [[ -d "$candidate" ]] && /usr/bin/codesign --verify --strict -R="identifier \"$serviceID\" and certificate leaf = H\"$identity\"" "$candidate" && \
-    [[ "$(plutil -extract NookSourceDigest raw "$candidate/Contents/Info.plist")" == "$digest" ]]; then
+    [[ "$(plutil -extract NookSourceDigest raw "$candidate/Contents/Info.plist")" == "$digest" ]] && \
+    [[ "$(vtool -arch arm64 -show-build "$candidate/Contents/MacOS/NookKeys" 2>/dev/null | awk '$1 == "minos" {print $2}')" == "$MACOSX_DEPLOYMENT_TARGET" ]]; then
   ditto "$candidate" "$service"
 else
   mkdir -p "$service/Contents/MacOS"
   serviceFlags=()
   if [[ "$bundleID" == local.nook.test ]]; then serviceFlags=(-D TESTING); fi
-  swiftc -module-cache-path .build/modules KeyService/*.swift "${serviceFlags[@]}" -o "$service/Contents/MacOS/NookKeys"
+  swiftc -target "$swiftTarget" -module-cache-path .build/modules KeyService/*.swift "${serviceFlags[@]}" -o "$service/Contents/MacOS/NookKeys"
   cp KeyService/Info.plist "$service/Contents/"
   plutil -replace CFBundleIdentifier -string "$serviceID" "$service/Contents/Info.plist"
   plutil -insert NookSourceDigest -string "$digest" "$service/Contents/Info.plist"
