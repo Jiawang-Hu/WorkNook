@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 480" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="beam" x1=".05" y1=".72" x2=".95" y2=".31">
+      <stop stop-color="#45ecff"/><stop offset=".37" stop-color="#5aafff"/>
+      <stop offset=".76" stop-color="#859cff"/><stop offset="1" stop-color="#b4baff"/>
+    </linearGradient>
+    <linearGradient id="flank" x1=".33" y1=".24" x2=".54" y2=".59">
+      <stop stop-color="#3278ff" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#316bfd" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk" x2=".66" y2=".1">
+      <stop stop-color="#86faff" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".3"/>
+    </linearGradient>
+    <filter id="wide" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="38"/></filter>
+    <filter id="halo" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="15"/></filter>
+    <filter id="edge" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="5"/></filter>
+    <path id="arc" d="M-30 337C48 330 125 219 249 190"/>
+  </defs>
+  <path fill="url(#flank)" d="M-30 337C48 330 125 219 249 190V510H-30Z"/>
+  <g fill="none">
+    <use href="#arc" filter="url(#wide)" stroke="url(#beam)" stroke-width="98" opacity=".7"/>
+    <use href="#arc" filter="url(#halo)" stroke="url(#beam)" stroke-width="39"/>
+    <use href="#arc" filter="url(#edge)" stroke="#fff" stroke-opacity=".84" stroke-width="6"/>
+    <use href="#arc" stroke="#fff" stroke-width="1.6"/>
+  </g>
+  <path fill="url(#silk)" d="M-30 337C16 333 61 293 117 256C61 322 23 359-30 393Z"/>
+</svg>

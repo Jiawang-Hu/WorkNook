@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 900" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="sky" x2="0.75" y2="1">
+      <stop stop-color="#e6edff"/>
+      <stop offset=".49" stop-color="#d9e5ff"/>
+      <stop offset=".85" stop-color="#f5f7ff"/>
+      <stop offset="1" stop-color="#dce5ff"/>
+    </linearGradient>
+    <radialGradient id="haze">
+      <stop stop-color="#fff" stop-opacity=".93"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glacier" x1=".5" x2=".72" y2=".93">
+      <stop stop-color="#adcaff"/>
+      <stop offset=".5" stop-color="#c9dbff"/>
+      <stop offset=".8" stop-color="#eae8ff"/>
+      <stop offset="1" stop-color="#fdfbff"/>
+    </linearGradient>
+    <radialGradient id="rose" cx=".9" cy=".72" r=".55">
+      <stop stop-color="#fffafd"/>
+      <stop offset=".62" stop-color="#f3dffb" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#e5dfff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="near" x1="0" y1=".4" x2="1" y2=".6">
+      <stop stop-color="#dce8ff"/>
+      <stop offset=".54" stop-color="#bad1ff"/>
+      <stop offset="1" stop-color="#dee7ff"/>
+    </linearGradient>
+    <linearGradient id="dusk" x1=".52" x2=".8" y2=".98">
+      <stop stop-color="#f7dcef"/>
+      <stop offset=".44" stop-color="#e2cdfa"/>
+      <stop offset="1" stop-color="#aac4ff"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".2" y1=".3" x2=".92" y2=".5">
+      <stop stop-color="#b6c8ff" stop-opacity=".74"/>
+      <stop offset="1" stop-color="#f7efff" stop-opacity=".06"/>
+    </linearGradient>
+    <path id="far" d="M0 425C190 586 349 675 562 562S841 334 960 203V900H0Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H960V900H0Z"/>
+  <ellipse cx="418" cy="608" rx="640" ry="535" fill="url(#haze)"/>
+  <use href="#far" fill="url(#glacier)"/>
+  <use href="#far" fill="url(#rose)"/>
+  <ellipse cx="843" cy="644" rx="265" ry="220" fill="url(#haze)"/>
+  <path fill="url(#near)" d="M0 719C139 733 196 858 332 900H0Z"/>
+  <path fill="url(#dusk)" d="M302 900C399 843 495 764 641 782C805 803 809 649 960 632V900Z"/>
+  <path fill="url(#ice)" d="M302 900C399 843 495 764 641 782C788 802 813 670 931 639C849 670 802 828 615 900Z"/>
+</svg>

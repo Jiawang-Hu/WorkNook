@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>WorkNook</string>
+<key>CFBundleDisplayName</key><string>WorkNook</string>
+<key>CFBundleExecutable</key><string>Nook</string>
+<key>CFBundleIdentifier</key><string>local.nook.workspace</string>
+<key>CFBundleVersion</key><string>44</string>
+<key>CFBundleShortVersionString</key><string>1.16.2</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Nook.icns</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>WorkNook 在网页使用通行密钥登录时，可能需要通过蓝牙与附近的手机或安全密钥通信，以完成身份验证。</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSMultipleInstancesProhibited</key><true/>
+<key>NSHumanReadableCopyright</key><string>WorkNook · 2026</string>
+</dict></plist>

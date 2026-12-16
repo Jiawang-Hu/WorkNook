@@ -1,0 +1,268 @@
+// Unit tests only. No native app, network, clipboard or user data.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+import test from 'node:test'
+
+function fixture({failSave=false,provider}={}){
+ const events=[]
+ const fields={
+  '#dialog':{dataset:{fillOrigin:'https://accounts.google.com'}},
+  '#user':{value:'unit@example.com',focus(){}},'#pass':{value:'test secret'},
+  '#name':{value:'Work'},'#restore':{checked:false},
+  '#url':provider==='custom'?{value:'https://mail.example.com'}:undefined,
+  '#mailboxSuffix':{textContent:''},
+  '.provider[aria-pressed=true]':provider&&{dataset:{id:provider}}
+ }
+ async function postMessage(msg){
+  if(msg.action==='load')return new Promise(()=>{}) // skip desktop startup
+  events.push(msg)
+  if(msg.action==='restoreInput')return true
+  if(msg.action==='save'&&failSave)throw Error('save failed')
+  if(msg.action==='fillLogin')return 0 // no matching field
+ }
+ const ctx=vm.createContext({URL,crypto:{randomUUID},window:{webkit:{messageHandlers:{desktop:{postMessage}}}},
+  document:{querySelector:s=>fields[s],addEventListener(){},createElement(tag){
+   assert.equal(tag,'input')
+   return {get validity(){
+    assert.equal(this.type,'email')
+    return {valid:!this.value||/^[^@\s]+@[^@\s]+$/.test(this.value)}
+   }}
+  }},setTimeout:()=>0})
+ for(const file of ['icons','login','tabs','app']){
+  vm.runInContext(readFileSync(new URL('../UI/'+file+'.js',import.meta.url),'utf8'),ctx)
+ }
+ const model=vm.runInContext(`(()=>{
+   db={items:[{type:'mail',id:'a',url:providers.Gmail,name:'Work',restore:false,detectedAccount:'old@example.com'},
+              {type:'mail',id:'b',url:providers.Gmail,user:'other@example.com',pass:'other'}]}
+   selection.mail='a'
+   render=()=>{webID=selection.mail}
+   dismiss=()=>{}
+   notify=()=>{}
+   dialog=()=>{}
+   return {current,loginSummary,updateMailIdentity,saveMailbox,showMailboxSuffix,focusLocalField,submit:()=>submit(current()),
+           edit:()=>editor(current()),copy:key=>run('copy',{dataset:{key}})}
+ })()`,ctx)
+ return {model,events,fields,document:ctx.document,ctx}
+}
+
+test('startup dispatches every eligible page without timers or waiting for the first reply',async()=>{
+ const {ctx,events}=fixture()
+ ctx.recent={mail:['active','removed','disabled','sample','latest','older'],
+  account:'work',project:'site',open:{work:true,personal:false,site:true}}
+ let release
+ ctx.window.webkit.messageHandlers.desktop.postMessage=msg=>{
+  assert.equal(msg.action,'warmPage')
+  assert.ok(!('pass' in msg)&&!('user' in msg))
+  events.push(msg.value)
+  if(!release)return new Promise(resolve=>{release=resolve})
+  return Promise.resolve(true)
+ }
+ const started=vm.runInContext(`
+  webID='active'
+  db.items=['active','first','older','latest','disabled','sample'].map(id=>({
+   id,type:'mail',url:providers.Gmail,restore:id!=='disabled',sample:id==='sample'
+  }))
+  db.items.push({id:'personal',type:'account',url:'https://personal.test'},
+                {id:'work',type:'account',url:'https://work.test',pass:'secret'},
+                {id:'empty',type:'project'},{id:'site',type:'project',url:'https://site.test'})
+  warmPages(recent)
+ `,ctx)
+ assert.deepEqual(events,['latest','work','site','older','personal','first'])
+ release(true)
+ await started
+ assert.equal(vm.runInContext("lastTab('work').id",ctx),'work')
+ assert.equal(vm.runInContext("tabsFor('personal')[0].selected",ctx),false)
+ events.length=0
+ await vm.runInContext(`
+  db.items.find(r=>r.id==='older').restore=false
+  db.items=db.items.filter(r=>r.type==='mail')
+  warmPages(recent)
+ `,ctx)
+ assert.deepEqual(events,['latest','first'])
+})
+
+test('resuming a hidden launch skips closed tabs and stops under memory pressure',async()=>{
+ const {ctx,events}=fixture()
+ ctx.window.webkit.messageHandlers.desktop.postMessage=async msg=>{
+  events.push(msg.value)
+  return events.length<=2?'hidden':'stop'
+ }
+ ctx.setTimeout=resolve=>{
+  vm.runInContext("tabGroups.delete('work')",ctx)
+  resolve()
+ }
+ await vm.runInContext(`
+  db.items.push({id:'work',type:'account',url:'https://work.test'})
+  warmPages({mail:[],open:{work:true}})
+ `,ctx)
+ assert.deepEqual(events,['b','work','b'])
+})
+
+test('local field requests focus repair only when the document has lost keyboard focus',async()=>{
+ const {model,events,document}=fixture()
+ let count=0
+ const field={isConnected:true,focus(){count++; document.activeElement=this}}
+ document.hasFocus=()=>true
+ await model.focusLocalField(field)
+ await model.focusLocalField(field)
+ assert.equal(count,1)
+ assert.equal(events.length,0)
+ document.hasFocus=()=>false
+ document.body={}
+ const recovery=model.focusLocalField(field)
+ document.activeElement=document.body
+ await recovery
+ assert.deepEqual(events.map(event=>event.action),['restoreInput'])
+ assert.equal(count,2)
+ assert.equal(document.activeElement,field)
+})
+
+test('delayed focus acknowledgement respects field changes and dialog dismissal',async()=>{
+ const {model,document,fields}=fixture()
+ document.hasFocus=()=>false
+ document.body={}
+ const field={isConnected:true,focus(){assert.fail('stale callback stole focus')}}
+ document.activeElement=field
+ const first=model.focusLocalField(field)
+ document.activeElement=fields['#pass']
+ await first
+ assert.equal(document.activeElement,fields['#pass'])
+ document.activeElement=field
+ const second=model.focusLocalField(field)
+ field.isConnected=false
+ document.activeElement=document.body
+ await second
+ assert.equal(document.activeElement,document.body)
+})
+
+test('when WebKit drops both fields during rapid clicks only the last one is restored',async()=>{
+ const {model,document}=fixture()
+ document.hasFocus=()=>false
+ document.body={}
+ const account={isConnected:true,focus(){assert.fail('account regained focus after password click')}}
+ const password={isConnected:true,focus(){document.activeElement=this}}
+ document.activeElement=account
+ const first=model.focusLocalField(account)
+ const second=model.focusLocalField(password)
+ document.activeElement=document.body
+ await Promise.all([first,second])
+ assert.equal(document.activeElement,password)
+})
+
+test('save precedes fill and remains available when no field matches',async()=>{
+ const {model,events,fields}=fixture()
+ await model.submit()
+ assert.deepEqual(events.map(e=>e.action),['save','fillLogin'])
+ const [saved,other]=JSON.parse(events[0].value).items
+ assert.equal(saved.id,'a')
+ assert.equal(saved.user,'unit@example.com')
+ assert.equal(saved.pass,'test secret')
+ assert.equal(saved.name,'Work')
+ assert.equal(saved.restore,false)
+ assert.ok(!('detectedAccount' in saved))
+ assert.equal(other.pass,'other')
+ assert.equal(events[1].password,saved.pass)
+ model.updateMailIdentity({id:'a',account:'different@example.com'})
+ assert.equal(model.loginSummary().user,saved.user)
+ assert.ok(!('pass' in model.loginSummary()))
+ fields['#pass'].value=''
+ model.edit()
+ assert.equal(fields['#pass'].value,saved.pass)
+ await model.copy('user')
+ await model.copy('pass')
+ assert.deepEqual(events.slice(2).map(e=>e.value),[saved.user,saved.pass])
+})
+
+test('editing and clearing a password update the same mailbox without filling',async()=>{
+ const {model,events,fields}=fixture()
+ await model.submit()
+ fields['#dialog'].dataset={}
+ fields['#pass'].value='updated'
+ await model.submit()
+ await model.copy('pass')
+ assert.equal(events.at(-1).value,'updated')
+ fields['#pass'].value=''
+ await model.submit()
+ assert.equal(model.loginSummary().saved,false)
+ assert.equal(JSON.parse(events.at(-1).value).items[0].pass,'')
+ assert.equal(events.filter(e=>e.action==='fillLogin').length,1)
+})
+
+test('failed storage rolls back the record and prevents fill',async()=>{
+ const {model,events}=fixture({failSave:true})
+ await model.submit()
+ assert.deepEqual(events.map(e=>e.action),['save'])
+ assert.equal(model.current().pass,undefined)
+ assert.equal(model.current().detectedAccount,'old@example.com')
+})
+
+test('adds the selected provider suffix before saving a short mailbox address',async()=>{
+ for(const [provider,account,domain] of [
+  ['Gmail','test.user','gmail.com'],['Outlook','test.user','outlook.com'],
+  ['iCloud','test.user','icloud.com'],['QQ 邮箱','123456789','qq.com']
+ ]){
+  const {model,events,fields}=fixture({provider})
+  fields['#user'].value=' '+account+' '
+  model.showMailboxSuffix()
+  assert.equal(fields['#mailboxSuffix'].textContent,'@'+domain)
+  await model.saveMailbox()
+  assert.equal(JSON.parse(events[0].value).items[0].user,account+'@'+domain)
+  assert.equal(model.loginSummary().user,account+'@'+domain)
+ }
+})
+
+test('suffix follows the provider and hides while typing an explicit address',()=>{
+ const {model,fields}=fixture({provider:'Gmail'})
+ for(const [provider,user,suffix] of [
+  ['Gmail','','@gmail.com'],['Gmail','demo@',''],['Gmail','demo@example.com',''],
+  ['Gmail','demo','@gmail.com'],['Outlook','demo','@outlook.com'],
+  ['QQ 邮箱','1','@qq.com'],['QQ 邮箱','12345','@qq.com'],
+  ['Microsoft 365','demo',''],['custom','demo','']
+ ]){
+  fields['.provider[aria-pressed=true]'].dataset.id=provider
+  fields['#user'].value=user
+  model.showMailboxSuffix()
+  assert.equal(fields['#mailboxSuffix'].textContent,suffix)
+  assert.equal(fields['#user'].value,user)
+ }
+})
+
+test('accepts explicit domains and requires a full address where a suffix cannot be inferred',async()=>{
+ for(const [provider,account,expected] of [
+  ['Gmail','test.user@example.com','test.user@example.com'],
+  ['Outlook','test.user@hotmail.com','test.user@hotmail.com'],
+  ['Microsoft 365','test.user@example.com','test.user@example.com'],
+  ['custom','test.user@example.com','test.user@example.com'],
+  ['Microsoft 365','test.user',null],['custom','test.user',null],
+  ['QQ 邮箱','test.user',null],['QQ 邮箱','1234',null],['Gmail','test.user@',null],['Gmail','',null]
+ ]){
+  const {model,events,fields}=fixture({provider})
+  fields['#user'].value=account
+  if(account.includes('@')){
+   model.showMailboxSuffix()
+   assert.equal(fields['#mailboxSuffix'].textContent,'')
+  }
+  await model.saveMailbox()
+  if(expected)assert.equal(JSON.parse(events[0].value).items[0].user,expected)
+  else assert.equal(events.length,0,provider+' '+account)
+ }
+})
+
+test('QQ number form requires a numeric QQ mailbox and keeps aliases out of the frame',async()=>{
+ const {ctx,events}=fixture()
+ await vm.runInContext(`
+  webID=current().id
+  Object.assign(current(),{url:providers['QQ 邮箱'],user:'alias@qq.com',pass:'fixture'})
+  fillLogin(current(),'https://graph.qq.com')
+ `,ctx)
+ assert.equal(events.length,0)
+ await vm.runInContext(`
+  current().user='123456789@qq.com'
+  fillLogin(current(),'https://graph.qq.com')
+ `,ctx)
+ assert.equal(events.length,1)
+ assert.equal(events[0].action,'fillLogin')
+ assert.equal(events[0].user,'123456789@qq.com')
+})
