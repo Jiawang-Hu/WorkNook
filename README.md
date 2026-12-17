@@ -36,8 +36,8 @@
 
 需要搭载 **Apple 芯片**的 Mac，系统为 **macOS 14 或更新版本**。
 
-1. 在 [v1.16.2 发布页](https://github.com/Jiawang-Hu/WorkNook/releases/tag/v1.16.2) 下载 `WorkNook-1.16.2-macos-arm64.zip`。
-2. 解压后打开 `WorkNook.app`。首发构建使用本机签名，尚未经过 Apple 公证，其他 Mac 上的 Gatekeeper 可能会拦截。 [Apple 关于打开下载应用的说明](https://support.apple.com/zh-cn/102445)
+1. 从 [最新发布页](https://github.com/Jiawang-Hu/WorkNook/releases/latest) 下载 macOS arm64 版，可选 DMG 或 ZIP。
+2. 打开 DMG，将 WorkNook 拖入「应用程序」。使用 ZIP 时，解压后将 `WorkNook.app` 移入「应用程序」。发布构建使用本机签名，尚未经过 Apple 公证，其他 Mac 上的 Gatekeeper 可能会拦截。 [Apple 关于打开下载应用的说明](https://support.apple.com/zh-cn/102445)
 3. 从侧栏选择「邮箱管理」「账号管理」或「项目管理」，添加第一条记录。
 
 ## 数据与隐私
