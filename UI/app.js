@@ -93,11 +93,9 @@ async function warmPages(recent,restored=restoreTabs(recent)){
  const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
  const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
  function sites(type){
-  const group=entries.filter(r=>r.type===type)
-  // The previous release recorded only the most recent site of each kind.
-  const last=group.find(r=>r.id===recent[type])
-  const ids=group.filter(r=>restored.has(r.id)&&r!==last).map(r=>r.id)
-  if(last)ids.unshift(last.id)
+  const ids=entries.filter(r=>r.type===type&&restored.has(r.id)).map(r=>r.id)
+  const last=ids.indexOf(recent[type])
+  if(last>0)ids.unshift(...ids.splice(last,1))
   return ids
  }
  const groups=[mailboxes,sites('account'),sites('project')]

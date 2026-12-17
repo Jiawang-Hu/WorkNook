@@ -88,7 +88,7 @@ test('startup dispatches every eligible page without timers or waiting for the f
  }
 })
 
-test('startup sends only candidate IDs without opening unvisited or parameterized pages',async()=>{
+test('startup sends only candidate IDs without opening unvisited, recent-only or parameterized pages',async()=>{
  const {ctx,events}=fixture()
  ctx.window.webkit.messageHandlers.desktop.postMessage=async msg=>{events.push(msg)}
  await vm.runInContext(`
@@ -101,13 +101,14 @@ test('startup sends only candidate IDs without opening unvisited or parameterize
             {id:'inbox',type:'mail',url:providers.Gmail,pass:'secret'},
             {id:'disabled',type:'mail',url:providers.Gmail,restore:false},
             {id:'sample',type:'account',sample:true,url:'https://sample.test'}]
-  warmPages({mail:[],open:{link:true}})
+  warmPages({mail:[],account:'last',project:'remove',open:{link:true}})
  `,ctx)
  assert.equal(events.length,1)
  assert.equal(events[0].action,'preconnect')
  assert.deepEqual(Array.from(events[0].ids),['link','unused','extra','same','remove','last','inbox'])
  assert.deepEqual(Object.keys(events[0]).sort(),['action','ids','value'])
  assert.equal(vm.runInContext("tabsFor('unused').length",ctx),0)
+ assert.equal(vm.runInContext("tabsFor('last').length + tabsFor('remove').length",ctx),0)
  assert.equal(vm.runInContext("lastTab('link').id",ctx),'link')
 })
 

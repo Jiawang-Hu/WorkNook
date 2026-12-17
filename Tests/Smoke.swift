@@ -756,7 +756,7 @@ extension App {
         case "memory":
             let accountID = UUID().uuidString.lowercased()
             let projectID = UUID().uuidString.lowercased()
-            UserDefaults.standard.set(["account":accountID,"project":projectID],forKey:"recentSites")
+            UserDefaults.standard.set([accountID:false,projectID:true],forKey:"openSites")
             try await runUI("""
                 db.items=Array.from({length:5},(_,i)=>({id:uuid(),type:'mail',name:'Mail '+i,url:originURL+'/'}))
                 // This mailbox has no automatic checkbox changes.
@@ -799,7 +799,13 @@ extension App {
             try await expect("password")
             let released = { [weak web = current?.view.subviews.first] in web == nil }
             for (section,preloaded) in [("account",account),("project",project)] {
-                try await runUI("await run('\(section)'); if(webID)throw Error('expected details'); await run('open')")
+                try await runUI("""
+                    await run('\(section)')
+                    if(section==='account'){
+                        if(webID||!$('.accountDetail')||!$('.tabName'))throw Error('expected details with a restored account tab')
+                        await run('open')
+                    }
+                    """)
                 guard current === preloaded, current?.view.loading == false else { throw VaultFailure.invalid }
                 pages.append(preloaded)
                 for _ in 0..<2 {

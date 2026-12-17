@@ -725,9 +725,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     reply("hidden",nil)
                     return
                 }
-                let wasOpen = openSites[value] != nil
-                guard kind == .mail ? wasOpen : (wasOpen || recentSites[kind.rawValue] == value) &&
-                    url.query == nil && url.fragment == nil else { break }
+                guard openSites[value] != nil,
+                      kind == .mail || (url.query == nil && url.fragment == nil) else { break }
                 let profile = profileFor(id,kind:kind,url:url)
                 profiles[id] = profile
                 let box = profile.open(url,remember:kind == .mail,tab:value.lowercased())
