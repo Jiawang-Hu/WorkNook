@@ -45,6 +45,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     var openTab:((URL)->Void)?
     var allow:((URL,Bool)->Bool)?
     private var web:WKWebView?
+    private var preparedOutlookAdRules = false
     private let edits = PageEdits()
     private var submittedForm = false
     private var sleeping:(url:URL,state:Any)?
@@ -291,6 +292,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         if kind == .mail {
             controller.addUserScript(WKUserScript(source:Self.passkeys,injectionTime:.atDocumentStart,forMainFrameOnly:false))
         }
+        preparedOutlookAdRules = false
         web = page
         page.navigationDelegate = self
         page.uiDelegate = self
@@ -552,7 +554,21 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
             requested = url
         }
         if action.request.httpMethod != "GET" { submittedForm = true }
-        decisionHandler(.allow)
+        guard !preparedOutlookAdRules, url.host == OutlookAdRules.host || home.host == OutlookAdRules.host else {
+            decisionHandler(.allow); return
+        }
+        // Attach before Outlook starts loading resources for this document.
+        Task { @MainActor in
+            let rules = await OutlookAdRules.compiled.value
+            guard web === webView else { decisionHandler(.cancel); return }
+            if !preparedOutlookAdRules, let rules {
+                let controller = webView.configuration.userContentController
+                controller.add(rules)
+                controller.addUserScript(OutlookAdRules.noticeScript)
+            }
+            preparedOutlookAdRules = true
+            decisionHandler(.allow)
+        }
     }
     func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for action:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
         if action.targetFrame == nil, let url = action.request.url, secureURL(url.absoluteString) != nil {
