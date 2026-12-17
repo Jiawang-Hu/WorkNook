@@ -484,12 +484,14 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
             web.evaluateJavaScript(script,in:nil,in:.defaultClient) { result in completion(try? result.get()) }
         } else { completion(nil) }
     }
-    private func login(_ origins:[String],user:String = "",password:String = "",inspect:Bool,confirmedLogin:Bool = false,completion:@escaping(Any?)->Void) {
+    private func login(_ origins:[String],user:String = "",password:String = "",inspect:Bool,confirmedLogin:Bool = false,
+                       reviewID:String = "",confirmedMismatch:Bool = false,completion:@escaping(Any?)->Void) {
         guard canShow, !closed, let url = address, let top = origins.first else { completion(nil); return }
         let child = focusedFrame
         guard child?.origin == origins.dropFirst().first else { completion(nil); return }
         let origin = child?.origin ?? top
-        let arguments:[Any] = [origin,user,password,inspect,kind == .account,child == nil ? url.absoluteString : "",child != nil,confirmedLogin]
+        let arguments:[Any] = [origin,user,password,inspect,kind == .account,child == nil ? url.absoluteString : "",
+                               child != nil,confirmedLogin,reviewID,confirmedMismatch]
         guard let data = try? JSONSerialization.data(withJSONObject:arguments) else { completion(nil); return }
         var script = Self.fields + "(..." + String(decoding:data,as:UTF8.self) + ")"
         #if TESTING
@@ -530,8 +532,10 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
             result(Int(a[0]),NSRect(x:a[1]*scale,y:a[2]*scale,width:a[3]*scale,height:a[4]*scale))
         }
     }
-    func fill(user:String,password:String,origins:[String],confirmedLogin:Bool = false,result:@escaping(Int)->Void) {
-        login(origins,user:user,password:password,inspect:false,confirmedLogin:confirmedLogin) { result($0 as? Int ?? 0) }
+    func fill(user:String,password:String,origins:[String],confirmedLogin:Bool,reviewID:String,
+              confirmedMismatch:Bool = false,result:@escaping(Int)->Void) {
+        login(origins,user:user,password:password,inspect:false,confirmedLogin:confirmedLogin,
+              reviewID:reviewID,confirmedMismatch:confirmedMismatch) { result($0 as? Int ?? 0) }
     }
 
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {

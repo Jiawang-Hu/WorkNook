@@ -153,9 +153,24 @@ function check(fill){
   }
   expect(filled===mask&&entry.value===(mask&1?user:mask===2?password:'')&&!events.some(s=>/^(click|submit|keydown)/.test(s)),name+' fill')
  }
- document.body.innerHTML='<form><input type="password"><input type="hidden" autocomplete="username" value="other"></form>'
- document.querySelector('input').focus()
- expect(!run()&&!document.querySelector('input').value,'mismatched fixed username')
+ const review=(id,confirmed=false)=>fill(location.origin,user,password,false,true,location.href,false,false,id,confirmed)
+ for(const attributes of ['type="hidden" autocomplete="username"','readonly name="email"','name="username"']){
+  document.body.innerHTML='<form><input '+attributes+' value="other"><input type="password" autocomplete="current-password"></form>'
+  const [selected,target]=document.querySelectorAll('input')
+  target.focus()
+  events.length=0
+  expect(probe()[0]===2&&review('first')===-1&&!target.value&&!events.length,'mismatch requires confirmation '+attributes)
+  expect(review('different',true)===0&&!target.value,'approval belongs to the pending selection')
+  selected.value='changed'
+  expect(review('first',true)===0&&!target.value,'reject changed account after prompt')
+  expect(review('second')===-1&&review('second',true)===2&&target.value===password&&
+    selected.value==='changed'&&events.join(',')==='input-,change-','only the password is filled '+attributes)
+  target.value=''
+  expect(review('second',true)===0&&!target.value,'approval is one-time')
+  expect(review('third')===-1,'can request a new approval')
+  target.form.action='https://other.example/'
+  expect(review('third',true)===0&&!target.value,'form origin is rechecked after approval')
+ }
  document.body.innerHTML='<div id="component"></div>'
  const shadow=document.querySelector('#component').attachShadow({mode:'open'})
  shadow.innerHTML='<form><input placeholder="Email address"><button>Continue</button></form>'
@@ -186,7 +201,7 @@ function check(fill){
  expect(allowOnce()===3&&conflict.value===user,'confirmed mislabeled login')
  document.body.innerHTML='<form><input name="username" value="other"><div class="login-panel"><input type="password"></div></form>'
  document.querySelector('input[type=password]').focus()
- expect(!run()&&!document.querySelector('input[type=password]').value,'nested password wrapper cannot bypass account match')
+ expect(review('nested')===-1&&!document.querySelector('input[type=password]').value,'nested password wrapper requires confirmation')
  document.body.innerHTML='<form class="login-form"><input name="email" placeholder="邮箱账号或手机号码"><input type="password" autocomplete="new-password" placeholder="输入密码"><input id="pwdtext" placeholder="输入密码"><div>登  录</div></form>'
  const [mail,masked,revealed]=document.querySelectorAll('input')
  mail.focus()

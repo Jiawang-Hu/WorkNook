@@ -46,6 +46,6 @@ async function fillLogin(r,origin){
   return 0
  }
  const mask=await native('fillLogin',r.id,r.type==='account'?{origin,tab:lastTab(r.id).id}:{user,password:r.pass||'',origin,tab:lastTab(r.id)?.id})
- if(!mask&&webID===r.id)notify('请在空白的登录框中选择账号',true)
+ if(mask===0&&webID===r.id)notify('当前登录框无法填充',true)
  return mask
 }

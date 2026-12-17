@@ -150,6 +150,30 @@ extension App {
             self.loginFocused(box)
         }
     }
+    func fillLogin(_ box:BrowserPage, target:LoginTarget, user:String, password:String,
+                   confirmedLogin:Bool = false, reply:@escaping(Int?)->Void) {
+        guard current === box, let url = box.view.address else { reply(nil); return }
+        let reviewID = UUID().uuidString
+        box.view.fill(user:user,password:password,origins:target.origins,confirmedLogin:confirmedLogin,reviewID:reviewID) { [weak self, weak box] mask in
+            guard mask == -1 else { reply(mask); return }
+            guard let self, let box, self.current === box, box.view.canShow, box.view.address == url,
+                  box.loginTarget == target, box.loginOrigin == target.recipient,
+                  self.window.attachedSheet == nil else { reply(nil); return }
+            self.dismissSuggestions()
+            let alert = NSAlert()
+            alert.messageText = "此密码属于另一个账号，仍要填入吗？"
+            alert.addButton(withTitle:"取消")
+            alert.addButton(withTitle:"填入密码")
+            alert.beginSheetModal(for:self.window) { [weak self, weak box] answer in
+                guard let self, let box, self.current === box, box.view.canShow, box.view.address == url,
+                      box.loginTarget == target, box.loginOrigin == target.recipient else { reply(nil); return }
+                box.view.focusPage()
+                guard answer == .alertSecondButtonReturn else { reply(nil); return }
+                box.view.fill(user:user,password:password,origins:target.origins,confirmedLogin:confirmedLogin,
+                              reviewID:reviewID,confirmedMismatch:true) { reply($0) }
+            }
+        }
+    }
     // Keep the override out of the JS workspace bridge. It is good for one
     // selection only, on this exact page with the conflicting markup still present.
     private func reviewPassword(_ box:BrowserPage, id:String, user:String, target:LoginTarget, url:URL) {
@@ -167,8 +191,8 @@ extension App {
                   box.loginOrigin == target.recipient, let record = try? self.vault.accountCredentials(id:id,home:box.home),
                   record.0 == user, !record.1.isEmpty else { return }
             box.view.focusPage()
-            box.view.fill(user:user,password:record.1,origins:target.origins,confirmedLogin:true) { [weak self, weak box] mask in
-                guard let self, let box, self.current === box, mask & 2 == 0 else { return }
+            self.fillLogin(box,target:target,user:user,password:record.1,confirmedLogin:true) { [weak self, weak box] mask in
+                guard let self, let box, self.current === box, let mask, mask & 2 == 0 else { return }
                 self.send("loginFieldChanged")
             }
         }

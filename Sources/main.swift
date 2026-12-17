@@ -694,7 +694,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     }
                     (user,password) = (name,secret)
                 }
-                box.view.fill(user:user,password:password,origins:target.origins) { mask in
+                fillLogin(box,target:target,user:user,password:password) { mask in
                     reply(mask,nil)
                 }
                 return

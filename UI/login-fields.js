@@ -1,4 +1,4 @@
-((origin, user, password, inspect, account, address, embedded=false, confirmedLogin=false) => {
+((origin, user, password, inspect, account, address, embedded=false, confirmedLogin=false, reviewID='', confirmedMismatch=false) => {
   if (embedded && (window===top || !document.hasFocus() || self.origin!==origin))return 0
   const qqConnect=embedded && !account && origin==='https://graph.qq.com'
   if(qqConnect && !globalThis.nookQQMailLogin?.())return 0
@@ -251,8 +251,7 @@
   if(secret&&(kind(secret)!==2||secret.value))return 0
   if(qqConnect && (field?.type!=='text' || field.name!=='qq' || secret?.name!=='password' ||
      secret.autocomplete!=='current-password'))return 0
-  // The second step can carry the chosen username as hidden or read-only.
-  // Never overwrite it. Check its value locally only when the user chooses.
+  // The password step can carry the chosen username as hidden or read-only.
   const ownerInputs=localGroup?Array.from(formValue('elements')).filter(el=>el instanceof win.HTMLInputElement):all
   if(secret&&localGroup&&!field&&ownerInputs.some(el=>!all.includes(el)&&identifierControl(el)&&
     visible(el)&&!el.disabled&&!el.readOnly&&!nonLogin(el)))return 0
@@ -277,8 +276,14 @@
   const qqNumber = (qqConnect || legacyQQ) && /^[1-9]\d+@qq\.com$/i.test(user)
   if(qqConnect && !qqNumber)return 0
   const loginName = qqNumber ? user.split('@')[0] : user
-  const matchesUser = el => [loginName.toLowerCase(),user.toLowerCase()].includes(el.value.toLowerCase())
-  if (!fixedUsers.every(matchesUser) || (field && field.value && !matchesUser(field))) return 0
+  const matchesUser = value => [loginName.toLowerCase(),user.toLowerCase()].includes(value.toLowerCase())
+  // Google can display the chosen address in a chip outside the form.
+  const profile = secret && !field && doc.location.origin === 'https://accounts.google.com' && doc.getElementById('profileIdentifier')
+  const profileEmail = profile && visible(profile) && (profile.getAttribute('data-email') || profile.innerText).trim()
+  const selectedUsers = () => [field?.value,...fixedUsers.map(el=>el.value),
+    /^[^\s@]+@[^\s@]+$/.test(profileEmail||'') ? profileEmail : ''].filter(Boolean)
+  const usersBefore = selectedUsers()
+  const mismatch = usersBefore.some(value=>!matchesUser(value))
   function fill(el, value, expected) {
     if (!el || !value || !el.isConnected || el.value || kind(el)!==expected) return false
     if (formOf(el) !== form || !allowed() || location.origin !== origin ||
@@ -291,7 +296,23 @@
     el.dispatchEvent(new win.Event('change',{bubbles:true}))
     return true
   }
+  if(confirmedMismatch){
+    const review=globalThis.nookLoginMismatch
+    if(!review||review.id!==reviewID)return 0
+    delete globalThis.nookLoginMismatch
+    if(!mismatch||review.active!==active||review.secret!==secret||review.form!==form||
+       review.address!==doc.location.href||review.users.length!==usersBefore.length||
+       review.users.some((value,index)=>value!==usersBefore[index]))return 0
+    return fill(secret,password,2)?2:0
+  }
+  if(mismatch){
+    if(!password||active!==secret||!reviewID)return 0
+    // Keep the approval tied to the live field and account in the isolated world.
+    globalThis.nookLoginMismatch={id:reviewID,active,secret,form,address:doc.location.href,users:usersBefore}
+    return -1
+  }
   let mask = fill(field,loginName,1) ? 1 : 0
-  if ((!field || (field.isConnected && formOf(field)===form && matchesUser(field))) && fixedUsers.every(matchesUser) && fill(secret,password,2)) mask |= 2
+  if ((!field || (field.isConnected && formOf(field)===form && matchesUser(field.value))) &&
+      selectedUsers().every(matchesUser) && fill(secret,password,2)) mask |= 2
   return mask
 })

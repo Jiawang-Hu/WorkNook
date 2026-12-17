@@ -258,6 +258,19 @@ class Inbox(http.server.BaseHTTPRequestHandler):
               field.oninput=()=>document.title=field.value==='a'?'typed manually':'wrong input'
             })
             """
+        elif name == 'signin-other-account':
+            self.send_response(200)
+            script = """
+            window.addEventListener('load', () => {
+              document.title='another account'
+              document.body.innerHTML='<form><input type="hidden" name="identifier" value="other@example.com"><input type="password" autocomplete="current-password"><button>Sign in</button></form>'
+              const [account, password] = document.querySelectorAll('input')
+              password.style.cssText='position:fixed;left:80px;top:80px;width:250px;height:40px'
+              password.oninput=()=>document.title=account.value==='other@example.com'&&password.value==='demo-test'?'other account password filled':'wrong credentials'
+              password.form.onsubmit=e=>{e.preventDefault();document.title='unexpected submit'}
+              password.focus()
+            })
+            """
         elif name in ('signin', 'signin-password', 'signin-otp'):
             self.send_response(200)
             kind, autocomplete, title, value, done = {

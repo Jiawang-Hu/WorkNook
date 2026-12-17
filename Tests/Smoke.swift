@@ -1289,6 +1289,28 @@ extension App {
                 if(await fillLogin(current(),originURL)!==2)throw Error('password step')
                 """)
             try await expect("password filled")
+            visit("signin-other-account")
+            try await expect("another account")
+            try await checkMenu("fillLogin")
+            for answer in [NSApplication.ModalResponse.alertFirstButtonReturn,.alertSecondButtonReturn] {
+                try await runUI("window.mismatchedFill=fillLogin(current(),originURL)")
+                for _ in 0..<20 {
+                    if window.attachedSheet != nil { break }
+                    try await Task.sleep(for:.milliseconds(25))
+                }
+                guard let sheet = window.attachedSheet, current?.view.pageTitle == "another account" else {
+                    print("Expected account mismatch prompt before any fill")
+                    throw VaultFailure.invalid
+                }
+                window.endSheet(sheet,returnCode:answer)
+                if answer == .alertFirstButtonReturn {
+                    try await runUI("if(await window.mismatchedFill!=null)throw Error('cancelled fill returned a result')")
+                    guard current?.view.pageTitle == "another account" else { throw VaultFailure.invalid }
+                } else {
+                    try await runUI("if(await window.mismatchedFill!==2)throw Error('mismatch confirmation did not fill the password')")
+                }
+            }
+            try await expect("other account password filled")
             visit("preference")
             try await expect("preferences ok")
             try await runUI("""

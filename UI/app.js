@@ -944,7 +944,7 @@ function receive(command,data){
     openBrowser(current(),true,data.url)?.catch(report)
    return
  }
- if(command==='loginFieldChanged')return notify('登录框已变化或账号不匹配，请重新核对',true)
+ if(command==='loginFieldChanged')return notify('登录框已变化，请重新选择账号',true)
  if(command==='chooseLogin'){
    if(data.tab&&lastTab(webID)?.id!==data.tab)return
    if(!webID||data.id!==webID||data.origin!==$('.webbar')?.dataset.origin)return
