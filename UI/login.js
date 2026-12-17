@@ -33,14 +33,14 @@ function loginUser(r){
 // The native suggestion menu receives only the label and availability.
 function loginSummary(){
  const r=current()
- if(!webID||!r||r.id!==webID||r.sample)return null
+ if(!webID||!r||r.id!==webID)return null
  const user=loginUser(r)
  if(r.type!=='mail'&&!user)return null
  return {id:r.id,user,saved:!!r.pass}
 }
 async function fillLogin(r,origin){
  const user=loginUser(r)
- if(!user||!origin||webID!==r.id||current()!==r||r.sample)return
+ if(!user||!origin||webID!==r.id||current()!==r)return
  if(r.type==='mail'&&origin==='https://graph.qq.com'&&!qqMailNumber(r)){
   notify('这个登录框需要数字 QQ 号，请在邮箱详情中核对账号',true)
   return 0

@@ -49,9 +49,9 @@ function fixture({failSave=false,provider}={}){
 
 test('startup dispatches every eligible page without timers or waiting for the first reply',async()=>{
  const {ctx,events}=fixture()
- ctx.recent={mail:['active','removed','disabled','closed','sample','latest','older'],
+ ctx.recent={mail:['active','removed','disabled','closed','latest','older'],
   account:'work',project:'site',open:{active:true,latest:true,older:false,first:true,
-   disabled:true,sample:true,work:true,personal:false,site:true}}
+   disabled:true,work:true,personal:false,site:true}}
  let release
  ctx.window.webkit.messageHandlers.desktop.postMessage=msg=>{
   if(msg.action==='preconnect'){
@@ -67,8 +67,8 @@ test('startup dispatches every eligible page without timers or waiting for the f
  }
  const started=vm.runInContext(`
   webID='active'
-  db.items=['active','first','older','latest','disabled','sample','closed','unvisited'].map(id=>({
-   id,type:'mail',url:providers.Gmail,restore:id!=='disabled',sample:id==='sample'
+  db.items=['active','first','older','latest','disabled','closed','unvisited'].map(id=>({
+   id,type:'mail',url:providers.Gmail,restore:id!=='disabled'
   }))
   addTab(db.items[0])
   db.items.push({id:'personal',type:'account',url:'https://personal.test'},
@@ -83,7 +83,7 @@ test('startup dispatches every eligible page without timers or waiting for the f
  assert.equal(vm.runInContext("lastTab('work').id",ctx),'work')
  assert.equal(vm.runInContext("tabsFor('personal')[0].selected",ctx),false)
  assert.equal(vm.runInContext("tabsFor('older')[0].selected",ctx),false)
- for(const id of ['closed','unvisited','disabled','sample']){
+ for(const id of ['closed','unvisited','disabled']){
   assert.equal(vm.runInContext(`tabsFor('${id}').length`,ctx),0)
  }
 })
@@ -99,8 +99,7 @@ test('startup sends only candidate IDs without opening unvisited, recent-only or
             {id:'remove',type:'project',url:'https://removed.test'},
             {id:'last',type:'account',url:'https://last.test'},
             {id:'inbox',type:'mail',url:providers.Gmail,pass:'secret'},
-            {id:'disabled',type:'mail',url:providers.Gmail,restore:false},
-            {id:'sample',type:'account',sample:true,url:'https://sample.test'}]
+            {id:'disabled',type:'mail',url:providers.Gmail,restore:false}]
   warmPages({mail:[],account:'last',project:'remove',open:{link:true}})
  `,ctx)
  assert.equal(events.length,1)

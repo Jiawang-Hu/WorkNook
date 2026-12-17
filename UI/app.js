@@ -69,7 +69,7 @@ function mailLabel(r){
  return {title,subtitle,alias,account,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
 }
 let db,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
-const items=()=>db.items.filter(r=>r.type===section&&(!r.sample||db.showSamples))
+const items=()=>db.items.filter(r=>r.type===section)
 const current=()=>items().find(r=>r.id===selection[section])
 const report=e=>notify(e.message||'操作未完成',true)
 const addText=()=>section==='project'?'新建项目':'添加'+names[section]
@@ -78,7 +78,7 @@ let warmGeneration=0
 function restoreTabs(recent){
  const restored=new Map()
  for(const r of db.items){
-  if(!r.url||r.sample||(r.type==='mail'&&r.restore===false)||tabsFor(r.id).length||
+  if(!r.url||(r.type==='mail'&&r.restore===false)||tabsFor(r.id).length||
      !Object.hasOwn(recent.open,r.id))continue
   const tab=addTab(r)
   tab.selected=recent.open[r.id]
@@ -88,7 +88,7 @@ function restoreTabs(recent){
 }
 async function warmPages(recent,restored=restoreTabs(recent)){
  const generation=++warmGeneration
- const eligible=r=>r.url&&!r.sample&&r.id!==webID&&(r.type!=='mail'||r.restore!==false)
+ const eligible=r=>r.url&&r.id!==webID&&(r.type!=='mail'||r.restore!==false)
  const entries=db.items.filter(r=>eligible(r)&&(restored.has(r.id)||!tabsFor(r.id).length))
  const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
  const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
@@ -136,6 +136,9 @@ async function init(){
  try{
   const data=await native('load')
   db=data?JSON.parse(data):{items:[]}
+  // Retired examples never enter the workspace, even if once enabled.
+  db.items=db.items.filter(r=>!r.sample)
+  delete db.showSamples
   // Drop obsolete preferences on the next regular save.
   delete db.idle
   delete db.onLaunch
@@ -441,9 +444,8 @@ function noMatches(){
  return `<div class="none" role="status">${icon('search',26)}没有找到匹配的${names[section]}
   <button class="link" data-act="clearSearch">清除搜索</button></div>`
 }
-const hasAccounts=()=>db.items.some(r=>r.type==='account'&&!r.sample)
 function render(){
- const available=hasAccounts()||db.items.some(r=>r.sample)
+ const available=db.items.some(r=>r.type==='account')
  if(available!==settingsAvailable){
   settingsAvailable=available
   native('settingsAvailable','',{available}).catch(report)
@@ -473,7 +475,7 @@ function anticipate(id,row){
   if(ticket!==anticipation||webID===id||document.hidden)return
   if(row?(!row.isConnected||!row.matches(':hover')):current()?.id!==id)return
   const entry=db.items.find(item=>item.id===id)
-  if(!entry?.url||entry.sample||(entry.type==='mail'&&entry.restore===false)||tabsFor(id).length)return
+  if(!entry?.url||(entry.type==='mail'&&entry.restore===false)||tabsFor(id).length)return
   native('anticipate',id).catch(()=>{})
  },row?160:90)
 }
@@ -597,7 +599,7 @@ function resumeBrowser(destination){
  const newMailbox=newMailboxID===r.id
  newMailboxID=null
  const tab=lastTab(r.id)
- const preferQQPassword=!r.sample&&!!r.pass&&qqMailNumber(r)
+ const preferQQPassword=!!r.pass&&qqMailNumber(r)
  return native('browse',r.id,{kind:r.type,url:r.url,preferQQPassword,...(tab?{tab:tab.id,blank:tab.blank}:{}),...(destination?{destination}:{}),...browserFrame(),newMailbox,remember:r.restore!==false}).catch(e=>{
   if(webID===r.id&&(!tab||lastTab(r.id)===tab)){if(previewPage)closePreview();else{hideBrowser();if(section!=='mail')show(true)}report(e)}
  })
@@ -671,7 +673,7 @@ function editor(r,{fillOrigin='',owner=''}={}){
   if($('#user').value)$('#pass').focus()
  }else dialog(r?'编辑'+names[section]:addText(),content,'submit',r?'保存':'创建',extra)
  formItem=r
- if($('#pass'))$('#pass').value=r?.sample?'':r?.pass||''
+ if($('#pass'))$('#pass').value=r?.pass||''
 }
 async function submit(r){
  const mail=section==='mail'
@@ -694,7 +696,7 @@ async function submit(r){
  if(fresh&&!$('#confirmBox').checked)return notify('请先确认更换网址',true)
  const dedicated=!mail&&!!$('#dedicated')?.checked
  const resetProfile=r&&!mail&&(dedicated!==!!r.dedicated||url!==r.url||section==='account'&&user!==r.user)
- const value={...r,id:r&&!fresh&&!resetProfile?r.id:uuid(),type:section,name,user,url,sample:false,updated:Date.now()}
+ const value={...r,id:r&&!fresh&&!resetProfile?r.id:uuid(),type:section,name,user,url,updated:Date.now()}
  if(section==='account'){
   if(!r&&(!url||!$('#pass').value))return notify('请填写密码和登录网址',true)
   value.usage=$('#usage').value.trim()
@@ -829,7 +831,7 @@ async function run(action,el){
   case 'new':editor(null,{owner:id});break
   case 'prepareLogin':{
    const origin=$('.webbar')?.dataset.origin
-   if(origin&&r?.id===webID&&!r.sample)editor(r,section==='mail'?{fillOrigin:origin}:{})
+   if(origin&&r?.id===webID)editor(r,section==='mail'?{fillOrigin:origin}:{})
    break
   }
   case 'fillLogin':await fillLogin(r,$('.webbar').dataset.origin);break
@@ -868,20 +870,16 @@ async function run(action,el){
    }
    break
   }
-  case 'settings':{
+  case 'settings':
    if(!settingsAvailable)break
-   const login=hasAccounts()?`<label class="row"><input type="checkbox" id="accountAutofill" ${db.accountAutofill===false?'':'checked'}>在登录框显示当前账号的填充建议</label>
-    <p class="hint">仅在保存网址的同源页面显示。选择账号后才会填入，由你提交登录。</p>`:''
-   const samples=db.items.some(r=>r.sample)?`<label class="row"><input type="checkbox" id="samples" ${db.showSamples?'checked':''}>显示旧版示例</label>`:''
-   dialog('设置',login+samples,'saveSettings','保存')
+   dialog('设置',`<label class="row"><input type="checkbox" id="accountAutofill" ${db.accountAutofill===false?'':'checked'}>在登录框显示当前账号的填充建议</label>
+    <p class="hint">仅在保存网址的同源页面显示。选择账号后才会填入，由你提交登录。</p>`,'saveSettings','保存')
+   break
+  case 'saveSettings':{
+   const suggestions=$('#accountAutofill')
+   if(suggestions&&await commit(()=>{db.accountAutofill=suggestions.checked}))render()
    break
   }
-  case 'saveSettings':
-   if(await commit(()=>{
-    if($('#samples'))db.showSamples=$('#samples').checked
-    if($('#accountAutofill'))db.accountAutofill=$('#accountAutofill').checked
-   }))render()
-   break
   case 'open':case 'loginAccount':if(r?.url)await openEntry(r);break
   case 'details':if(previewPage)closePreview();else await show(true);break
   case 'switchTab':if(r&&!previewPage)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
@@ -924,7 +922,7 @@ function updateMailIdentity(data){
  if(!db)return
  if(busy){pendingLabels.set(data.id,data);return}
  const r=db.items.find(x=>x.type==='mail'&&x.id===data.id)
- if(!r||r.sample)return
+ if(!r)return
  if(r.user||r.detectedAccount===data.account||mailLabel(r).namedAddress)return
  // Save the label separately from manual login details. A background update
  // must never close an open editor or reload the selected mailbox.

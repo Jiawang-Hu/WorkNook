@@ -16,8 +16,11 @@ if(stage==='start'||stage==='create'){
  assert(cards[0].textContent.includes('Gmail')&&$('#user').required&&$('#pass').type==='password'&&$('button[type=submit]').disabled,'account fields visible before selection')
 }
 if(stage==='start'){
+ const sample={id:uuid(),type:'account',name:'旧示例',url:'https://example.test/',sample:true}
+ await native('save',JSON.stringify({items:[sample],showSamples:true}))
+ await init()
  assert(section==='mail'&&$('#first'),'first view')
- assert(!$('.item')&&!$('#dialog'),'no sample')
+ assert(!db.items.length&&!$('.item')&&!$('#dialog'),'retired example does not appear even with the old setting enabled')
  assert(!$('.sidebar .settings')&&!('idle' in db)&&!('onLaunch' in db),'no empty settings or startup preferences')
 }
 if(stage==='compact'){
@@ -427,23 +430,20 @@ if(stage==='legacy'){
  const secret=saved.pass
  saved.projects=[old.id]
  db.items.unshift(example,old)
- await native('save',JSON.stringify({...db,idle:1,onLaunch:true}))
+ await native('save',JSON.stringify({...db,idle:1,onLaunch:true,showSamples:true,accountAutofill:false}))
  await init()
  await wait()
  assert(!('idle' in db)&&!('onLaunch' in db),'old workspace preferences discarded')
  act('settings')
- assert($('#samples')&&!$('#samples').checked&&$('#accountAutofill').checked&&!$('[data-act=lock]'),'legacy example and login preferences coexist')
- $('#samples').checked=true
+ assert(!$('#samples')&&!$('#accountAutofill').checked&&!$('[data-act=lock]'),'only the saved login suggestion preference is shown')
+ $('#accountAutofill').checked=true
  await submitForm()
  const updated=JSON.parse(await native('load'))
- assert(updated.showSamples&&!('idle' in updated)&&!('onLaunch' in updated)&&updated.accountAutofill===true,'saving examples preserves login suggestions')
- act('settings')
- $('#samples').checked=false
- await submitForm()
+ assert(!('showSamples' in updated)&&updated.items.every(r=>!r.sample)&&updated.accountAutofill===true,'saving omits retired examples and preserves login suggestions')
  nav('mail')
  const migrated=items().find(r=>r.id===kept.id)
  assert(migrated&&!('engine' in migrated)&&migrated.user===kept.user&&migrated.pass===kept.pass&&migrated.name===kept.name,'legacy engine preference dropped without losing mailbox metadata')
- assert(!document.body.innerText.includes('旧示例')&&items().length===2,'examples hidden')
+ assert(!document.body.innerText.includes('旧示例')&&items().length===2,'only personal mailboxes are shown')
  nav('project')
  assert(current()?.name==='旧项目'&&$('.note').textContent==='旧备注','old record')
  act('edit')

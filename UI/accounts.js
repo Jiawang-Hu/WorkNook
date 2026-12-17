@@ -59,7 +59,7 @@ function accountList(groups,total,query,selected){
   (cards||(query?noMatches():''))
 }
 function accountSuggestions(r){
- return db?.accountAutofill!==false && !r.sample && !!r.user
+ return db?.accountAutofill!==false && !!r.user
 }
 function accountDetail(r){
  const label=accountLabel(r)
@@ -173,7 +173,7 @@ function accountEditor(r){
  form.parentElement.classList.add('accountShade')
  form.dataset.platform=site?.id||''
  $('#dialog h2').insertAdjacentHTML('beforeend',button('close','close','关闭','',23))
- $('#pass').value=r?.sample?'':r?.pass||''
+ $('#pass').value=r?.pass||''
  $('#url').oninput=()=>{
   const chosen=platformById(form.dataset.platform)
   if(!chosen)return
