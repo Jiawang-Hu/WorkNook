@@ -513,6 +513,7 @@ function show(details=false){
  const strip=tabStrip(r,null)
  const detail=section==='account'?accountDetail(r):section==='project'?projectDetail(r):mailDetail(r)
  $('main').innerHTML=strip?strip+'<div class="detailBody">'+detail+'</div>':detail
+ if(section==='project')mountMaterials(r.id)
  if(section==='mail')return native('selectMail',r.id).catch(report)
  if(section==='account'&&r.totp)startOTP($('.accountDetail .otpLive'),r.totp)
 }
@@ -610,13 +611,13 @@ function flushLabels(){
  pendingLabels.clear()
  for(const data of labels)updateMailIdentity(data)
 }
-async function commit(change,{keepDialog=false}={}){
+async function commit(change,{keepDialog=false,removeProject}={}){
  if(busy)return false
  busy=true
  const before=JSON.stringify(db)
  try{
   change()
-  await native('save',JSON.stringify(db))
+  await native('save',JSON.stringify(db),removeProject?{removeProject}:{})
   if(!keepDialog)dismiss(false)
   return true
  }catch(e){
@@ -629,6 +630,7 @@ async function commit(change,{keepDialog=false}={}){
  }
 }
 function dismiss(resume=true){
+ if($('#dialog[aria-busy=true]'))return
  $('#overlay').innerHTML=''
  $('#root').inert=false
  formItem=null
@@ -663,7 +665,7 @@ function editor(r,{fillOrigin='',owner=''}={}){
  if(section==='mail'&&!r)return chooseProvider()
  if(section==='account')return accountEditor(r)
  const content=section==='mail'?mailInputs(r,fillOrigin):
-  projectInputs(r,r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0])+environmentOption(r)
+  projectInputs(r,r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0])
  const extra=r?`<button class="red" type="button" data-act="delete">移除</button>${section==='mail'?'<button type="button" class="reset" data-act="reset">清除登录状态</button>':''}`:''
  if(fillOrigin){
   dialog('添加账号和密码',content,'submit','保存并填入登录页')
@@ -694,8 +696,9 @@ async function submit(r){
   return
  }
  if(fresh&&!$('#confirmBox').checked)return notify('请先确认更换网址',true)
- const dedicated=!mail&&!!$('#dedicated')?.checked
- const resetProfile=r&&!mail&&(dedicated!==!!r.dedicated||url!==r.url||section==='account'&&user!==r.user)
+ const account=section==='account'
+ const dedicated=section==='project'||account&&!!$('#dedicated')?.checked
+ const resetProfile=r&&!mail&&(url!==r.url||account&&(dedicated!==!!r.dedicated||user!==r.user))
  const value={...r,id:r&&!fresh&&!resetProfile?r.id:uuid(),type:section,name,user,url,updated:Date.now()}
  if(section==='account'){
   if(!r&&(!url||!$('#pass').value))return notify('请填写密码和登录网址',true)
@@ -720,6 +723,7 @@ async function submit(r){
   if(user||fresh)delete value.detectedAccount
  }
  if(section==='account'||mail)value.pass=fresh?'':$('#pass').value
+ if(section==='project'&&resetProfile)value.materialFolder=r.materialFolder||r.id
  if(section==='project'&&!r)value.color=items().length%palette.length
  if(await commit(()=>{
   if(r)db.items[db.items.findIndex(x=>x.id===r.id)]=value
@@ -742,7 +746,7 @@ function step(direction){
 function confirmRemoval(r){
  const name=section==='mail'?mailLabel(r).hint:section==='account'?accountLabel(r).title+' · '+r.user:
   [r.name,projectOwner(r)+'项目',projectHost(r)].filter(Boolean).join(' · ')
- dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。':'此操作无法撤销。'}</p>`,'deleteItem','移除')
+ dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。':section==='project'?'项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。原位置的关联文件会保留。':'此操作无法撤销。'}</p>`,'deleteItem','移除')
  formItem=r
 }
 async function run(action,el){
@@ -848,7 +852,7 @@ async function run(action,el){
    }
    if(await commit(()=>{
      db.items=db.items.filter(x=>x.id!==r.id)
-   })){
+   },r.type==='project'?{removeProject:r.id}:{})){
     tabGroups.delete(r.id)
     await native('remove',r.id)
     if(neighbor)selection.project=neighbor.id
@@ -934,6 +938,17 @@ function updateMailIdentity(data){
  }
 }
 function receive(command,data){
+ if(command==='materialMenu'){
+  if(section==='project'&&selection.project===data.id&&!$('#dialog'))$('.materials')?.menuAt(data.x,data.y)
+  return
+ }
+ if(command==='materialDrag'||command==='materialShortcut'){
+  if(section!=='project'||data.id!==selection.project||!materialTarget())return
+  if(command==='materialDrag')return materialDrag(data.state)
+  if(!busy&&materialKeysEnabled())$('.materials')?.handleKey(data.key,true)
+  return
+ }
+ if(command==='materialError')return notify(data.message,true)
  if(command==='conceal')return conceal()
  if(command==='tabTitle'){
    updateTabTitle(data)
@@ -1004,6 +1019,7 @@ document.addEventListener('wheel',e=>{
 },{passive:false})
 document.addEventListener('keydown',e=>{
  if(e.isComposing||busy||!db)return
+ if(section==='project'&&!e.altKey&&!e.ctrlKey&&materialKey(e,e.key.length===1?e.key.toLowerCase():e.key,e.metaKey))return
  if($('#rowMenu')){
    if(e.key==='Escape'){
     $('[data-act=rowMore][aria-expanded=true]')?.focus()

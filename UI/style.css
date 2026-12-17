@@ -142,15 +142,6 @@ header p{font-size:clamp(12.5px,.99vw,15.5px);font-weight:480;color:#495982;marg
 .projectRows .truncate b{font-size:1em;font-weight:560}
 .projectRows .truncate small{font-size:.88em}
 .emptyGroup{color:var(--muted);font-size:.93em;padding:.4em .75em 1em}
-.projectDetail{display:flex;flex-direction:column;max-height:100%}
-.projectDetail .heading,.projectDetail .actions{flex:none}
-.projectFields{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#38579940 transparent}
-.projectTitle{min-width:0;flex:1}
-.ownerLabel{display:flex;align-items:center;gap:.4em;margin-top:.35em;font-size:.92em;font-weight:500}
-.projectDetail .field:has(.note){align-items:flex-start;padding-block:1.24em}
-.projectDetail:not(:has(.projectFields)){flex-direction:row;align-items:center;gap:1em}
-.projectDetail:not(:has(.projectFields)) .heading{flex:1;min-width:0;margin:0}
-.projectDetail:not(:has(.projectFields)) .actions{margin:0}
 .control.ownerField{flex:0 0 178px}
 .ownerChoices{display:flex;gap:3px;padding:4px;height:42px;margin-top:7px;border-radius:12px;background:#e9edfb}
 .ownerChoices label{position:relative;flex:1;cursor:pointer}
@@ -327,4 +318,3 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 #preview{position:fixed;inset:var(--gap) var(--gap) var(--gap) max(300px,30vw);z-index:8}
 body:has(#preview) #root{pointer-events:none;filter:brightness(.82)}
 .webbar [data-act=details]{background:#eef1ff;color:var(--accent)}
-.projectDetail .link{overflow-wrap:anywhere;text-align:left}

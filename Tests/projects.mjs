@@ -6,7 +6,7 @@ import vm from 'node:vm'
 const ctx=vm.createContext({URL,document:{addEventListener(){}},window:{webkit:{messageHandlers:{
  desktop:{postMessage:()=>new Promise(()=>{})}
 }}}})
-for(const file of ['icons','projects','tabs','app']){
+for(const file of ['icons','projects','materials','tabs','app']){
  vm.runInContext(readFileSync(new URL('../UI/'+file+'.js',import.meta.url),'utf8'),ctx)
 }
 const {projectGroups,projectList,projectDetail,projectInputs}=ctx
@@ -51,4 +51,36 @@ test('details show the full address, escape text and omit missing optional field
  assert.match(html,/&lt;b&gt;项目&lt;\/b&gt;/)
  assert.doesNotMatch(projectInputs(r,'公司'),/<img src=x>|<b>项目/)
  assert.doesNotMatch(projectDetail(rows[2]),/data-act="open"|data-act="copy"|未填写/)
+})
+
+test('materials appear in projects with or without a website, with escaped names and no origin badges',()=>{
+ for(const project of rows){
+  const html=projectDetail(project)
+  assert.match(html,/项目资料/)
+  assert.match(html,/添加资料/)
+  assert.match(html,/批量删除/)
+  assert.match(html,/全选资料/)
+  assert.match(html,/名称.*种类.*修改日期/s)
+ }
+ const file={id:'copy-"',name:'<svg onload="bad">.txt',path:'/a/"<b>',kind:'<b>文本</b>'}
+ const copy=ctx.materialRow(file,true)
+ assert.match(copy,/aria-selected="true"/)
+ assert.doesNotMatch(copy,/class="source|副本|原件|项目内/)
+ assert.doesNotMatch(copy,/type="checkbox"/)
+ assert.match(ctx.materialRow(file,true,true),/type="checkbox"[^>]+ checked>/)
+ assert.doesNotMatch(copy,/<button|更多操作/)
+ assert.doesNotMatch(copy,/<svg onload|<b>|data-file="copy-""/)
+ const linked=ctx.materialRow({...file,linked:true,missing:true},false)
+ assert.match(linked,/资料不可用/)
+ assert.doesNotMatch(linked,/class="source|副本|原件|项目内/)
+ assert.equal(ctx.materialRow({...file,linked:true},true),copy)
+})
+
+test('material sort uses numeric filename order, kind and timestamps without changing stored order',()=>{
+ const files=[{name:'a10',kind:'b',modified:1},{name:'a2',kind:'a',modified:3},{name:'b',missing:true}]
+ const sorted=(i,asc)=>Array.from(ctx.sortMaterials(files,i,asc),f=>f.name)
+ assert.deepEqual(sorted(0,true),['a2','a10','b'])
+ assert.deepEqual(sorted(1,false),['a10','a2','b'])
+ assert.deepEqual(sorted(2,false),['a2','a10','b'])
+ assert.deepEqual(files.map(f=>f.name),['a10','a2','b'])
 })

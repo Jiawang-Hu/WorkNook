@@ -60,19 +60,36 @@ function projectList(groups,selected,searching){
 }
 function projectDetail(r){
  const owner=projectOwner(r)
- const site=r.url?detailField('globe','网址',`<button class="link" data-act="open" title="在 WorkNook 中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
+ const site=r.url?detailField('globe','项目网址',`<button class="link" data-act="open" title="在 WorkNook 中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
  const note=r.note?detailField('note','备注',`<div class="note">${esc(r.note)}</div>`):''
- return `<div class="detail sheet projectDetail">
-  <div class="heading">${logo(r,54)}
-   <div class="projectTitle"><h1 title="${esc(r.name)}">${esc(r.name)}</h1>
-    <div class="ownerLabel">${icon(ownerIcon(owner),16)}${owner}项目</div>
+ return `<div class="projectDetail">
+  <section class="sheet projectOverview">
+   <div class="heading">${logo(r,60)}
+    <div class="projectTitle"><h1 title="${esc(r.name)}">${esc(r.name)}</h1>
+     <div class="ownerLabel">${icon(ownerIcon(owner),16)}${owner}项目</div>
+    </div>
+    <div class="actions">
+     <button class="${site?'outline':'primary'}" data-act="edit">${icon('edit',16)}编辑项目</button>
+     ${site?`<button class="primary" data-act="open" title="在 WorkNook 中打开网站">访问网站${icon('open',16)}</button>`:''}
+    </div>
    </div>
-  </div>
-  ${site||note?`<div class="projectFields">${site}${note}</div>`:''}
-  <div class="actions">
-   <button class="${site?'outline':'primary'}" data-act="edit">${icon('edit',16)}编辑项目</button>
-   ${site?`<button class="primary" data-act="open" title="在 WorkNook 中打开网站">访问网站${icon('arrow',17)}</button>`:''}
-  </div>
+   ${site||note?`<div class="projectFields">${site}${note}</div>`:''}
+  </section>
+  <section class="sheet materials" aria-label="项目资料" tabindex="0">
+   <div class="materialBar">
+    ${icon('folder',28)}<h2>项目资料</h2><span class="materialCount">${r.materials?.length||0} 项资料</span>
+    <div class="spacer"></div>
+    <button class="batchMaterials" hidden>${icon('trash',16)}批量删除</button>
+    <button class="cancelBatch" hidden>取消</button>
+    <button class="danger deleteSelected" hidden disabled>删除</button>
+    <button class="outline addMaterials">${icon('plus',18)}添加资料</button>
+   </div>
+   <div class="materialGrid materialHeader">
+    <input type="checkbox" class="selectAllMaterials" aria-label="全选资料" title="全选资料" hidden>
+    ${['名称','种类','修改日期'].map((label,i)=>
+    `<button type="button" data-sort="${i}">${label}${icon('down',14)}</button>`).join('')}</div>
+   <div class="materialList" role="listbox" aria-label="文件和文件夹" aria-multiselectable="true"></div>
+  </section>
  </div>`
 }
 

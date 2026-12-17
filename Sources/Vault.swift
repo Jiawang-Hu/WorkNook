@@ -133,6 +133,33 @@ final class Vault {
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
         try bytes.write(to:file, options:.atomic)
     }
+    private var materialRoot:URL { file.appendingPathExtension("materials") }
+    // Prepare new/renamed directories before acknowledging a project save.
+    // A failed vault write must not remove any material added outside the app.
+    func saveLibrary(_ json:String, importing:Set<UUID>) throws {
+        guard canSave else { throw VaultFailure.notReady }
+        let previous = try read().map(ProjectFiles.projectNames) ?? [:]
+        let names = try ProjectFiles.projectNames(json)
+        var changes:[(URL?,URL)] = []
+        do {
+            for (key,name) in names where previous[key] != name {
+                let dir = ProjectDirectory(root:materialRoot,key:key,name:name)
+                _ = try dir.ensure(rename:true,busy:importing) { changes.append(($0,$1)) }
+            }
+            try save(json)
+        } catch {
+            for (before,after) in changes.reversed() {
+                if let before { try? FileManager.default.moveItem(at:after,to:before) }
+                else { rmdir(after.path) } // Only succeeds on an empty directory.
+            }
+            throw error
+        }
+    }
+
+    func projectFiles(_ id:String) throws -> ProjectFiles {
+        guard canSave, let json = try read() else { throw VaultFailure.notReady }
+        return try ProjectFiles(library:json,project:id,root:materialRoot)
+    }
     private var locationsFile:URL { file.appendingPathExtension("locations") }
     private let locationHeader = Data("Nook-mail-locations-v1".utf8)
     func readLocations() -> [UUID:URL] {
@@ -155,6 +182,7 @@ final class Vault {
     func cleanup() {
         try? FileManager.default.removeItem(at:file)
         try? FileManager.default.removeItem(at:locationsFile)
+        try? FileManager.default.removeItem(at:materialRoot)
         var result = errSecNotAvailable
         try? withKeys { proxy in proxy.removeTestKey(scope) { result = $0 } }
         if result != errSecSuccess && result != errSecItemNotFound {

@@ -2,14 +2,19 @@ import AppKit
 import WebKit
 
 
-final class Desktop: WKWebView {
-    override func willOpenMenu(_ menu:NSMenu, with event:NSEvent) { menu.removeAllItems() }
-}
-
 @MainActor
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, NSWindowDelegate {
     var window:WorkspaceWindow!
     var ui:Desktop!
+    var importingProjects = Set<UUID>()
+    #if TESTING
+    lazy var materialClipboard = NSPasteboard.withUniqueName()
+    var testMaterialSelection:[URL]?
+    var testMaterialOp:(String,[URL])?
+    var testMaterialMenu:((NSMenu)->Void)?
+    #else
+    let materialClipboard = NSPasteboard.general
+    #endif
     private(set) var vault = Vault()
     private let openQueue = DispatchQueue(label:"local.nook.open",qos:.userInitiated)
     private var opening: UUID?
@@ -30,7 +35,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         let content = try next.reconcile(value,warm:siteConnections.pool.warm)
         // No changes to live pages, assignments or storage until the encrypted
         // library (including all new assignments) has been atomically saved.
-        try vault.save(content)
+        try vault.saveLibrary(content,importing:importingProjects)
         let previous = environments
         environments = next
         siteConnections.reconcile(next)
@@ -211,6 +216,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         ui.autoresizingMask = [.width,.height]
         ui.underPageBackgroundColor = w.backgroundColor
         ui.navigationDelegate = self
+        ui.registerForDraggedTypes(ui.registeredDraggedTypes + [.fileURL])
+        ui.onMaterialDrag = { [weak self] state in
+            guard let self else { return }
+            self.send("materialDrag",["id":self.ui.materialProject,"state":state])
+        }
         #if TESTING
         if foregroundTest {
             observeWorkspaceActivation()
@@ -237,14 +247,34 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         #endif
         alignLights()
         ui.loadFileURL(start,allowingReadAccessTo:start.deletingLastPathComponent())
-        NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp,.rightMouseDown,.keyDown,.scrollWheel]) { [weak self] e in
+        NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp,.rightMouseDown,.keyDown,.scrollWheel]) { [weak self] e in
             guard let self, e.window === self.window else { return e }
+            if e.type == .leftMouseDown || e.type == .leftMouseDragged || e.type == .leftMouseUp {
+                self.ui.materialDragSource.track(e,in:self)
+                if e.type == .leftMouseDragged { return e }
+            }
+            if e.type == .rightMouseDown, self.current == nil, self.window.attachedSheet == nil,
+               self.ui.materialBatch.isEmpty, let target = self.ui.materialTarget {
+                let point = self.ui.materialPoint(e)
+                if target.contains(point) {
+                    self.send("materialMenu",["id":self.ui.materialProject,"x":point.x,"y":point.y])
+                    return nil
+                }
+            }
             if e.type == .leftMouseDown && !e.modifierFlags.contains(.command) {
                 self.finishInputRequest(false)
                 self.window.handleWorkspaceClick(at:e.locationInWindow)
                 if self.pendingLibrary != nil || self.ui.superview == nil { self.scheduleActivationCheck() }
             } else if e.type == .keyDown && self.current == nil {
                 self.finishInputRequest(false)
+                // The edit menu can consume ⌘C/⌘V before WebKit dispatches a
+                // keydown, even for a list that has no text selection.
+                if self.ui.materialKeys, self.window.attachedSheet == nil,
+                   e.modifierFlags.intersection([.command,.control,.option,.shift]) == .command,
+                   let key = e.charactersIgnoringModifiers?.lowercased(), ["c","v","a"].contains(key) {
+                    self.send("materialShortcut",["id":self.ui.materialProject,"key":key])
+                    return nil
+                }
                 // Recover a lost responder before AppKit dispatches the original key.
                 self.window.focusWorkspace()
             }
@@ -664,7 +694,28 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 if UUID(uuidString:value) != nil && UserDefaults.standard.string(forKey:"lastMail") != value {
                     UserDefaults.standard.set(value,forKey:"lastMail")
                 }
-            case "save": try saveLibrary(value)
+            case "save":
+                let removed = try (data["removeProject"] as? String).map { try vault.projectFiles($0) }
+                if let removed, importingProjects.contains(removed.directory.key) { throw ProjectFiles.Failure.copying }
+                try removed?.validateRemoval(from:value)
+                try saveLibrary(value)
+                if let removed {
+                    do { try removed.trashFolder() }
+                    catch { send("materialError",["message":"项目已移除，资料文件夹未能移到废纸篓，仍保留在 " + removed.folder.path]) }
+                }
+            case "materialTarget":
+                if let rect = data["rect"] as? [CGFloat], rect.count == 4, current == nil {
+                    ui.materialTarget = NSRect(x:rect[0],y:rect[1],width:rect[2],height:rect[3])
+                } else { ui.materialTarget = nil }
+                ui.materialProject = ui.materialTarget == nil ? "" : value
+                ui.materialBatch = ui.materialTarget == nil ? "" : data["batch"] as? String ?? ""
+                ui.materialKeys = ui.materialTarget != nil && data["keys"] as? Bool == true
+            case "materials":
+                Task { @MainActor in
+                    do { reply(try await materialAction(value,data),nil) }
+                    catch { reply(nil,error.localizedDescription) }
+                }
+                return
             case "renderAuthenticatorQR":
                 Task { @MainActor in
                     let png = await Task.detached(priority:.userInitiated) { AuthenticatorQR.render(value) }.value

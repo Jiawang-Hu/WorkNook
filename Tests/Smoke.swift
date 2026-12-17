@@ -135,7 +135,7 @@ extension App {
                      "private.example","legacy.example"]
         let ids = hosts.map { _ in UUID() }
         var rows:[[String:Any]] = hosts.enumerated().map { i,host in
-            ["id":ids[i].uuidString,"url":"https://"+host+"/","type":(6...10).contains(i) ? "mail" : (i == 0 ? "project" : "account"),"dedicated":i == 11]
+            ["id":ids[i].uuidString,"url":"https://"+host+"/","type":(6...10).contains(i) ? "mail" : "account","dedicated":i == 11]
         }
         func content() throws -> String {
             String(decoding:try JSONSerialization.data(withJSONObject:["items":rows]),as:UTF8.self)
@@ -148,6 +148,24 @@ extension App {
               Set(original[3...5]).count == 3, original[6] == original[7], original[6] != original[8],
               original[9] != original[10], original[6] != original[0],
               original[11] == ids[11], original[12] == ids[12] else { throw VaultFailure.invalid }
+
+        guard var oldLibrary = try JSONSerialization.jsonObject(with:Data(encoded.utf8)) as? [String:Any] else { throw VaultFailure.invalid }
+        var projectRows = rows
+        projectRows[0]["type"] = "project" // Shared with the GitHub account in the saved library.
+        projectRows[11]["type"] = "project" // Already independent.
+        oldLibrary["items"] = projectRows
+        var projects = BrowserEnvironments()
+        let migrated = try projects.reconcile(String(decoding:JSONSerialization.data(withJSONObject:oldLibrary),as:UTF8.self),legacy:[])
+        let fresh = UUID()
+        projectRows.append(["id":fresh.uuidString,"url":"https://fresh.example/","type":"project"])
+        var restoredProjects = BrowserEnvironments()
+        guard try restoredProjects.reconcile(migrated,legacy:[]) == migrated else { throw VaultFailure.invalid }
+        _ = try restoredProjects.reconcile(String(decoding:JSONSerialization.data(withJSONObject:["items":projectRows]),as:UTF8.self),warm:[original[0]])
+        guard restoredProjects.entries[ids[0]]?.store == ids[0],
+              restoredProjects.entries[ids[11]]?.store == ids[11],
+              restoredProjects.entries[fresh]?.store == fresh,
+              restoredProjects.entries[ids[2]]?.store == original[0] else { throw VaultFailure.invalid }
+        print("PASS: project isolation, pooled project migration, existing dedicated store and restart")
 
         // Inspect scheduling without allowing any external network activity.
         let scheduler = SiteConnections()
@@ -383,6 +401,45 @@ extension App {
         NSApp.terminate(nil)
     }
 
+    private func checkProjectDirectories(temp:URL,original:URL) throws {
+        let fm = FileManager.default
+        let root = temp.appendingPathComponent("旧版资料",isDirectory:true)
+        let key = UUID(), other = UUID()
+        let legacy = root.appendingPathComponent(key.uuidString,isDirectory:true)
+        try fm.createDirectory(at:legacy,withIntermediateDirectories:true)
+        try Data("existing".utf8).write(to:legacy.appendingPathComponent("以前的文件"))
+        let link = ["name":original.lastPathComponent,"bookmark":try original.bookmarkData().base64EncodedString(),
+                    "id":UUID().uuidString]
+        let rows:[[String:Any]] = [["id":key.uuidString,"name":"同名项目","type":"project","materials":[link]],
+                                   ["id":other.uuidString,"name":"同名项目","type":"project"]]
+        let library = String(decoding:try JSONSerialization.data(withJSONObject:["items":rows]),as:UTF8.self)
+        let first = try ProjectFiles(library:library,project:key.uuidString,root:root)
+        let second = try ProjectFiles(library:library,project:other.uuidString,root:root)
+        guard try first.entries().count == 2, try first.entries().first?.resolve().lastPathComponent == original.lastPathComponent,
+              try second.entries().isEmpty, first.folder.lastPathComponent == "同名项目",
+              second.folder.lastPathComponent == "同名项目 2", !fm.fileExists(atPath:legacy.path)
+        else { throw VaultFailure.invalid }
+        let replacement = temp.appendingPathComponent("替换测试.txt")
+        try Data("before".utf8).write(to:replacement)
+        let staged = ProjectFiles.Import(url:replacement,move:true)
+        try fm.moveItem(at:replacement,to:temp.appendingPathComponent("原位置.txt"))
+        try Data("after".utf8).write(to:replacement)
+        do {
+            try second.importItems([.init(url:original,move:true),staged])
+            throw VaultFailure.invalid
+        } catch ProjectFiles.Failure.missing {}
+        guard fm.fileExists(atPath:original.path), try Data(contentsOf:replacement) == Data("after".utf8),
+              try second.entries().isEmpty else { throw VaultFailure.invalid }
+        let renamed = ProjectDirectory(root:root,key:key,name:"重命名项目")
+        do { _ = try renamed.ensure(rename:true,busy:[key]); throw VaultFailure.invalid }
+        catch ProjectFiles.Failure.copying {}
+        let path = try renamed.ensure(rename:true)
+        let safe = try ProjectDirectory(root:root,key:UUID(),name:"../路径").ensure()
+        guard path.lastPathComponent == "重命名项目", fm.fileExists(atPath:path.appendingPathComponent("以前的文件").path),
+              safe.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
+              try second.entries().isEmpty else { throw VaultFailure.invalid }
+    }
+
     // Drive the same main-window selection and profile path across three app processes.
     private func testRestart() async throws -> Bool {
         func runUI(_ code:String) async throws {
@@ -441,6 +498,326 @@ extension App {
             current!.view.navigate(URL(string:testOrigin + "/" + path)!)
         }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "materials":
+            let fm = FileManager.default
+            let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            let subdir = temp.appendingPathComponent("项目文档",isDirectory:true)
+            try fm.createDirectory(at:subdir,withIntermediateDirectories:true)
+            defer {
+                try? fm.removeItem(at:temp)
+                materialClipboard.releaseGlobally()
+            }
+            let moved = temp.appendingPathComponent("资料附件",isDirectory:true)
+            try fm.createDirectory(at:moved,withIntermediateDirectories:false)
+            try Data("folder".utf8).write(to:moved.appendingPathComponent("附件.txt"))
+            let original = temp.appendingPathComponent("技术方案.md")
+            let slides = temp.appendingPathComponent("项目汇报.pptx")
+            let child = subdir.appendingPathComponent("进度.txt")
+            for url in [original,slides,child] { try Data("test".utf8).write(to:url) }
+            try await runUI("""
+                db.items=[{id:uuid(),type:'project',name:'进程',user:'个人',url:'https://example.test/',color:2},
+                          {id:uuid(),type:'project',name:'博客',user:'个人',url:''},
+                          {id:uuid(),type:'project',name:'工作室',user:'公司',url:'',color:1}]
+                await native('save',JSON.stringify(db))
+                await run('project')
+                await $('.materials').refresh()
+                if($('.materialRow'))throw Error('legacy project')
+                $('.addMaterials').click()
+                """)
+            try await Task.sleep(for:.milliseconds(180))
+            guard let target = ui.materialTarget, target.width < 600 else { throw VaultFailure.invalid }
+            let json = try vault.read()!
+            let records = (try JSONSerialization.jsonObject(with:Data(json.utf8)) as! [String:Any])["items"] as! [[String:Any]]
+            let first = records[0]["id"] as! String
+            let files = try vault.projectFiles(first)
+            let root = files.folder.deletingLastPathComponent()
+            guard files.folder.lastPathComponent == "进程",
+                  fm.fileExists(atPath:root.appendingPathComponent("博客").path),
+                  fm.fileExists(atPath:root.appendingPathComponent("工作室").path) else { throw VaultFailure.invalid }
+            try checkProjectDirectories(temp:temp,original:original)
+            func materialSnapshot(_ name:String) async throws {
+                let cfg = WKSnapshotConfiguration()
+                cfg.snapshotWidth = NSNumber(value:ui.frame.width / (window.screen?.backingScaleFactor ?? 1))
+                let image = try await ui.takeSnapshot(configuration:cfg)
+                let png = NSBitmapImageRep(data:image.tiffRepresentation!)!.representation(using:.png,properties:[:])!
+                try png.write(to:URL(fileURLWithPath:".build/materials-\(name).png"))
+            }
+            do {
+                try files.importItems([.init(url:slides,move:true),.init(url:temp.appendingPathComponent("missing"),move:false)])
+                throw VaultFailure.invalid
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {}
+            guard try files.entries().isEmpty else { throw VaultFailure.invalid }
+            guard fm.fileExists(atPath:slides.path) else { throw VaultFailure.invalid }
+            testMaterialSelection = [original,slides]
+            ui.droppedFiles = [moved]
+            try ProjectFiles.copy([subdir,slides],to:materialClipboard)
+            try await runUI("""
+                if($('.materialDrop .pickFiles')?.textContent.trim()!=='从磁盘选择导入'||$('.pasteFiles')||$('#dialog .primary').textContent!=='确认'||
+                   !$('#dialog .primary').disabled)throw Error('batch dialog')
+                await $('.materials').importFiles('paste')
+                if($$('.pendingRow').length!==2||$('.materialRow'))throw Error('early paste')
+                await $('.materials').importFiles('drop')
+                if(!$('.pendingList').innerText.includes('移动'))throw Error('missing move notice')
+                $('#dialog .cancel').click()
+                """)
+            guard try files.entries().isEmpty, ui.pendingFiles.isEmpty, fm.fileExists(atPath:moved.path)
+            else { throw VaultFailure.invalid }
+            ui.droppedFiles = [moved]
+            try await runUI("""
+                $('.addMaterials').click()
+                await $('.pickFiles').onclick()
+                if($$('.pendingRow').length!==2)throw Error('multiselect')
+                $('.pendingRow:last-child button').click()
+                await $('.materials').importFiles('paste')
+                await $('.materials').importFiles('drop')
+                if($$('.pendingRow').length!==4||!$('.pendingList').innerText.includes('复制')||$('.materialRow')||$('#dialog .primary').disabled)
+                    throw Error('batch staging')
+                """)
+            try await Task.sleep(for:.milliseconds(200))
+            try await materialSnapshot("batch")
+            guard try files.entries().isEmpty else { throw VaultFailure.invalid }
+            try await runUI("""
+                await $('#dialog').onsubmit({preventDefault(){}})
+                await $('.materials').refresh()
+                if($('#dialog')||$$('.materialRow').length!==4||$('.materialName .source')||$('.materialRow button'))
+                   throw Error('batch confirm')
+                """)
+            let stored = files.folder.appendingPathComponent(original.lastPathComponent)
+            try Data("updated".utf8).write(to:original)
+            guard try vault.projectFiles(first).links.isEmpty, ui.pendingFiles.isEmpty,
+                  try Data(contentsOf:stored) == Data("test".utf8), !fm.fileExists(atPath:moved.path),
+                  try Data(contentsOf:files.folder.appendingPathComponent("资料附件/附件.txt")) == Data("folder".utf8)
+            else { throw VaultFailure.invalid }
+            try await Task.sleep(for:.milliseconds(180))
+            guard let list = ui.materialTarget, list.width > 600 else { throw VaultFailure.invalid }
+            let other = try vault.projectFiles(records[1]["id"] as! String)
+            do { _ = try other.selected(["copy-"+original.lastPathComponent]); throw VaultFailure.invalid }
+            catch ProjectFiles.Failure.unavailable {}
+            do { try files.importItems([.init(url:files.folder,move:false)]); throw VaultFailure.invalid }
+            catch ProjectFiles.Failure.recursive {}
+            try Data("changed".utf8).write(to:child)
+            let copied = try Data(contentsOf:files.folder.appendingPathComponent("项目文档/进度.txt"))
+            precondition(copied == Data("test".utf8))
+            let middle = NSPoint(x:list.midX,y:ui.bounds.height-list.midY)
+            guard window.contentView?.hitTest(middle) === ui, ui.registeredDraggedTypes.contains(.fileURL) else {
+                throw VaultFailure.invalid
+            }
+            ui.droppedFiles = [slides]
+            ui.onMaterialDrag?("drop")
+            try await Task.sleep(for:.milliseconds(300))
+            try await runUI("""
+                if($$('.materialRow').length!==5||!$('.materialList').innerText.includes('2.pptx'))throw Error('drop or duplicate')
+                $$('.materialRow').find(row=>row.innerText.includes('技术方案.md')).click()
+                """)
+            guard !fm.fileExists(atPath:slides.path),
+                  fm.fileExists(atPath:files.folder.appendingPathComponent("项目汇报 2.pptx").path)
+            else { throw VaultFailure.invalid }
+            // Feed a real mouse gesture through the workspace monitor. Inspect
+            // the AppKit writers in a private pasteboard instead of dropping
+            // test files onto the user's desktop.
+            func dragOut(_ selector:String, distance:CGFloat = 18) async throws -> [String] {
+                let result:Any? = try await withCheckedThrowingContinuation { continuation in
+                    ui.callAsyncJavaScript("const r=document.querySelector(selector).getBoundingClientRect();return [r.x+32,r.y+r.height/2]",
+                                          arguments:["selector":selector],in:nil,in:.page) { continuation.resume(with:$0) }
+                }
+                guard let xy = result as? [CGFloat] else { throw VaultFailure.invalid }
+                var items = [NSDraggingItem]()
+                ui.materialDragSource.testItems = { items = $0 }
+                defer { ui.materialDragSource.testItems = nil }
+                var point = NSPoint(x:xy[0],y:ui.bounds.height-xy[1])
+                NSApp.sendEvent(mouseEvent(.leftMouseDown,point))
+                point.x += distance
+                NSApp.sendEvent(mouseEvent(.leftMouseDragged,point))
+                try await Task.sleep(for:.milliseconds(200))
+                NSApp.sendEvent(mouseEvent(.leftMouseUp,point))
+                if items.isEmpty { return [] }
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                let writers = items.compactMap { $0.item as? NSPasteboardWriting }
+                guard writers.count == items.count, items.allSatisfy({ !$0.draggingFrame.isEmpty }),
+                      board.writeObjects(writers) else { throw VaultFailure.invalid }
+                let urls = ProjectFiles.files(from:board)
+                guard urls.count == items.count, urls.allSatisfy({
+                    $0.deletingLastPathComponent().resolvingSymlinksInPath().path == files.folder.resolvingSymlinksInPath().path
+                }) else { throw VaultFailure.invalid }
+                return urls.map(\.lastPathComponent)
+            }
+            let docSelector = ".materialRow[data-file='copy-技术方案.md']"
+            let folderSelector = ".materialRow[data-file='copy-项目文档']"
+            guard try await dragOut(".materialHeader").isEmpty,
+                  try await dragOut(docSelector,distance:1).isEmpty,
+                  try await dragOut(folderSelector) == ["项目文档"] else { throw VaultFailure.invalid }
+            try await runUI("""
+                const row=$$('.materialRow').find(row=>row.innerText.includes('技术方案.md'))
+                row.dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}))
+                """)
+            guard try await dragOut(docSelector) == ["技术方案.md","项目文档"],
+                  try files.entries().count == 5 else { throw VaultFailure.invalid }
+            try await runUI("""
+                $('.materialList').click()
+                $$('.materialRow').find(row=>row.innerText.includes('项目汇报.pptx')).click()
+                """)
+            guard try await dragOut(docSelector) == ["技术方案.md"] else { throw VaultFailure.invalid }
+            print("PASS: single, folder and multi-item drag-out, click threshold and header exclusion")
+            func shortcut(_ key:String,_ code:UInt16) async throws {
+                window.focusWorkspace()
+                try await Task.sleep(for:.milliseconds(80))
+                guard ui.materialKeys else { throw VaultFailure.invalid }
+                for type in [NSEvent.EventType.keyDown,.keyUp] {
+                    NSApp.sendEvent(NSEvent.keyEvent(with:type,location:.zero,modifierFlags:[.command],
+                        timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                        context:nil,characters:key,charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!)
+                }
+                try await Task.sleep(for:.milliseconds(250))
+            }
+            try await shortcut("c",8)
+            guard ProjectFiles.files(from:materialClipboard).first?.resolvingSymlinksInPath().path == stored.resolvingSymlinksInPath().path else {
+                print("FAIL: command-C from",window.firstResponder?.className ?? "-")
+                throw VaultFailure.invalid
+            }
+            try await runUI("""
+                $('#q').focus()
+                """)
+            guard !ui.materialKeys else { throw VaultFailure.invalid }
+            try await runUI("""
+                $('#q').blur()
+                await select(db.items[1].id)
+                await $('.materials').refresh()
+                if($('.materialRow'))throw Error('project isolation')
+                """)
+            try await shortcut("v",9)
+            try await runUI("""
+                if(!$('.materialRow')||$('.materialName .source'))throw Error('copy from project folder')
+                const id=db.items[0].id
+                await select(id)
+                await run('edit')
+                $('#url').value='new.example.test'
+                await submit(current())
+                await $('.materials').refresh()
+                if(current().id===id||$$('.materialRow').length!==5)throw Error('change website')
+                $('.materialRow').click()
+                """)
+            for width in [1290,940] {
+                window.setContentSize(NSSize(width:width,height:width==940 ? 620 : 836))
+                try await Task.sleep(for:.milliseconds(240))
+                try await materialSnapshot(String(width))
+            }
+            func rightClickFirst(_ title:String) async throws {
+                let code = "const r=$('.materialRow').getBoundingClientRect();return [r.left+75,r.top+r.height/2]"
+                let result:Any? = try await withCheckedThrowingContinuation { continuation in
+                    ui.callAsyncJavaScript(code,arguments:[:],in:nil,in:.page) { continuation.resume(with:$0) }
+                }
+                guard let xy = result as? [CGFloat] else { throw VaultFailure.invalid }
+                let pt = NSPoint(x:xy[0],y:ui.bounds.height-xy[1])
+                testMaterialOp = nil
+                var handled = false
+                testMaterialMenu = { menu in
+                    guard menu.items.filter({ !$0.isSeparatorItem }).map(\.title) == ["打开","打开方式","在访达中显示","删除"],
+                          let apps = menu.item(withTitle:"打开方式")?.submenu else { return }
+                    if title == "打开方式" {
+                        apps.delegate?.menuNeedsUpdate?(apps)
+                        let choices = apps.items.filter { $0.image != nil }
+                        guard apps.items.last?.title == "其他…", apps.item(withTitle:"App Store…") != nil,
+                              Set(choices.map(\.title)).count == choices.count else { return }
+                        if NSWorkspace.shared.urlForApplication(toOpen:original) != nil {
+                            guard choices.first?.title.hasSuffix("（默认）") == true else { return }
+                        }
+                        apps.performActionForItem(at:choices.isEmpty ? apps.numberOfItems-1 : 0)
+                    } else {
+                        menu.performActionForItem(at:menu.indexOfItem(withTitle:title))
+                    }
+                    handled = true
+                }
+                defer { testMaterialMenu = nil }
+                NSApp.sendEvent(mouseEvent(.rightMouseDown,pt))
+                NSApp.sendEvent(mouseEvent(.rightMouseUp,pt))
+                for _ in 0..<50 where !handled { try await Task.sleep(for:.milliseconds(40)) }
+                guard handled else { print("Menu failed",title); throw VaultFailure.invalid }
+                try await Task.sleep(for:.milliseconds(100))
+            }
+            print("PASS: cancelled and confirmed batches, paste, shortcuts and editing")
+            try await rightClickFirst("打开")
+            guard testMaterialOp?.0 == "open" else { throw VaultFailure.invalid }
+            try await rightClickFirst("打开方式")
+            guard testMaterialOp?.0 == "with" || testMaterialOp?.0 == "other" else { throw VaultFailure.invalid }
+            try await rightClickFirst("在访达中显示")
+            guard testMaterialOp?.0 == "reveal", testMaterialOp?.1.first?.lastPathComponent == original.lastPathComponent
+            else { throw VaultFailure.invalid }
+            try await rightClickFirst("删除")
+            try await runUI("""
+                if(!$('.hint').innerText.includes('废纸篓'))throw Error('delete confirmation')
+                $('#dialog .cancel').click()
+                const row=$$('.materialRow').find(el=>el.innerText.includes('项目文档'))
+                row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+                """)
+            try await Task.sleep(for:.milliseconds(150))
+            guard testMaterialOp?.0 == "folder", let folder = testMaterialOp?.1.first,
+                  folder.lastPathComponent == subdir.lastPathComponent,
+                  fm.fileExists(atPath:folder.appendingPathComponent("进度.txt").path) else { throw VaultFailure.invalid }
+            try await runUI("""
+                $('.batchMaterials').click()
+                if(!$('.deleteSelected').disabled||$$('.materialRow input').length!==5)throw Error('batch mode')
+                $('.selectAllMaterials').click()
+                if($$('.materialRow input:checked').length!==5)throw Error('select all')
+                $('.cancelBatch').click()
+                if($('.materialRow input')||$('.materialRow[aria-selected=true]'))throw Error('cancel batch mode')
+                $('.batchMaterials').click()
+                $$('.materialRow').find(row=>row.innerText.includes('技术方案.md')).querySelector('input').click()
+                $$('.materialRow').find(el=>el.innerText.includes('项目文档')).click()
+                if(!$('.selectAllMaterials').indeterminate||$$('.materialRow input:checked').length!==2)
+                    throw Error('mixed selection')
+                """)
+            try await materialSnapshot("selection")
+            try await runUI("""
+                $('.deleteSelected').click()
+                const hint=$('#dialog .hint').innerText
+                if(!hint.includes('2 项资料')||hint.includes('解除')||!hint.includes('废纸篓'))throw Error('batch warning')
+                $('#dialog .cancel').click()
+                if($$('.materialRow input:checked').length!==2||current().materials?.length)
+                    throw Error('cancel batch confirmation')
+                $('.deleteSelected').click()
+                await $('#dialog').onsubmit({preventDefault(){},currentTarget:$('#dialog')})
+                if($$('.materialRow').length!==3||current().materials?.length||$('.batchMode'))throw Error('batch delete')
+                """)
+            guard fm.fileExists(atPath:original.path), fm.fileExists(atPath:child.path),
+                  !fm.fileExists(atPath:folder.path) else { throw VaultFailure.invalid }
+            for i in 0..<45 {
+                try Data().write(to:files.folder.appendingPathComponent("长列表测试 \(i).pdf"))
+            }
+            try await runUI("""
+                await $('.materials').refresh()
+                const list=$('.materialList'),first=list.firstElementChild
+                first.click()
+                first.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+                if($('.materialRow[aria-selected=true]'))throw Error('sticky selection')
+                list.scrollTop=920
+                window.dispatchEvent(new Event('focus'))
+                await $('.materials').refresh()
+                if(first!==list.firstElementChild||Math.abs(list.scrollTop-920)>1)throw Error('focus reset list')
+                list.click()
+                if(Math.abs(list.scrollTop-920)>1)throw Error('gap scroll jump')
+                """)
+            guard testMaterialOp?.0 == "open" else { throw VaultFailure.invalid }
+            let pointer = NSPoint(x:list.minX+95,y:100)
+            ui.mouseMoved(with:mouseEvent(.mouseMoved,pointer))
+            try await Task.sleep(for:.milliseconds(160))
+            try await runUI("""
+                const hovered=$('.materialRow.hovered')
+                if(!hovered||getComputedStyle(hovered).backgroundColor==='rgba(0, 0, 0, 0)')throw Error('no row hover after opening')
+                """)
+            try await materialSnapshot("hover")
+            try Data().write(to:files.folder.appendingPathComponent("长列表变更.pdf"))
+            try await runUI("""
+                await $('.materials').refresh()
+                if(Math.abs($('.materialList').scrollTop-920)>1)throw Error('reload scroll jump')
+                confirmRemoval(current())
+                await run('deleteItem')
+                """)
+            guard fm.fileExists(atPath:original.path), fm.fileExists(atPath:child.path),
+                  !fm.fileExists(atPath:slides.path), !fm.fileExists(atPath:files.folder.path),
+                  try other.entries().count == 1 else { throw VaultFailure.invalid }
+            print("PASS: named folders, copy, move, cancel, confirmation, native submenu, open folder, reveal, batch deletion, long-list scroll, copy, drop and isolation")
+            return false
         case "recovery":
             try await checkRecovery()
             return false

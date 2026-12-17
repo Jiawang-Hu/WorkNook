@@ -1,4 +1,5 @@
 const paths = {
+ folder:'M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 9h20',
  qr:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM6.5 6.5h.01m11 0h.01m-11 11h.01M14 14h3v3h4m0-3v.01M14 17v4h3m4 0h.01',
  mail:'M4 4.5h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2v-11q0-2 2-2ZM2.5 6l9.5 7 9.5-7',
  account:'M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM3 22a9 8 0 0 1 18 0',

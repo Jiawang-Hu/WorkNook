@@ -261,12 +261,13 @@ if(stage==='account'){
 if(stage==='project'){
  nav('project')
  act('new')
+ assert(!$('#dedicated')&&!$('#dialog').textContent.includes('独立浏览环境'),'no environment option when creating a project')
  $('#name').value='工作室'
  click('[name=owner][value="公司"]')
  $('#url').value='demo.example'
  $('#note').value='工作室官网'
  await submitForm()
- assert(current().user==='公司'&&current().url==='https://demo.example/','project')
+ assert(current().user==='公司'&&current().url==='https://demo.example/'&&current().dedicated,'project uses a dedicated environment')
  assert(!document.body.innerText.includes('关联')&&!current().projects&&items().length===1,'standalone')
  const studio=current()
  const groups=()=>$$('.projectGroup')
@@ -308,10 +309,10 @@ if(stage==='project'){
  await submitForm()
  assert(current().id===studio.id&&items().length===1,'remove only target project')
  act('edit')
- assert(!$('#dedicated').checked,'default pooled project')
- $('#dedicated').checked=true
+ assert(!$('#dedicated')&&!$('#dialog').textContent.includes('独立浏览环境'),'no environment option when editing a project')
+ $('#note').value='官网'
  await submitForm()
- assert(current().id!==studio.id&&current().dedicated&&current().url===studio.url,'dedicated environment gets a fresh identity')
+ assert(current().id===studio.id&&current().dedicated&&current().note==='官网','editing project details keeps its dedicated identity')
 }
 if(stage==='tests'){
  act('edit')

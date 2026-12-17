@@ -17,7 +17,7 @@ struct BrowserEnvironments {
                   let raw = row["id"] as? String, let id = UUID(uuidString:raw),
                   let kind = PageKind(rawValue:row["type"] as? String ?? ""), kind != .preview,
                   let url = secureURL(row["url"] as? String ?? ""), let host = url.host else { return nil }
-            dedicated = row["dedicated"] as? Bool == true
+            dedicated = kind == .project || row["dedicated"] as? Bool == true
             allowsPreconnect = kind != .mail || row["restore"] as? Bool != false
             self.id = id
             self.kind = kind
@@ -73,16 +73,20 @@ struct BrowserEnvironments {
         let saved = library["browserStores"] as? [String:String] ?? [:]
         var migrated = false
         if let legacy {
-            // Reflect legacy isolation in the editor. Users can explicitly
-            // switch to pooling later without automatically losing a session.
+            sealed = Set((library["sealedStores"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
             for i in rows.indices {
-                guard let item = Entry(rows[i]), item.kind != .mail, !item.dedicated,
-                      legacy.contains(item.id), saved[item.id.uuidString] == nil else { continue }
+                guard let item = Entry(rows[i]) else { continue }
+                let savedStore = saved[item.id.uuidString]
+                // An old pool may still hold the project's third-party session.
+                if item.kind == .project, let store = savedStore.flatMap(UUID.init(uuidString:)), store != item.id {
+                    sealed.insert(store)
+                }
+                guard rows[i]["dedicated"] as? Bool != true,
+                      item.kind == .project || (item.kind == .account && legacy.contains(item.id) && savedStore == nil) else { continue }
                 rows[i]["dedicated"] = true
                 migrated = true
             }
             if migrated { library["items"] = rows }
-            sealed = Set((library["sealedStores"] as? [String] ?? []).compactMap(UUID.init(uuidString:)))
         }
         let items = rows.compactMap(Entry.init)
         let ids = Set(items.map(\.id))
@@ -106,7 +110,8 @@ struct BrowserEnvironments {
         for item in items {
             let store:UUID?
             if let legacy {
-                store = saved[item.id.uuidString].flatMap(UUID.init(uuidString:)) ?? (legacy.contains(item.id) ? item.id : nil)
+                store = item.kind == .project ? item.id :
+                    saved[item.id.uuidString].flatMap(UUID.init(uuidString:)) ?? (legacy.contains(item.id) ? item.id : nil)
             } else {
                 if let old = entries[item.id], old.kind != item.kind || old.home != item.home || old.dedicated != item.dedicated {
                     throw VaultFailure.invalid // Changing identity requires a fresh record ID.

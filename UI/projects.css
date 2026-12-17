@@ -1,0 +1,103 @@
+main:has(.projectDetail),.detailBody:has(.projectDetail){
+ padding:0;align-items:stretch;background:transparent;box-shadow:none;overflow:visible
+}
+main:has(.projectDetail):has(>.tabStrip){gap:6px}
+main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
+.projectDetail{
+ flex:1;min-height:0;display:flex;flex-direction:column;gap:var(--gap);
+ --edge:clamp(22px,2.1vw,38px);font-size:clamp(15px,1.1vw,18px)
+}
+.projectDetail .sheet{
+ margin:0;border-radius:var(--radius);box-shadow:0 3px 9px #3756bd22,0 7px 28px #314bbb0c;
+ background:linear-gradient(120deg,#ffffffcb,#f7f8ffb5);display:flex;flex-direction:column
+}
+.projectOverview{padding:var(--edge);max-height:48%}
+.projectOverview .heading{margin:0;gap:1.1em;flex:none}
+.projectTitle{min-width:0;flex:1}
+.projectTitle h1{-webkit-line-clamp:2;font-size:clamp(24px,2vw,34px)}
+.ownerLabel{display:flex;align-items:center;gap:.4em;margin-top:.35em;font-weight:500}
+.projectOverview .actions{margin:0;gap:.75em}
+.projectDetail :is(.actions button,.addMaterials){min-width:0;min-height:36px;height:2.6em;padding:0 1.1em;border-radius:.83em;font-size:1em}
+.projectDetail .outline{border:1px solid #c8d4ff;background:#ffffff5c;box-shadow:0 2px 4px #3249bc13;color:var(--navy)}
+.projectFields{
+ margin-top:1.45em;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+ border:1px solid #536ed51f;border-radius:1em;background:#e6edff77
+}
+.projectFields .field{min-height:3.4em;padding:.46em 1em;gap:1.2em}
+.projectFields .field:first-child{border:0}
+.projectFields .label{width:6.9em;border-right:1px solid #ced8f3;color:#405387}
+.projectFields .field:has(.note){align-items:flex-start;padding-block:.8em}
+.projectFields .link{overflow-wrap:anywhere;text-align:left}
+.projectFields .ib{background:#ffffffb0;color:#374882;border-radius:9px;box-shadow:0 2px 6px #3249bc17}
+.projectDetail .materials{flex:1;min-height:0;padding:0 .68em .7em;outline:none}
+.materialBar{display:flex;align-items:center;padding:1.15em calc(var(--edge) - .68em) .65em;gap:.8em;color:var(--accent)}
+.materialBar h2{color:var(--ink)}
+.materialCount{color:#485b8e;font-size:.92em}
+.materialBar .addMaterials{height:2.45em;color:var(--accent);border-color:#adbaff;padding:0 .95em}
+.materialGrid{
+ display:grid;grid-template-columns:minmax(0,1.95fr) minmax(0,1fr) minmax(7em,1fr);
+ gap:.8em;align-items:center;padding:0 .68em 0 calc(var(--edge) - .68em)
+}
+.materialHeader{padding-block:.4em .5em;border-bottom:1px solid var(--line)}
+.materialHeader button{justify-self:start;color:#47598b;font-size:.9em;font-weight:550}
+.materialHeader button:not([aria-pressed=true]) svg{visibility:hidden}
+.materialHeader .ascending svg{transform:rotate(180deg)}
+.materialList{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#38579940 transparent;overscroll-behavior:contain}
+.materialRow{height:2.73em;border-bottom:1px solid #405bad13;cursor:default;color:var(--sub)}
+.materialRow.hovered,.materialRow[aria-selected=true]{border-radius:.55em;border-color:transparent;background:#dfe8ff}
+.materialRow[aria-selected=true]{background:linear-gradient(100deg,#d8e1ff,#cedbff)}
+.materialName{display:flex;gap:.8em;align-items:center;color:var(--ink);font-weight:500}
+.materialName img,.materialName>.icon{width:1.88em;height:1.88em;flex:none;object-fit:contain}
+.materialRow :is(bdi,.kind,time){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.materialRow.missing .kind{color:var(--danger)}
+.materialEmpty,.materialDrop{
+ display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;
+ gap:.65em;color:var(--sub);font-size:.94em
+}
+.materialEmpty{height:100%;min-height:7em}
+.materialEmpty .icon,.materialDrop .icon{color:#6575ea}
+.materialEmpty strong,.materialDrop strong{color:var(--navy);font-size:1.12em;font-weight:570}
+.materialDrop{padding:1.85em 1em;border:1.5px dashed #abbaef;border-radius:16px;background:#eff3ff;margin-top:18px}
+.materials:focus-visible,.materials.dragging,.materialDrop.dragging{box-shadow:inset 0 0 0 2px #686cff}
+.materials.dragging,.materialDrop.dragging{background:#eef0ff}
+.materials.dragging{position:relative}
+.materials.dragging:after{
+ content:"松开以移动到当前项目";position:absolute;inset:7px;border:2px dashed #8796ee;
+ background:#eff3fff2;color:#303ac4;border-radius:calc(var(--radius) - 5px);
+ font-size:1.12em;font-weight:600;display:grid;place-items:center;pointer-events:none
+}
+@container (max-width:610px){
+ .projectDetail{--edge:16px;font-size:14px}
+ .projectOverview .heading{gap:10px}
+ .projectOverview .logo{width:44px;height:44px}
+ .projectTitle h1{font-size:20px}
+ .projectOverview .actions{gap:7px}
+ .projectDetail .actions button{padding-inline:10px;gap:6px;font-size:13px}
+ .projectFields{margin-top:1em}
+ .materialBar{gap:8px}
+ .materialGrid{gap:.5em;grid-template-columns:minmax(0,2fr) minmax(0,1fr) 7em}
+ .materialName{gap:.4em}
+}
+.materialDialog .primary{transition:none}
+.materialDrop .pickFiles{background:white;border:1px solid #bac7ff;color:var(--accent);box-shadow:0 2px 5px #3249bc14;font-size:15px;margin-bottom:5px}
+.materialDrop .pickFiles .icon{color:inherit}
+.materialDrop strong{font-size:14px}
+.pendingMaterials{margin-top:18px;color:var(--navy)}
+.pendingList{margin-top:6px;max-height:min(25vh,180px);overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.pendingRow{display:flex;align-items:center;height:36px;gap:9px;border-top:1px solid var(--line)}
+.pendingRow bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pendingRow>.icon{color:#5668bc}
+.pendingRow span{margin-left:auto;color:var(--sub);font-size:12px;flex:none}
+.pendingRow .ib{height:26px;width:26px}
+
+.materialBar :is(.batchMaterials,.cancelBatch,.deleteSelected){
+ height:2.45em;min-height:34px;padding:0 .85em;font-size:.95em;white-space:nowrap;font-weight:550;border-radius:.8em
+}
+.materialBar :is(.batchMaterials,.cancelBatch){color:#47598b}
+.materialBar .batchMaterials:hover:not(:disabled){color:var(--danger);background:#ffe7ed}
+.materialBar .deleteSelected{min-width:5em}
+.batchMode .materialGrid{grid-template-columns:16px minmax(0,1.95fr) minmax(0,1fr) minmax(7em,1fr)}
+.batchMode :is(.materialRow,input){cursor:pointer}
+@container (max-width:610px){
+ .materialBar :is(.batchMaterials,.cancelBatch,.deleteSelected,.addMaterials){padding-inline:.6em;gap:.35em}
+}
