@@ -88,19 +88,14 @@ if(stage==='return'){
  assert(id===items()[1].id&&webID===id,'switch via single click')
  act('details')
  act('edit')
- assert(!webID&&$('#dialog')&&$('#pass').getClientRects().length&&!$('details')&&!$('#user').required&&$('#restore').checked,'optional credentials, restore enabled')
+ assert(!webID&&$('#dialog')&&$('#pass').getClientRects().length&&!$('details')&&!$('#user').required,'optional credentials')
  assert($('#pass').type==='password'&&$('#pass').getBoundingClientRect().top<$('#name').getBoundingClientRect().top,'password always visible above alias')
  $('#user').value='office@example.com'
  $('#pass').value='test-only'
- $('#restore').checked=false
  $('#name').value='工作邮箱'
  await submitForm()
  assert(current().name==='工作邮箱'&&!webID&&$('.mailDetail')&&$('.tabStrip'),'rename preserves details and the open tab')
- assert(current().restore===false&&current().pass==='test-only','independent mail settings')
- act('edit')
- assert($('#pass').getClientRects().length&&$('#pass').type==='password'&&!$('#restore').checked,'edit saved options')
- $('#restore').checked=true
- await submitForm()
+ assert(current().id===id&&!('restore' in current())&&current().pass==='test-only','saved password and mailbox identity')
  act('new')
  await provider('Outlook')
  $('#user').value='discard@example.com'
@@ -139,7 +134,9 @@ if(stage==='mailEdit'){
  assert(eye.getAttribute('aria-label')==='显示密码'&&$('#secret').textContent===passwordMask,'conceal masks the revealed password')
  act('edit')
  assert(!$('#engine')&&!$('#dialog').innerText.includes('内核'),'no engine picker')
- assert($('#restore').checked&&$('#pass').type==='password'&&$('#pass').getClientRects().length,'restoration option and masked password')
+ assert(!$('#dialog .loginHint')&&!$('#dialog input[type=checkbox]'),'mail editor has no password hint or restore checkbox')
+ assert($$('#dialog .foot button').map(b=>b.textContent.trim()).join('/')==='取消/保存','mail editor only offers cancel and save')
+ assert($('#pass').type==='password'&&$('#pass').getClientRects().length,'masked password')
 }
 if(stage==='account'){
  act('close')
@@ -331,7 +328,7 @@ if(stage==='tests'){
  assert(!$('.item'),'scoped search')
  await init()
  await wait()
- assert(current()?.name==='工作邮箱'&&current().pass==='test-only'&&current().restore,'reload last mail')
+ assert(current()?.name==='工作邮箱'&&current().pass==='test-only'&&!('restore' in current()),'reload last mail')
  nav('account')
  assert(items().length===1&&current().name==='Claude Pro','account retained')
 }
@@ -389,8 +386,11 @@ if(stage==='labels'){
  act('rowMore')
  click('[data-option=edit]')
  assert(formItem===outlook&&current()===active&&!webID,'edit a different row without navigating')
- click('#dialog [data-act=delete]')
- assert($('#dialog .hint').textContent.includes('Alex Chen')&&formItem===outlook,'confirm the edited row')
+ act('close')
+ await wait()
+ act('rowMore')
+ click('#rowMenu [data-option=delete]')
+ assert($('#dialog .hint').textContent.includes('Alex Chen')&&formItem===outlook,'confirm removal of the selected row')
  act('close')
  await wait()
  assert(current()===active&&webID===active.id,'cancel restores previous page')
@@ -418,13 +418,14 @@ if(stage==='labels'){
 }
 if(stage==='legacy'){
  db.items=db.items.filter(r=>!r.labelFixture)
- act('edit')
- click('#dialog [data-act=delete]')
+ await run('details')
+ click('.mailDetail [data-act=delete]')
  await submitForm()
  assert(items().length===2&&items().some(x=>x.name==='工作邮箱'),'mailboxes removed independently')
  nav('account')
  const kept=db.items.find(r=>r.type==='mail'&&r.name==='工作邮箱')
  kept.engine='WebKit'
+ kept.restore=false
  const example={id:uuid(),type:'mail',name:'旧示例',url:providers.Gmail,user:'test@example.com',sample:true}
  const old={id:uuid(),type:'project',name:'旧项目',user:'个人',url:'https://test.example/',note:'旧备注',tags:[],projects:[]}
  const saved=db.items.find(r=>r.type==='account')
@@ -443,7 +444,7 @@ if(stage==='legacy'){
  assert(!('showSamples' in updated)&&updated.items.every(r=>!r.sample)&&updated.accountAutofill===true,'saving omits retired examples and preserves login suggestions')
  nav('mail')
  const migrated=items().find(r=>r.id===kept.id)
- assert(migrated&&!('engine' in migrated)&&migrated.user===kept.user&&migrated.pass===kept.pass&&migrated.name===kept.name,'legacy engine preference dropped without losing mailbox metadata')
+ assert(migrated&&!('engine' in migrated)&&!('restore' in migrated)&&migrated.user===kept.user&&migrated.pass===kept.pass&&migrated.name===kept.name,'legacy mail preferences dropped without losing mailbox metadata')
  assert(!document.body.innerText.includes('旧示例')&&items().length===2,'only personal mailboxes are shown')
  nav('project')
  assert(current()?.name==='旧项目'&&$('.note').textContent==='旧备注','old record')

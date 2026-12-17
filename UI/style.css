@@ -272,7 +272,7 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .foot{margin-top:24px;gap:10px}
 .foot button:not(.primary,.danger,.cancel){gap:6px;min-height:34px;padding:0 .57em}
 .foot .red{margin-left:-.57em}
-.foot .reset{color:var(--sub)}
+.foot .reset{color:var(--sub);font-size:13px}
 .foot .primary,.foot .cancel,.foot .danger{min-width:80px}
 .providers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:22px}
 .provider{justify-content:flex-start;gap:9px;padding:0 10px;height:54px;border-radius:14px;background:#fff;border:1px solid #dfe6f7;font-weight:540;white-space:nowrap;box-shadow:0 2px 5px #1b36a505}
@@ -291,7 +291,7 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .mailboxSuffix:empty{display:none}
 .first .foot{justify-content:flex-end}
 .first .primary{height:45px;font-size:15px;gap:10px}
-.restore,.reset{font-size:13px}
+.environmentOption{font-size:13px}
 #toast{position:fixed;z-index:10;left:50%;bottom:30px;transform:translate(-50%,12px);display:flex;align-items:center;gap:9px;opacity:0;pointer-events:none;background:#13285b;color:white;padding:12px 18px;font-size:14px;font-weight:500;border-radius:16px;box-shadow:0 8px 24px #19276b35;transition:.18s}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast svg{color:#62f0e8}

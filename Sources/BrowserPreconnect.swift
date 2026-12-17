@@ -107,6 +107,7 @@ final class SiteConnections {
         let expires:TimeInterval
         let revisit:TimeInterval
         let directed:Bool
+        let maintained:Bool
     }
     // An expiring hint is a prediction, never proof of a live socket.
     private var hints:[UUID:Hint] = [:]
@@ -127,21 +128,20 @@ final class SiteConnections {
     private var timer:Timer?
     private let capacity = 16
     private let unknownLimit = 4
+    private let maintenanceLimit = 4
     private var usage:[UUID:SiteUsage] = {
         guard let data = UserDefaults.standard.data(forKey:"siteUsage"),
               let decoded = try? JSONDecoder().decode([UUID:SiteUsage].self,from:data) else { return [:] }
         return decoded
     }()
-    var visible:()->Bool {
-        get { pool.visible }
-        set { pool.visible = newValue }
-    }
     #if TESTING
     var count:Int { hints.count }
     var reviewDeadline:TimeInterval { nextReview }
     func score(_ id:UUID) -> Double? { scores[id] }
     func advanceReview() { nextReview = 0 }
     func hintAge(_ id:UUID) -> TimeInterval? { hints[id]?.connection.age }
+    func isMaintained(_ id:UUID) -> Bool { hints[id]?.maintained == true }
+    var warmupWindowOverride:TimeInterval?
     var deferredIDs:[UUID] { deferred.map(\.id) }
     var pendingIDs:[UUID] { queued.map(\.id) }
     func isPrepared(_ id:UUID) -> Bool { hints[id]?.connection.current == true }
@@ -195,7 +195,7 @@ final class SiteConnections {
     func schedule(_ entries:[Entry]) {
         var existing = Set(hints.keys).union(queued.map(\.id)).union(deferred.map(\.id))
         if let preferred { existing.insert(preferred.id) }
-        let new = entries.filter { $0.allowsPreconnect && existing.insert($0.id).inserted }
+        let new = entries.filter { existing.insert($0.id).inserted }
         guard !new.isEmpty else { return }
         for entry in new { expired[entry.id] = nil }
         queued += new
@@ -204,10 +204,9 @@ final class SiteConnections {
         if !suspended { pump() }
     }
 
-    // Returning to the workspace or a module after a long pause is useful
-    // intent. Don't keep every saved origin alive throughout an idle day.
+    // Returning to the workspace lets other previously visited sites warm up.
     func returned(to kind:PageKind? = nil) {
-        guard !expired.isEmpty, !suspended, visible() else { return }
+        guard !expired.isEmpty, !suspended else { return }
         let candidates = expired.values.filter { (kind == nil || $0.kind == kind) && (usage[$0.id]?.visits ?? 0) > 0 }
             .sorted { scores[$0.id,default:0] > scores[$1.id,default:0] }
         schedule(Array(candidates.prefix(4)))
@@ -216,7 +215,7 @@ final class SiteConnections {
     // A deliberate hover or a details selection beats a historical estimate.
     // Reuse a recent hint even if the same row emits both events.
     func prioritize(_ entry:Entry) {
-        guard entry.allowsPreconnect, !suspended, visible() else { return }
+        guard !suspended else { return }
         if let hint = hints[entry.id], hint.connection.current, hint.connection.age < 15 { return }
         if let previous = preferred, previous.id != entry.id { queued.append(previous) }
         remove(entry.id)
@@ -273,9 +272,9 @@ final class SiteConnections {
         requeue()
         if !suspended { wake(after:0.65) }
     }
-    func suspend() {
+    func suspend(discardStandby:Bool = false) {
         suspended = true
-        pool.setSuspended(true)
+        pool.setSuspended(true,discardStandby:discardStandby)
         requeue()
     }
     func resume() {
@@ -285,22 +284,32 @@ final class SiteConnections {
         pump()
     }
 
-    private func issue(_ entry:Entry,now:TimeInterval,until:TimeInterval? = nil,directed:Bool = false) {
+    private func issue(_ entry:Entry,now:TimeInterval,until:TimeInterval? = nil,directed:Bool = false,maintained:Bool = false) {
         guard let origin = BrowserPreconnect.origin(for:entry.home) else { return }
         let stats = estimate(entry)
-        let expiry = until ?? (now + (stats.delay == 0 ? 25 : stats.lifetime))
+        var window = stats.delay == 0 ? 25 : stats.lifetime
+        #if TESTING
+        window = warmupWindowOverride ?? window
+        #endif
+        let expiry = until ?? (now + window)
         let connection = BrowserPreconnect(origin:origin,store:pool.store(entry.store))
         // Renew slow predictions within their finite budget. Never issue a
         // last handshake with too little time to be useful.
         let revisit = min(expiry,now+25)
-        hints[entry.id] = Hint(entry:entry,connection:connection,expires:expiry,revisit:revisit,directed:directed)
+        hints[entry.id] = Hint(entry:entry,connection:connection,expires:expiry,revisit:revisit,directed:directed,maintained:maintained)
+    }
+
+    private func maintenanceCandidates() -> [Entry] {
+        expired.values.filter { entry in
+            guard let history = usage[entry.id] else { return false }
+            return history.visits > 0 && history.delay >= 1
+        }.sorted { scores[$0.id,default:0] > scores[$1.id,default:0] }
     }
 
     private func pump() {
         guard !suspended else { return }
         timer?.invalidate()
         let now = ProcessInfo.processInfo.systemUptime
-        let active = visible() && !NetworkChanges.shared.offline
         let elapsed = hints.filter { $0.value.expires <= now ||
             ($0.value.revisit <= now && $0.value.expires-now < 8) }
         for (id,hint) in elapsed {
@@ -308,10 +317,7 @@ final class SiteConnections {
             expired[id] = hint.entry
         }
         if (!elapsed.isEmpty && !deferred.isEmpty) || (now >= nextReview && !queued.isEmpty) { rank() }
-        guard active else {
-            if !hints.isEmpty || !queued.isEmpty || preferred != nil { wake(after:2) }
-            return
-        }
+        guard !NetworkChanges.shared.offline else { return }
         if now >= nextBatch {
             var remaining = 4
             if let preferred {
@@ -329,12 +335,23 @@ final class SiteConnections {
             }
             let due = hints.values.filter { $0.revisit <= now }.sorted { $0.revisit < $1.revisit }
             for item in due.prefix(remaining) {
-                issue(item.entry,now:now,until:item.expires,directed:item.directed)
+                issue(item.entry,now:now,until:item.expires,directed:item.directed,maintained:item.maintained)
                 remaining -= 1
             }
             while remaining > 0 && hints.count < capacity && !queued.isEmpty {
                 issue(queued.removeFirst(),now:now)
                 remaining -= 1
+            }
+            // Use spare slots after regular work has been dispatched. Keep
+            // previously visited slow sites warm without polling their pages.
+            let maintained = hints.values.count(where: \.maintained)
+            let available = min(remaining,capacity-hints.count,maintenanceLimit-maintained)
+            if available > 0 {
+                for entry in maintenanceCandidates().prefix(available) {
+                    expired[entry.id] = nil
+                    issue(entry,now:now,maintained:true)
+                    remaining -= 1
+                }
             }
             if remaining < 4 { nextBatch = now + 0.25 }
         }
@@ -368,7 +385,7 @@ final class SiteConnections {
             guard let delay = usage[entry.id]?.delay, let origin = BrowserPreconnect.origin(for:entry.home) else { continue }
             siteDelay[origin] = max(siteDelay[origin,default:0],delay)
         }
-        let valid = plan.entries.filter { $0.value.allowsPreconnect }
+        let valid = plan.entries
         pool.reconcile(plan)
         stores = plan.order.compactMap { valid[$0]?.store }
         hintedOpens.formIntersection(plan.entries.keys)

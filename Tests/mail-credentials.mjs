@@ -10,7 +10,7 @@ function fixture({failSave=false,provider}={}){
  const fields={
   '#dialog':{dataset:{fillOrigin:'https://accounts.google.com'}},
   '#user':{value:'unit@example.com',focus(){}},'#pass':{value:'test secret'},
-  '#name':{value:'Work'},'#restore':{checked:false},
+  '#name':{value:'Work'},
   '#url':provider==='custom'?{value:'https://mail.example.com'}:undefined,
   '#mailboxSuffix':{textContent:''},
   '.provider[aria-pressed=true]':provider&&{dataset:{id:provider}}
@@ -34,7 +34,7 @@ function fixture({failSave=false,provider}={}){
   vm.runInContext(readFileSync(new URL('../UI/'+file+'.js',import.meta.url),'utf8'),ctx)
  }
  const model=vm.runInContext(`(()=>{
-   db={items:[{type:'mail',id:'a',url:providers.Gmail,name:'Work',restore:false,detectedAccount:'old@example.com'},
+   db={items:[{type:'mail',id:'a',url:providers.Gmail,name:'Work',detectedAccount:'old@example.com'},
               {type:'mail',id:'b',url:providers.Gmail,user:'other@example.com',pass:'other'}]}
    selection.mail='a'
    render=()=>{webID=selection.mail}
@@ -49,9 +49,9 @@ function fixture({failSave=false,provider}={}){
 
 test('startup dispatches every eligible page without timers or waiting for the first reply',async()=>{
  const {ctx,events}=fixture()
- ctx.recent={mail:['active','removed','disabled','closed','latest','older'],
+ ctx.recent={mail:['active','removed','legacy','closed','latest','older'],
   account:'work',project:'site',open:{active:true,latest:true,older:false,first:true,
-   disabled:true,work:true,personal:false,site:true}}
+   legacy:true,work:true,personal:false,site:true}}
  let release
  ctx.window.webkit.messageHandlers.desktop.postMessage=msg=>{
   if(msg.action==='preconnect'){
@@ -67,8 +67,8 @@ test('startup dispatches every eligible page without timers or waiting for the f
  }
  const started=vm.runInContext(`
   webID='active'
-  db.items=['active','first','older','latest','disabled','closed','unvisited'].map(id=>({
-   id,type:'mail',url:providers.Gmail,restore:id!=='disabled'
+  db.items=['active','first','older','latest','legacy','closed','unvisited'].map(id=>({
+   id,type:'mail',url:providers.Gmail,restore:id!=='legacy'
   }))
   addTab(db.items[0])
   db.items.push({id:'personal',type:'account',url:'https://personal.test'},
@@ -76,14 +76,15 @@ test('startup dispatches every eligible page without timers or waiting for the f
                 {id:'empty',type:'project'},{id:'site',type:'project',url:'https://site.test'})
   warmPages(recent)
  `,ctx)
- assert.deepEqual(events,['latest','work','site','older','personal','first'])
+ assert.deepEqual(events,['legacy','work','site','latest','personal','older','first'])
  release(true)
  await started
  assert.equal(events.at(-1),'preconnect')
  assert.equal(vm.runInContext("lastTab('work').id",ctx),'work')
  assert.equal(vm.runInContext("tabsFor('personal')[0].selected",ctx),false)
  assert.equal(vm.runInContext("tabsFor('older')[0].selected",ctx),false)
- for(const id of ['closed','unvisited','disabled']){
+ assert.equal(vm.runInContext("lastTab('legacy').selected",ctx),true)
+ for(const id of ['closed','unvisited']){
   assert.equal(vm.runInContext(`tabsFor('${id}').length`,ctx),0)
  }
 })
@@ -99,12 +100,12 @@ test('startup sends only candidate IDs without opening unvisited, recent-only or
             {id:'remove',type:'project',url:'https://removed.test'},
             {id:'last',type:'account',url:'https://last.test'},
             {id:'inbox',type:'mail',url:providers.Gmail,pass:'secret'},
-            {id:'disabled',type:'mail',url:providers.Gmail,restore:false}]
+            {id:'legacy',type:'mail',url:providers.Gmail,restore:false}]
   warmPages({mail:[],account:'last',project:'remove',open:{link:true}})
  `,ctx)
  assert.equal(events.length,1)
  assert.equal(events[0].action,'preconnect')
- assert.deepEqual(Array.from(events[0].ids),['link','unused','extra','same','remove','last','inbox'])
+ assert.deepEqual(Array.from(events[0].ids),['link','unused','extra','same','remove','last','inbox','legacy'])
  assert.deepEqual(Object.keys(events[0]).sort(),['action','ids','value'])
  assert.equal(vm.runInContext("tabsFor('unused').length",ctx),0)
  assert.equal(vm.runInContext("tabsFor('last').length + tabsFor('remove').length",ctx),0)
@@ -118,11 +119,12 @@ test('intent hints are debounced and send only the eligible saved ID',()=>{
  const flush=()=>timers.splice(0).forEach(fn=>fn())
  vm.runInContext(`
   const hovered={isConnected:true,matches:()=>true}
+  db.items[0].restore=false
   anticipate('b',hovered)
   anticipate('a',hovered)
  `,ctx)
  flush()
- assert.equal(events.length,0)
+ assert.deepEqual(events.splice(0).map(e=>({...e})),[{action:'anticipate',value:'a'}])
  vm.runInContext("anticipate('b',hovered);hovered.isConnected=false",ctx)
  flush()
  assert.equal(events.length,0)
@@ -134,21 +136,19 @@ test('intent hints are debounced and send only the eligible saved ID',()=>{
  assert.equal(events.length,1)
 })
 
-test('resuming a hidden launch skips closed tabs and stops under memory pressure',async()=>{
+test('startup dispatches restored pages while hidden and stops under memory pressure',async()=>{
  const {ctx,events}=fixture()
+ ctx.document.hidden=true
  ctx.window.webkit.messageHandlers.desktop.postMessage=async msg=>{
+  assert.equal(msg.action,'warmPage')
   events.push(msg.value)
-  return events.length<=2?'hidden':'stop'
- }
- ctx.setTimeout=resolve=>{
-  vm.runInContext("tabGroups.delete('b')",ctx)
-  resolve()
+  return 'stop'
  }
  await vm.runInContext(`
   db.items.push({id:'work',type:'account',url:'https://work.test'})
   warmPages({mail:[],open:{b:true,work:true}})
  `,ctx)
- assert.deepEqual(events,['b','work','work'])
+ assert.deepEqual(events,['b','work'])
 })
 
 test('mailbox details reveal only the current password and mask it again',async()=>{
@@ -239,7 +239,7 @@ test('save precedes fill and remains available when no field matches',async()=>{
  assert.equal(saved.user,'unit@example.com')
  assert.equal(saved.pass,'test secret')
  assert.equal(saved.name,'Work')
- assert.equal(saved.restore,false)
+ assert.ok(!('restore' in saved))
  assert.ok(!('detectedAccount' in saved))
  assert.equal(other.pass,'other')
  assert.equal(events[1].password,saved.pass)
@@ -267,6 +267,20 @@ test('editing and clearing a password update the same mailbox without filling',a
  assert.equal(model.loginSummary().saved,false)
  assert.equal(JSON.parse(events.at(-1).value).items[0].pass,'')
  assert.equal(events.filter(e=>e.action==='fillLogin').length,1)
+})
+
+test('changing the mailbox address preserves the password and record',async()=>{
+ const {model,events,fields}=fixture()
+ await model.submit()
+ fields['#dialog'].dataset={}
+ fields['#user'].value='renamed@example.com'
+ await model.submit()
+ assert.deepEqual(events.map(e=>e.action),['save','fillLogin','save'])
+ const [saved,other]=JSON.parse(events.at(-1).value).items
+ assert.equal(saved.id,'a')
+ assert.equal(saved.user,'renamed@example.com')
+ assert.equal(saved.pass,'test secret')
+ assert.equal(other.pass,'other')
 })
 
 test('failed storage rolls back the record and prevents fill',async()=>{

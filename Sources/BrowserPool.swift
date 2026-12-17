@@ -23,7 +23,6 @@ final class BrowserPool {
     private var assignments:[UUID:UUID] = [:]
     private var pending:Timer?
     private var suspended = false
-    var visible:()->Bool = { true }
     #if TESTING
     var standbyIDs:Set<UUID> { Set(spare.keys) }
     func standby(_ id:UUID) -> WKWebView? { spare[id] }
@@ -54,10 +53,9 @@ final class BrowserPool {
     func reconcile(_ plan:BrowserEnvironments) {
         let entries = plan.entries.values
         let existing = Set(entries.map(\.store))
-        assignments = plan.entries.filter { $0.value.allowsPreconnect }.mapValues(\.store)
-        let eligible = Set(assignments.values)
+        assignments = plan.entries.mapValues(\.store)
         recent.removeAll { $0.identifier.map(existing.contains) != true }
-        spare = spare.filter { eligible.contains($0.key) }
+        spare = spare.filter { existing.contains($0.key) }
     }
 
     // Let startup restoration claim stores first. Prepare at most one blank
@@ -71,7 +69,7 @@ final class BrowserPool {
     }
 
     private func fill(_ ordered:[UUID]) {
-        guard !suspended, visible() else { return }
+        guard !suspended else { return }
         let live = liveStores
         let open = profiles()
         let available = Set(assignments.compactMap { open[$0.key] == nil ? $0.value : nil })
@@ -101,8 +99,12 @@ final class BrowserPool {
         spare.removeAll()
         recent.removeAll()
     }
-    func setSuspended(_ value:Bool) {
+    func setSuspended(_ value:Bool, discardStandby:Bool = false) {
         suspended = value
-        if value { clear() }
+        if value {
+            pending?.invalidate()
+            pending = nil
+        }
+        if discardStandby { clear() }
     }
 }

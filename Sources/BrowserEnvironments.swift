@@ -9,7 +9,6 @@ struct BrowserEnvironments {
         let home:URL
         let family:String
         let dedicated:Bool
-        let allowsPreconnect:Bool
         var store:UUID
 
         init?(_ row:[String:Any]) {
@@ -18,7 +17,6 @@ struct BrowserEnvironments {
                   let kind = PageKind(rawValue:row["type"] as? String ?? ""), kind != .preview,
                   let url = secureURL(row["url"] as? String ?? ""), let host = url.host else { return nil }
             dedicated = kind == .project || row["dedicated"] as? Bool == true
-            allowsPreconnect = kind != .mail || row["restore"] as? Bool != false
             self.id = id
             self.kind = kind
             self.home = url

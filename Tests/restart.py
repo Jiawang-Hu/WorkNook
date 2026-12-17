@@ -106,13 +106,13 @@ class Inbox(http.server.BaseHTTPRequestHandler):
             if self.server.phase == 'startup-timing':
                 time.sleep(1)
             elif self.server.phase == 'startup-restore':
-                # No response can free a loading slot before all 11 requests arrive.
+                # No response can free a loading slot before all 12 requests arrive.
                 with self.server.arrivals_lock:
                     arrivals = self.server.arrivals
                     arrivals.setdefault(name, time.monotonic())
-                    if len(arrivals) == 11:
+                    if len(arrivals) == 12:
                         spread = max(arrivals.values()) - min(arrivals.values())
-                        print(f'11 requests in flight before first response, spread {spread:.3f}s', flush=True)
+                        print(f'12 requests in flight before first response, spread {spread:.3f}s', flush=True)
                         self.server.all_started.set()
                 if not self.server.all_started.wait(timeout=6):
                     self.send_error(503, 'Startup requests were serialized')
@@ -316,9 +316,11 @@ class Inbox(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/html')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
+        # Keep the memory fixture idle until the test explicitly types into a page.
+        stay_checked = ' checked' if self.server.phase == 'memory' else ''
         self.wfile.write((f'<script>{script}</script>'
                           '<label><input type="checkbox" id="trust">Trust this device</label>'
-                          '<label><input type="checkbox" id="stay">Stay signed in</label>'
+                          f'<label><input type="checkbox" id="stay"{stay_checked}>Stay signed in</label>'
                           '<label><input type="checkbox" id="news">Newsletter</label>').encode())
 
 

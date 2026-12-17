@@ -62,6 +62,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         get { UserDefaults.standard.dictionary(forKey:"recentSites") as? [String:String] ?? [:] }
         set { UserDefaults.standard.set(newValue,forKey:"recentSites") }
     }
+    private var lastAccount:String? {
+        get { UserDefaults.standard.string(forKey:"lastAccount") }
+        set { UserDefaults.standard.set(newValue,forKey:"lastAccount") }
+    }
     // Only primary tabs survive a restart. False means the user chose details.
     private var openSites:[String:Bool] {
         get { UserDefaults.standard.dictionary(forKey:"openSites") as? [String:Bool] ?? [:] }
@@ -78,7 +82,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     func handleMemoryPressure(_ level:DispatchSource.MemoryPressureEvent) {
         let previous = pressure
         pressure = level
-        if level != .normal { siteConnections.suspend() }
+        if level != .normal { siteConnections.suspend(discardStandby:level == .critical) }
         else if previous != .normal { siteConnections.resume() }
         // At most one small batch per transition into critical pressure.
         guard level == .critical, previous != .critical, !reclaiming, !quitting else { return }
@@ -172,10 +176,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(workspaceWoke),
             name:NSWorkspace.didWakeNotification,object:nil)
         siteConnections.pool.profiles = { [weak self] in self?.profiles ?? [:] }
-        siteConnections.visible = { [weak self] in
-            guard let self else { return false }
-            return self.window.isVisible && !self.window.isMiniaturized && !NSApp.isHidden
-        }
         memoryPressure.setEventHandler { [weak self] in
             guard let self else { return }
             self.handleMemoryPressure(self.memoryPressure.data)
@@ -479,6 +479,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         guard !quitting else { return .terminateNow }
         quitting = true
+        siteConnections.suspend()
         cancelPendingLibrary()
         finishInputRequest(false)
         opening = nil
@@ -687,12 +688,24 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 return
             case "recentPages":
                 reply(["lastMail":UserDefaults.standard.string(forKey:"lastMail") ?? "",
+                       "lastAccount":lastAccount ?? "",
                        "mail":recentMail,"account":recentSites["account"] ?? "",
                        "project":recentSites["project"] ?? "","open":openSites] as [String:Any],nil)
                 return
             case "selectMail":
                 if UUID(uuidString:value) != nil && UserDefaults.standard.string(forKey:"lastMail") != value {
                     UserDefaults.standard.set(value,forKey:"lastMail")
+                }
+            case "showAccountDetails":
+                guard let id = UUID(uuidString:value) else { break }
+                if lastAccount != value { lastAccount = value }
+                // The selected account can have a saved tab even when no page is visible.
+                if environments.entries[id]?.kind == .account, openSites[value] == true {
+                    openSites[value] = false
+                }
+                if current != nil {
+                    hideBrowser()
+                    window.restoreWorkspaceInput()
                 }
             case "save":
                 let removed = try (data["removeProject"] as? String).map { try vault.projectFiles($0) }
@@ -789,10 +802,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 guard pressure == .normal else { reply("stop",nil); return }
                 guard profiles[id] == nil else { break }
                 // Start each navigation immediately, even while others await a response.
-                guard window.isVisible, !window.isMiniaturized, !NSApp.isHidden else {
-                    reply("hidden",nil)
-                    return
-                }
                 guard openSites[value] != nil,
                       kind == .mail || (url.query == nil && url.fragment == nil) else { break }
                 let profile = profileFor(id,kind:kind,url:url)
@@ -820,7 +829,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 if (kind == .preview && blank) || (data["destination"] != nil && (kind == .preview || destination == nil || blank)) {
                     reply(nil,"请检查网址"); return
                 }
-                let box = profile.open(url,remember:kind == .mail && (data["remember"] as? Bool ?? true),tab:tab)
+                let box = profile.open(url,remember:kind == .mail,tab:tab)
                 guard positionBrowser(box.view,data) else { reply(nil,"请重新选择条目"); return }
                 box.view.preferQQPassword = data["preferQQPassword"] as? Bool == true
                 if current === box {
@@ -828,7 +837,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     reply(true,nil)
                     return
                 }
-                if tab == value.lowercased(), kind != .preview, environments.entries[id] != nil {
+                let primary = tab == value.lowercased()
+                if primary, kind != .preview, environments.entries[id] != nil {
                     siteConnections.recordVisit(id)
                 }
                 if kind == .mail {
@@ -836,10 +846,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     if recentMail.first != value {
                         recentMail = [value] + recentMail.filter { $0 != value }.prefix(10)
                     }
-                    if tab == value.lowercased() || openSites[value] != nil { openSites[value] = true }
-                } else if kind != .preview, tab == value.lowercased() {
-                    if openSites[value] != true { openSites[value] = true }
-                    if recentSites[kind.rawValue] != value { recentSites[kind.rawValue] = value }
+                    if primary || openSites[value] != nil { openSites[value] = true }
+                } else if kind != .preview {
+                    if kind == .account, lastAccount != value { lastAccount = value }
+                    if (primary || kind == .account && openSites[value] == false), openSites[value] != true {
+                        openSites[value] = true
+                    }
+                    if primary, recentSites[kind.rawValue] != value { recentSites[kind.rawValue] = value }
                 }
                 finishInputRequest(false)
                 hideBrowser()
@@ -851,7 +864,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 view.isHidden = false
                 observePage(box,id:value)
                 let restoring = box.loginTarget != nil
-                box.resume(newMailbox:data["newMailbox"] as? Bool == true,location:tab == value.lowercased() ? locations[id] : nil,destination:destination,blank:blank)
+                box.resume(newMailbox:data["newMailbox"] as? Bool == true,location:primary ? locations[id] : nil,destination:destination,blank:blank)
                 view.returnedToPage()
                 if restoring { loginFocused(box) }
             case "navigate":
@@ -883,7 +896,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             case "forward": current?.view.nextPage()
             case "refresh": current?.refresh()
             case "hide":
-                if data["details"] as? Bool == true, current?.kind == .mail || current?.kind == .account,
+                if data["details"] as? Bool == true, current?.kind == .mail,
                    current?.id == UUID(uuidString:value), openSites[value] == true {
                     openSites[value] = false
                 }
@@ -899,6 +912,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     profiles.removeValue(forKey:id)?.close()
                     UserDefaults.standard.removeObject(forKey:"browserMode."+id.uuidString)
                     recentMail.removeAll { $0 == value }
+                    if lastAccount == value { lastAccount = nil }
                     forgetSite(value)
                     BrowserData.retire(id)
                     locations[id] = nil

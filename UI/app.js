@@ -78,7 +78,7 @@ let warmGeneration=0
 function restoreTabs(recent){
  const restored=new Map()
  for(const r of db.items){
-  if(!r.url||(r.type==='mail'&&r.restore===false)||tabsFor(r.id).length||
+  if(!r.url||tabsFor(r.id).length||
      !Object.hasOwn(recent.open,r.id))continue
   const tab=addTab(r)
   tab.selected=recent.open[r.id]
@@ -88,7 +88,7 @@ function restoreTabs(recent){
 }
 async function warmPages(recent,restored=restoreTabs(recent)){
  const generation=++warmGeneration
- const eligible=r=>r.url&&r.id!==webID&&(r.type!=='mail'||r.restore!==false)
+ const eligible=r=>r.url&&r.id!==webID
  const entries=db.items.filter(r=>eligible(r)&&(restored.has(r.id)||!tabsFor(r.id).length))
  const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
  const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
@@ -116,16 +116,13 @@ async function warmPages(recent,restored=restoreTabs(recent)){
   const entry=live.get(id),tab=restored.get(id)
   return entry&&eligible(entry)&&(tab?tabsFor(id).includes(tab):!tabsFor(id).length)
  }
- while(pages.length&&generation===warmGeneration){
+ if(pages.length&&generation===warmGeneration){
   const live=new Map(db.items.map(r=>[r.id,r]))
-  const ids=pages.splice(0).filter(id=>available(id,live))
-  const results=await Promise.all(ids.map(id=>{
+  const results=await Promise.all(pages.filter(id=>available(id,live)).map(id=>{
    const entry=live.get(id)
    return native('warmPage',id,{kind:entry.type,url:entry.url}).catch(()=>null)
   }))
   if(results.includes('stop'))return
-  pages.push(...ids.filter((_,i)=>results[i]==='hidden'))
-  if(pages.length)await new Promise(resolve=>setTimeout(resolve,500))
  }
  if(connections.length&&generation===warmGeneration){
   const live=new Map(db.items.map(r=>[r.id,r]))
@@ -142,9 +139,13 @@ async function init(){
   // Drop obsolete preferences on the next regular save.
   delete db.idle
   delete db.onLaunch
-  for(const item of db.items)if(item.type==='mail')delete item.engine
+  for(const item of db.items)if(item.type==='mail'){
+   delete item.engine
+   delete item.restore
+  }
   const recent=await native('recentPages')
   selection.mail=recent.lastMail
+  selection.account=recent.lastAccount
   const restored=restoreTabs(recent)
   render()
   warmPages(recent,restored).catch(()=>{})
@@ -394,8 +395,7 @@ function rowMenu(el){
  menu.setAttribute('role','group')
  menu.setAttribute('aria-label',el.getAttribute('aria-label'))
  const name=names[section]
- const copy=section==='mail'&&mailAddress(r)?entry('copy','copy','复制账号'):''
- menu.innerHTML=entry('edit','edit','编辑'+name)+copy+entry('delete','trash','移除'+name)
+ menu.innerHTML=entry('edit','edit','编辑'+name)+entry('delete','trash','移除'+name)
  $('.library').append(menu)
  const rect=el.getBoundingClientRect()
  menu.style.left=(rect.right-menu.offsetWidth)+'px'
@@ -475,7 +475,7 @@ function anticipate(id,row){
   if(ticket!==anticipation||webID===id||document.hidden)return
   if(row?(!row.isConnected||!row.matches(':hover')):current()?.id!==id)return
   const entry=db.items.find(item=>item.id===id)
-  if(!entry?.url||(entry.type==='mail'&&entry.restore===false)||tabsFor(id).length)return
+  if(!entry?.url||tabsFor(id).length)return
   native('anticipate',id).catch(()=>{})
  },row?160:90)
 }
@@ -507,7 +507,7 @@ function show(details=false){
  const tab=lastTab(r.id)
  if(!details&&tab)return openBrowser(r)
  if(section!=='project'&&tab)tab.selected=false
- hideBrowser(details)
+ const hiding=hideBrowser(details||r.type==='account'?r:undefined)
  if(!details&&!tab)anticipate(r.id)
  else anticipation++
  const strip=tabStrip(r,null)
@@ -516,6 +516,7 @@ function show(details=false){
  if(section==='project')mountMaterials(r.id)
  if(section==='mail')return native('selectMail',r.id).catch(report)
  if(section==='account'&&r.totp)startOTP($('.accountDetail .otpLive'),r.totp)
+ return hiding
 }
 function browserToolbar(r){
  const preview=r.type==='preview',tab=lastTab(r.id)
@@ -569,12 +570,11 @@ function detailPassword(password,copy){
   button('reveal','eye','显示密码','',19,'aria-controls="secret"')+copy)
 }
 // The remote web view stays alive offscreen while a dialog or another tab is visible.
-function hideBrowser(details=false){
- if(webID){
-  const id=webID
-  webID=null
-  native('hide',id,{details}).catch(report)
- }
+function hideBrowser(detail){
+ const id=webID
+ webID=null
+ if(detail?.type==='account')return native('showAccountDetails',detail.id).catch(report)
+ if(id)return native('hide',id,{details:!!detail}).catch(report)
 }
 // Snap the native page slot to whole AppKit points.
 function browserFrame(){
@@ -601,8 +601,12 @@ function resumeBrowser(destination){
  newMailboxID=null
  const tab=lastTab(r.id)
  const preferQQPassword=!!r.pass&&qqMailNumber(r)
- return native('browse',r.id,{kind:r.type,url:r.url,preferQQPassword,...(tab?{tab:tab.id,blank:tab.blank}:{}),...(destination?{destination}:{}),...browserFrame(),newMailbox,remember:r.restore!==false}).catch(e=>{
-  if(webID===r.id&&(!tab||lastTab(r.id)===tab)){if(previewPage)closePreview();else{hideBrowser();if(section!=='mail')show(true)}report(e)}
+ return native('browse',r.id,{kind:r.type,url:r.url,preferQQPassword,...(tab?{tab:tab.id,blank:tab.blank}:{}),...(destination?{destination}:{}),...browserFrame(),newMailbox}).catch(e=>{
+  if(webID!==r.id||(tab&&lastTab(r.id)!==tab))return
+  if(previewPage)closePreview()
+  else if(section==='mail')hideBrowser()
+  else show(true)
+  report(e)
  })
 }
 const pendingLabels=new Map()
@@ -647,7 +651,7 @@ function dialog(title,content,action,label,extra=''){
  $('#dialog input:not([type=checkbox])')?.focus()
 }
 function environmentOption(r){
- return `<label class="row restore"><input type="checkbox" id="dedicated" ${r?.dedicated?'checked':''}>独立浏览环境${r?'（更改后需重新登录）':'（适合使用不同第三方身份登录）'}</label>`
+ return `<label class="row environmentOption"><input type="checkbox" id="dedicated" ${r?.dedicated?'checked':''}>独立浏览环境${r?'（更改后需重新登录）':'（适合使用不同第三方身份登录）'}</label>`
 }
 function mailInputs(r,fillOrigin){
  const optional=fillOrigin?'':'（选填）'
@@ -657,16 +661,16 @@ function mailInputs(r,fillOrigin){
  const custom=providerFor(r.url)==='自定义'?input('url','网页登录网址',r.url,'','required spellcheck="false"'):''
  const {alias}=mailLabel(r)
  return `${fields}
-   <p class="loginHint">仅在本机加密保存。清空密码并保存即可删除。</p>
-   ${input('name','别名（选填）',alias,'留空显示账号')}${custom}
-   <label class="row restore"><input id="restore" type="checkbox" ${r.restore!==false?'checked':''}>启动时恢复此邮箱，并尝试勾选「保持登录」</label>`
+   ${input('name','别名（选填）',alias,'留空显示账号')}${custom}`
 }
 function editor(r,{fillOrigin='',owner=''}={}){
  if(section==='mail'&&!r)return chooseProvider()
  if(section==='account')return accountEditor(r)
  const content=section==='mail'?mailInputs(r,fillOrigin):
   projectInputs(r,r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0])
- const extra=r?`<button class="red" type="button" data-act="delete">移除</button>${section==='mail'?'<button type="button" class="reset" data-act="reset">清除登录状态</button>':''}`:''
+ const extra=!r?'':section==='mail'?
+  '<button class="reset" type="button" data-act="confirmMailReset">清除登录状态</button>':
+  '<button class="red" type="button" data-act="delete">移除</button>'
  if(fillOrigin){
   dialog('添加账号和密码',content,'submit','保存并填入登录页')
   $('#dialog').dataset.fillOrigin=fillOrigin
@@ -686,8 +690,6 @@ async function submit(r){
  let url
  try{url=$('#url')?checkedURL($('#url').value.trim()):r.url}
  catch{return notify('请填写有效的 HTTPS 网址',true)}
- if(mail&&r.pass&&mailAddress(r).toLowerCase()!==user.toLowerCase()&&$('#pass').value===r.pass&&url===r.url)
-   return notify('更改账号时，请同时更新或清空原密码',true)
  if(mail&&!url)return notify('请填写网页登录网址',true)
  // A label change never replaces the web profile.
  const fresh=mail&&url!==r.url
@@ -718,10 +720,7 @@ async function submit(r){
   value.dedicated=dedicated
   value.note=$('#note').value.trim()
  }
- if(mail){
-  if(!fillOrigin)value.restore=$('#restore').checked
-  if(user||fresh)delete value.detectedAccount
- }
+ if(mail&&(user||fresh))delete value.detectedAccount
  if(section==='account'||mail)value.pass=fresh?'':$('#pass').value
  if(section==='project'&&resetProfile)value.materialFolder=r.materialFolder||r.id
  if(section==='project'&&!r)value.color=items().length%palette.length
@@ -754,7 +753,7 @@ async function run(action,el){
  if(action==='retry')return init()
  if(!db)return
  const id=el?.dataset.id
- const r=['delete','deleteItem','reset','deleteLogin'].includes(action)&&formItem?formItem:current()
+ const r=['delete','deleteItem'].includes(action)&&formItem?formItem:current()
  if(action==='nav'||Object.hasOwn(names,action)){
   if(section===(id||action))return
   section=id||action
@@ -781,10 +780,7 @@ async function run(action,el){
   case 'rowOption':{
    const row=items().find(x=>x.id===id)
    if(!row)break
-   if(el.dataset.option==='copy'&&section==='mail'){
-    await native('copy',mailAddress(row))
-    notify('账号已复制')
-   }else if(el.dataset.option==='edit')editor(row)
+   if(el.dataset.option==='edit')editor(row)
    else if(el.dataset.option==='delete')confirmRemoval(row)
    break
   }
@@ -842,6 +838,28 @@ async function run(action,el){
   case 'edit':if(r)editor(r);break
   case 'close':dismiss();break
   case 'submit':await submit(formItem);break
+  case 'confirmMailReset':
+   if(section==='mail'&&formItem)dialog('重新登录',
+    `<p class="hint">清除「${esc(mailLabel(formItem).hint)}」的登录状态并打开登录页？已保存的账号和密码会保留。</p>`,
+    'resetMailLogin','重新登录')
+   break
+  case 'resetMailLogin':{
+   const index=db.items.findIndex(item=>item.type==='mail'&&item.id===formItem?.id)
+   if(section!=='mail'||index<0)break
+   const mailbox=db.items[index]
+   // Start with an empty store for provider and third-party sign-ins.
+   const fresh={...mailbox,id:uuid(),dedicated:true}
+   if(await commit(()=>{db.items[index]=fresh})){
+    tabGroups.delete(mailbox.id)
+    selection.mail=fresh.id
+    newMailboxID=fresh.id
+    addTab(fresh)
+    const removal=native('remove',mailbox.id).catch(report)
+    await render()
+    await removal
+   }
+   break
+  }
   case 'delete':if(r)confirmRemoval(r);break
   case 'deleteItem':{
    let neighbor
@@ -857,20 +875,6 @@ async function run(action,el){
     await native('remove',r.id)
     if(neighbor)selection.project=neighbor.id
     render()
-   }
-   break
-  }
-  case 'reset':
-   dialog('重新登录',`<p class="hint">清除「${esc(mailLabel(r).hint)}」的本地登录状态并打开登录页？</p>`,'deleteLogin','重新登录')
-   break
-  case 'deleteLogin':{
-   const old=r.id
-   if(await commit(()=>{r.id=uuid();delete r.detectedAccount})){
-    selection.mail=r.id
-    tabGroups.delete(old)
-    await native('remove',old)
-    addTab(r)
-    await render()
    }
    break
   }
