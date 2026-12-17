@@ -19,7 +19,7 @@ function addTab(r,blank=false,destination){
  return tab
 }
 function tabLabel(tab){
- return tab.blank?'新标签页':tab.title||tab.host||'正在载入…'
+ return tab.blank?'新标签页':tab.title||tab.host||'新标签页'
 }
 function tabIcon(r,tab){
  if(!tab.host||tab.host!==new URL(r.url).hostname)return icon('globe',15)

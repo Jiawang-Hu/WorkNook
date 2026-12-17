@@ -1,4 +1,4 @@
-import Foundation
+import WebKit
 
 func secureURL(_ raw:String) -> URL? {
     #if TESTING
@@ -31,12 +31,15 @@ struct OutlookEntry {
     }
 }
 
-// Tabs share only their account's website data. Each keeps its own live page.
+// Tabs and credential permissions are always scoped to one record.
 @MainActor
 final class BrowserProfile {
     let id:UUID
     let kind:PageKind
+    let store:WKWebsiteDataStore
     private var pages:[String:BrowserPage] = [:]
+    private var initialHint:BrowserPreconnect?
+    private var standby:WKWebView?
     private(set) var browser:BrowserPage?
     var isEmpty:Bool { pages.isEmpty }
     var backgroundPages:[BrowserPage] { pages.values.filter { $0.view.superview == nil } }
@@ -49,13 +52,24 @@ final class BrowserProfile {
     }
     func contains(_ page:BrowserPage)->Bool { pages[page.tab] === page }
 
-    init(id:UUID,kind:PageKind = .mail) {
+    init(id:UUID,kind:PageKind = .mail,store:WKWebsiteDataStore? = nil,hint:BrowserPreconnect? = nil,standby:WKWebView? = nil) {
+        self.standby = standby
+        initialHint = hint
+        self.store = kind == .preview ? .nonPersistent() : (store ?? WKWebsiteDataStore(forIdentifier:id))
         self.id = id
         self.kind = kind
     }
     func open(_ url:URL, remember:Bool, tab:String = "") -> BrowserPage {
         if let browser, browser.home != url { close() }
-        let page = pages[tab] ?? BrowserPage(id:id,url:url,kind:kind,tab:tab)
+        let page = pages[tab] ?? BrowserPage(id:id,url:url,kind:kind,tab:tab,store:store)
+        if let standby {
+            page.view.standby = standby
+            self.standby = nil
+        }
+        if let initialHint {
+            page.view.entryHint = initialHint
+            self.initialHint = nil
+        }
         page.setRemember(remember)
         pages[tab] = page
         browser = page
@@ -118,7 +132,7 @@ final class BrowserPage {
     func retryOutlook() {
         guard canRetryOutlook else { return }
         view.stopPage()
-        view.navigate(outlook.start(newMailbox:true))
+        view.navigate(outlook.start(newMailbox:true),entry:true)
     }
     fileprivate private(set) var remember = false
     func setRemember(_ enabled:Bool) {
@@ -127,16 +141,16 @@ final class BrowserPage {
         view.preference = enabled ? RememberLogin.script(for:home) : nil
     }
     var changed: ((BrowserPage,String) -> Void)?
-    fileprivate init(id:UUID,url:URL,kind:PageKind,tab:String) {
+    fileprivate init(id:UUID,url:URL,kind:PageKind,tab:String,store:WKWebsiteDataStore) {
         self.tab = tab
         self.kind = kind
         self.id = id
         home = url
-        view = BrowserView(id:id,kind:kind,home:url)
+        view = BrowserView(id:id,kind:kind,home:url,store:store)
         view.allow = { [weak self] url,automatic in
             guard let self, secureURL(url.absoluteString) != nil else { return false }
             if self.kind == .mail, self.home == OutlookEntry.inbox, self.outlook.replaceLandingPage(url,automatic:automatic) {
-                DispatchQueue.main.async { [weak self] in self?.view.navigate(OutlookEntry.signIn) }
+                DispatchQueue.main.async { [weak self] in self?.view.navigate(OutlookEntry.signIn,entry:true) }
                 return false
             }
             return true
@@ -145,6 +159,8 @@ final class BrowserPage {
             guard let self else { return }
             switch event {
             case "start": self.started()
+            case "retry": self.restoring = false // Do not stack a second fallback.
+            case "reconnected": self.update("")
             case "finish": self.finished()
             case "fail": self.failed()
             case "crash": self.processEnded()
@@ -189,24 +205,30 @@ final class BrowserPage {
             lastPage = nil
             view.navigate(destination)
         } else if let lastPage {
-            view.navigate(lastPage)
+            if kind == .mail, home == OutlookEntry.inbox { _ = outlook.start(newMailbox:false) }
+            view.navigate(lastPage,entry:true)
         } else if kind == .mail, home == OutlookEntry.inbox {
-            view.navigate(outlook.start(newMailbox:newMailbox))
+            view.navigate(outlook.start(newMailbox:newMailbox),entry:true)
         } else {
             let inbox = kind == .mail && home.absoluteString == "https://mail.google.com/" ? home.appendingPathComponent("mail",isDirectory:true) : home
-            view.navigate(inbox)
+            view.navigate(inbox,entry:true)
         }
         update()
     }
     func navigate(_ url:URL) {
         blank = false
-        view.navigate(url)
+        restoring = false
+        view.navigate(url,entry:url == home || url.path.isEmpty || url.path == "/")
     }
     func refresh() {
+        // An initial GET can still be preparing, before WebKit publishes a URL.
+        // Refresh must not replace a new tab's destination with its profile home.
         guard !blank else { return }
         if let url = view.failedURL {
             needsHome = false
-            view.navigate(url)
+            view.navigate(url,entry:view.canRetryEntry)
+        } else if view.loading && view.address == nil {
+            return
         } else if needsHome || view.address == nil {
             needsHome = true
             resume()
@@ -224,6 +246,8 @@ final class BrowserPage {
         changed?(self,failure)
     }
     private func started() {
+        // Keep the failure controls usable until the new document commits.
+        if view.failedURL != nil && view.canRetryEntry { update(); return }
         if kind == .mail, home == OutlookEntry.inbox {
             slow = false
             outlookTimer?.invalidate()

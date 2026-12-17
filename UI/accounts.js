@@ -151,6 +151,7 @@ function accountEditor(r){
       ${button('previewURL','open','在 WorkNook 中预览网址')}</div>
     </div>
    </div>
+   ${environmentOption(r)}
    <div class="accountOptions">
    <button type="button" class="extrasToggle" data-act="setupOTP" aria-haspopup="dialog">${otpOption(r?.totp)}</button>
    <button type="button" class="extrasToggle" data-act="extras" aria-expanded="false" aria-controls="accountExtras">

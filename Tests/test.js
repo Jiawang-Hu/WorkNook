@@ -92,9 +92,8 @@ if(stage==='return'){
  $('#restore').checked=false
  $('#name').value='工作邮箱'
  await submitForm()
- assert(current().name==='工作邮箱'&&webID===id,'rename keeps profile')
- assert(current().restore===false&&!!$('.tabDetails')&&current().pass==='test-only','independent mail settings')
- act('details')
+ assert(current().name==='工作邮箱'&&!webID&&$('.mailDetail')&&$('.tabStrip'),'rename preserves details and the open tab')
+ assert(current().restore===false&&current().pass==='test-only','independent mail settings')
  act('edit')
  assert($('#pass').getClientRects().length&&$('#pass').type==='password'&&!$('#restore').checked,'edit saved options')
  $('#restore').checked=true
@@ -105,11 +104,36 @@ if(stage==='return'){
  $('#pass').value='discarded'
  act('close')
  await wait()
- assert(items().length===2&&webID===id,'cancel picker')
+ assert(items().length===2&&!webID&&$('.mailDetail'),'cancel picker returns to details')
+ const other=items()[0].id
+ await select(other)
+ assert(webID===other,'switching back to an open mailbox restores its web tab')
+ await run('closeActiveTab')
+ await select(id)
+ assert(!webID&&$('.mailDetail')&&$('.tabStrip'),'switching back to mailbox details keeps the open tab in the background')
+ await select(other)
+ assert(!webID&&$('.mailDetail')&&!$('.tabStrip'),'switching back to a closed mailbox leaves its page closed')
+ await run('account')
+ await run('mail')
+ assert(current().id===other&&!webID&&$('.mailDetail')&&!$('.tabStrip'),'returning from another module preserves a closed mailbox')
+ await run('open')
+ assert(webID===other&&lastTab(other).primary,'open explicitly recreates the primary tab')
+ await select(id)
+ assert(!webID&&$('.mailDetail')&&$('.tabStrip'),'the other mailbox still shows details')
+ await run('open')
 }
 if(stage==='mailEdit'){
  act('details')
  assert($('[data-key=pass]').textContent==='复制密码'&&$('[data-key=user]').textContent==='复制账号','readable copy actions')
+ const eye=$('[data-act=reveal]')
+ assert(eye.getAttribute('aria-label')==='显示密码'&&$('#secret').textContent===passwordMask,'mail password starts masked')
+ eye.click()
+ assert(eye.getAttribute('aria-label')==='隐藏密码'&&$('#secret').textContent==='test-only','eye shows selected mailbox password')
+ eye.click()
+ assert($('#secret').textContent===passwordMask,'second click masks the password')
+ eye.click()
+ receive('conceal')
+ assert(eye.getAttribute('aria-label')==='显示密码'&&$('#secret').textContent===passwordMask,'conceal masks the revealed password')
  act('edit')
  assert(!$('#engine')&&!$('#dialog').innerText.includes('内核'),'no engine picker')
  assert($('#restore').checked&&$('#pass').type==='password'&&$('#pass').getClientRects().length,'restoration option and masked password')
@@ -186,7 +210,7 @@ if(stage==='account'){
  const png=$('#otpQRPanel img').src.split(',')[1]
  assert(png&&!$('#otpDialog').innerHTML.includes(key)&&/^\d{4} \d{4}$/.test($('#otpCurrent .otpDigits').innerText),'QR view hides raw secret and shows current code')
  const restored=parseTOTP(await native('authenticatorQR',png,{source:'drop'}),true)
- assert(JSON.stringify(restored)===JSON.stringify(config),'generated QR decodes to original key and parameters')
+ assert(Object.keys(restored).length===Object.keys(config).length&&Object.keys(config).every(key=>restored[key]===config[key]),'generated QR decodes to original key and parameters')
  receive('conceal')
  assert($('#otpQRPanel').hidden&&!$('#otpQRPanel img').hasAttribute('src'),'clear QR on deactivate')
  click('#otpDialog [type=submit]')
@@ -280,6 +304,11 @@ if(stage==='project'){
  assert($('.hint').textContent.includes(blog.name+' · 公司项目'),'confirm project by name and owner')
  await submitForm()
  assert(current().id===studio.id&&items().length===1,'remove only target project')
+ act('edit')
+ assert(!$('#dedicated').checked,'default pooled project')
+ $('#dedicated').checked=true
+ await submitForm()
+ assert(current().id!==studio.id&&current().dedicated&&current().url===studio.url,'dedicated environment gets a fresh identity')
 }
 if(stage==='tests'){
  act('edit')
@@ -423,27 +452,27 @@ if(stage==='legacy'){
  nav('account')
  assert(current().pass===secret&&!document.body.innerText.includes('已改名'),'old fields intact, independent')
  nav('mail')
+ const first=items()[0],firstTab=lastTab(first.id)
  const legacy={id:uuid(),name:'QQ 邮箱',user:'prior@example.com',url:providers['QQ 邮箱'],type:'mail'}
  db.items.push(legacy)
  render()
- select(legacy.id)
+ await select(legacy.id)
  assert($('.selected b').textContent==='prior'&&$('.selected small').textContent==='QQ 邮箱 · example.com'&&$('.selected').title===legacy.user,'old mailbox label')
- act('details')
+ assert(!webID&&$('.mailDetail')&&!$('.tabStrip')&&!$('[data-act=reveal]'),'unopened legacy mailbox starts in details without a password control')
  act('edit')
  $('#name').value='个人'
  await submitForm()
  assert(current()?.id===legacy.id&&current().user===legacy.user,'old profile retained')
  current().name='address.only@qq.com'
  current().user=''
- act('details')
+ assert(!webID&&$('.mailDetail'),'editing a closed mailbox preserves details')
  act('edit')
  assert($('#user').value==='address.only@qq.com'&&!$('#name').value,'email stored in old name is editable')
  await submitForm()
  assert(current().id===legacy.id&&current().user==='address.only@qq.com'&&$('.selected b').textContent==='address.only','address-only record survives edit')
- act('details')
  click('.mailDetail [data-act=delete]')
  await submitForm()
- assert(items().length===2&&!items().some(r=>r.id===legacy.id)&&current().id===webID,'toolbar removal affects only selected mailbox')
+ assert(items().length===2&&!items().some(r=>r.id===legacy.id)&&current()===first&&webID===(firstTab?first.id:null),'toolbar removal affects only selected mailbox and preserves the next view')
 
 }
 return [stage,section,current()?.name,db.items.length]

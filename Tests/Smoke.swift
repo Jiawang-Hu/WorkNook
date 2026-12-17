@@ -129,6 +129,252 @@ extension App {
 }
 
 extension App {
+    private func checkEnvironments() async throws {
+        let hosts = ["chatgpt.com","auth.openai.com","github.com","claude.ai","claude.com","console.anthropic.com",
+                     "mail.google.com","mail.qq.com","accounts.google.com","outlook.live.com","outlook.office.com",
+                     "private.example","legacy.example"]
+        let ids = hosts.map { _ in UUID() }
+        var rows:[[String:Any]] = hosts.enumerated().map { i,host in
+            ["id":ids[i].uuidString,"url":"https://"+host+"/","type":(6...10).contains(i) ? "mail" : (i == 0 ? "project" : "account"),"dedicated":i == 11]
+        }
+        func content() throws -> String {
+            String(decoding:try JSONSerialization.data(withJSONObject:["items":rows]),as:UTF8.self)
+        }
+        rows[10]["restore"] = false
+        var plan = BrowserEnvironments()
+        let encoded = try plan.reconcile(content(),legacy:[ids[12]])
+        let original = ids.map { plan.entries[$0]!.store }
+        guard Set(original.prefix(6)).count == 3, original[0] != original[1], original[0] == original[2],
+              Set(original[3...5]).count == 3, original[6] == original[7], original[6] != original[8],
+              original[9] != original[10], original[6] != original[0],
+              original[11] == ids[11], original[12] == ids[12] else { throw VaultFailure.invalid }
+
+        // Inspect scheduling without allowing any external network activity.
+        let scheduler = SiteConnections()
+        scheduler.suspend()
+        let entries = ids.map { plan.entries[$0]! }
+        for i in [0,1,6,7,8] {
+            scheduler.recordDelay(0.2,entry:entries[i])
+            scheduler.recordVisit(ids[i])
+        }
+        scheduler.recordDelay(9,entry:entries[2]) // single account
+        scheduler.recordDelay(8,entry:entries[9]) // mailbox
+        scheduler.recordDelay(12,entry:entries[10]) // disabled mailbox
+        scheduler.recordDelay(2,entry:entries[3])
+        scheduler.recordDelay(2,entry:entries[4])
+        scheduler.recordVisit(ids[4])
+        scheduler.schedule(entries + entries)
+        guard scheduler.pendingIDs == [2,9,4,3,5,11,12].map({ids[$0]}) else { throw VaultFailure.invalid }
+        let trials = SiteConnections()
+        trials.suspend()
+        let duplicate = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"project",
+                                                    "url":"https://CHATGPT.com:443/path?private#fragment"])!
+        let otherPort = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"project",
+                                                    "url":"https://chatgpt.com:8443/"])!
+        let candidates = [entries[0],entries[0],duplicate,otherPort] + Array(entries[1...6])
+        trials.schedule(candidates)
+        guard trials.pendingIDs == [ids[0],otherPort.id,ids[1],ids[2]],
+              BrowserPreconnect.origin(for:duplicate.home)?.absoluteString == "https://chatgpt.com/" else { throw VaultFailure.invalid }
+        var assisted = SiteUsage(delay:3)
+        var direct = assisted
+        assisted.sample(0.1,hinted:true)
+        direct.sample(0.1)
+        let now = Date.timeIntervalSinceReferenceDate
+        var firstHint = SiteUsage()
+        firstHint.sample(0.1,hinted:true)
+        guard firstHint.priority(now:now) > 0 else { throw VaultFailure.invalid }
+        for _ in 0..<10 { firstHint.sample(0.1,hinted:true) }
+        guard firstHint.priority(now:now) > 0,
+              Set(trials.deferredIDs + trials.pendingIDs) == Set(candidates.map(\.id)) else { throw VaultFailure.invalid }
+        let deadline = scheduler.reviewDeadline
+        let initial = scheduler.score(ids[2])
+        scheduler.recordDelay(1,entry:entries[2])
+        scheduler.networkChanged()
+        guard scheduler.reviewDeadline == deadline, scheduler.score(ids[2]) == initial else { throw VaultFailure.invalid }
+        scheduler.advanceReview()
+        scheduler.networkChanged()
+        guard scheduler.score(ids[2]) != initial else { throw VaultFailure.invalid }
+        guard assisted.delay > direct.delay,
+              SiteUsage(delay:2,visits:1,last:now).priority(now:now) > SiteUsage(delay:2,visits:1).priority(now:now),
+              SiteUsage(delay:2,visits:4).priority(now:now) > SiteUsage(delay:2).priority(now:now),
+              SiteUsage(delay:0.2,visits:100,last:now).priority(now:now) == 0 else { throw VaultFailure.invalid }
+        print("PASS: slow single site and mail, fast siblings, disabled mail, usage ranking, limited cold trials")
+        var restarted = BrowserEnvironments()
+        _ = try restarted.reconcile(encoded,legacy:[])
+        rows[12]["dedicated"] = true
+        rows.reverse()
+        _ = try restarted.reconcile(content())
+        guard original == ids.map({restarted.entries[$0]!.store}) else { throw VaultFailure.invalid }
+
+        let shared = WKWebsiteDataStore(forIdentifier:original[0])
+        for host in ["chatgpt.com","github.com"] {
+            let cookie = HTTPCookie(properties:[.domain:host,.path:"/",.name:"test",.value:"mock",.secure:"TRUE"])!
+            await shared.httpCookieStore.setCookie(cookie)
+        }
+        let cookies = await shared.httpCookieStore.allCookies()
+        guard cookies.count == 2 else { throw VaultFailure.invalid }
+        let old = restarted.entries[ids[0]]!
+        rows.removeLast()
+        let replacement = UUID()
+        rows.append(["id":replacement.uuidString,"url":"https://chatgpt.com/","type":"project"])
+        _ = try restarted.reconcile(content())
+        guard restarted.entries[replacement]?.store != old.store,
+              restarted.entries[ids[2]]?.store == old.store else { throw VaultFailure.invalid }
+        restarted.erase(old)
+        for _ in 0..<50 {
+            if await shared.httpCookieStore.allCookies().count < 2 { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let kept = await shared.httpCookieStore.allCookies()
+        guard kept.count == 1, kept.first?.domain == "github.com" else {
+            print("Unexpected cookies after scoped removal",kept.map(\.domain))
+            throw VaultFailure.invalid
+        }
+        await shared.removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast)
+        var slow = SiteUsage()
+        slow.sample(8)
+        slow.sample(0.5)
+        let fast = SiteUsage(delay:0.4)
+        guard slow.lifetime > fast.lifetime, slow.priority(now:1000000) > fast.priority(now:1000000) else { throw VaultFailure.invalid }
+        print("PASS: three pooled stores, aliases, provider isolation, encrypted mapping round trip, legacy, reset and scoped cookie removal")
+    }
+
+    private func checkRecovery() async throws {
+        func url(_ path:String) -> URL { URL(string:testOrigin+"/"+path)! }
+        var fixtures:[BrowserProfile] = []
+        defer { for profile in fixtures { profile.close() } }
+        func start(_ path:String,_ kind:PageKind = .project,visible:Bool = false,store:WKWebsiteDataStore? = nil) -> BrowserPage {
+            let profile = BrowserProfile(id:UUID(),kind:kind,store:store ?? .nonPersistent())
+            fixtures.append(profile)
+            let page = profile.open(url(path),remember:false)
+            // Only these intentionally stalled fixtures use an accelerated deadline.
+            if ["stuck","silent","menu-bar","return","offline","away","changed"].contains(path) {
+                page.view.responseTimeout = 9
+            }
+            if path == "interrupt" { page.view.useProxyStart = false }
+            if visible { window.contentView?.addSubview(page.view) }
+            page.resume()
+            return page
+        }
+        func ready(_ page:BrowserPage,_ title:String) async throws {
+            for _ in 0..<200 {
+                if page.view.pageTitle == title { return }
+                try await Task.sleep(for:.milliseconds(50))
+            }
+            print("Missing title",title,page.view.pageTitle ?? "-",page.view.failedURL?.host ?? "-")
+            throw VaultFailure.invalid
+        }
+        let seed = start("seed",.mail)
+        try await ready(seed,"seed")
+        let mail = start("mail",.mail,visible:true,store:fixtures[0].store)
+        let original = mail.view.subviews.first
+        let account = start("account",.account)
+        let project = start("project")
+        var firstCommit:TimeInterval?
+        project.view.onFirstCommit = { firstCommit = $0 }
+        let stuck = start("stuck",.project,visible:true)
+        let silent = start("silent",.project,visible:true)
+        let menuBar = start("menu-bar",.account,visible:true)
+        let pendingSwitch = start("pending-switch",.project,visible:true)
+        let back = start("return",.mail,visible:true,store:fixtures[0].store)
+        let offline = start("offline",.account)
+        let away = start("away",.mail)
+        let changed = start("changed",.project,visible:true)
+        let originalWeb = back.view.subviews.first
+        let cases = ["interrupt","protected?token=mock","redirect","form","preview"]
+        let pages = cases.map { start($0,$0 == "preview" ? .preview : .account) }
+        let draft = start("draft",.account,visible:true)
+        let replaced = start("replaced")
+        let closed = start("closed")
+        try await ready(draft,"draft")
+        guard let web = draft.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
+        _ = try await web.evaluateJavaScript("typing.value='unfinished';typing.dispatchEvent(new Event('input',{bubbles:true}))")
+        try await Task.sleep(for:.milliseconds(400))
+        closed.view.closePage()
+        replaced.navigate(url("replacement"))
+        try await ready(replaced,"replacement")
+        for (page,title) in zip(pages,["interrupt","protected?token=mock","login?state=mock","submit","preview"]) {
+            try await ready(page,title)
+        }
+        pendingSwitch.view.connectionChanged()
+        mail.view.returnedToPage()
+        project.view.returnedToPage()
+        guard project.view.responseTimeout == 60, project.view.loading,
+              project.view.failedURL == nil, firstCommit == nil,
+              try await web.evaluateJavaScript("typing.value") as? String == "unfinished" else {
+            print("Unexpected early response, failure or lost draft",project.view.loading,firstCommit ?? -1)
+            throw VaultFailure.invalid
+        }
+        for _ in 0..<250 {
+            if [stuck,silent,back,changed,menuBar].allSatisfy({ $0.view.failedURL != nil }) { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        guard stuck.view.failedURL == url("stuck"), stuck.view.subviews.last is BrowserFailureView else {
+            print("No manual retry after response deadline")
+            throw VaultFailure.invalid
+        }
+        guard let failure = menuBar.view.subviews.last as? BrowserFailureView,
+              let exit = NSEvent.enterExitEvent(with:.mouseExited,
+                location:failure.convert(NSPoint(x:10,y:failure.bounds.maxY+10),to:nil),
+                modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,
+                eventNumber:1,trackingNumber:1,userData:nil),
+              let enter = NSEvent.enterExitEvent(with:.mouseEntered,
+                location:failure.convert(NSPoint(x:10,y:failure.bounds.midY),to:nil),
+                modifierFlags:[],timestamp:0,windowNumber:window.windowNumber,context:nil,
+                eventNumber:2,trackingNumber:1,userData:nil) else { throw VaultFailure.invalid }
+        failure.mouseExited(with:exit)
+        stuck.refresh()
+        current = back
+        defer { current = nil }
+        // Repeated activation and proxy signals should produce a single GET.
+        applicationDidBecomeActive(Notification(name:NSApplication.didBecomeActiveNotification))
+        back.view.returnedToPage()
+        changed.view.connectionChanged()
+        changed.navigate(url("new-home"))
+        draft.view.connectionChanged()
+        for page in pages { page.view.connectionChanged() }
+        try await Task.sleep(for:.milliseconds(1100))
+        failure.mouseEntered(with:enter)
+        try await ready(stuck,"stuck")
+        try await ready(back,"return")
+        try await ready(changed,"new-home")
+        try await ready(menuBar,"menu-bar")
+        try await ready(pendingSwitch,"pending-switch")
+        guard originalWeb === back.view.subviews.first, back.view.failedURL == nil,
+              back.view.subviews.count == 1 else { throw VaultFailure.invalid }
+        try await ready(silent,"silent")
+        guard offline.view.canRetryEntry, away.view.canRetryEntry else { throw VaultFailure.invalid }
+        current = offline
+        window.contentView?.addSubview(offline.view)
+        NetworkChanges.shared.update(available:false)
+        offline.view.returnedToPage()
+        try await Task.sleep(for:.seconds(4.5))
+        guard offline.view.failedURL == url("offline"), away.view.failedURL == url("away") else {
+            print("Offline or hidden page retried prematurely")
+            throw VaultFailure.invalid
+        }
+        for _ in 0..<4 { NetworkChanges.shared.update(available:true) }
+        try await ready(offline,"offline")
+        current = away
+        window.contentView?.addSubview(away.view)
+        away.view.returnedToPage()
+        try await ready(away,"away")
+        try await ready(mail,"mail")
+        try await ready(account,"account")
+        for _ in 0..<450 {
+            if project.view.pageTitle == "project" { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        guard project.view.pageTitle == "project", (firstCommit ?? 0) >= 32, original === mail.view.subviews.first,
+              [mail,account,project].allSatisfy({ !$0.view.backAvailable && $0.view.address == $0.home && $0.view.failedURL == nil }) else {
+            print("Slow navigation failed or added a history item")
+            throw VaultFailure.invalid
+        }
+        print("PASS: 8/14/32s responses, strict cookie and no local document in history")
+        print("PASS: return, silent switch, offline pause, coalesced network changes and deferred background recovery")
+        print("PASS: three entry types, same session, bounded fallback, manual retry, interruption, redirect, form, draft, close and replacement")
+    }
+
     private func finishTests() async {
         hideBrowser()
         for profile in profiles.values { profile.close() }
@@ -195,6 +441,125 @@ extension App {
             current!.view.navigate(URL(string:testOrigin + "/" + path)!)
         }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "recovery":
+            try await checkRecovery()
+            return false
+        case "connections":
+            try await checkEnvironments()
+            // Start with one project, then add accounts and mailboxes on
+            // the same origin. Hinting must not request a page or open tabs.
+            try await runUI("""
+                db.items=[{id:uuid(),type:'project',name:'Fixture 0',user:'个人',
+                           url:originURL+'/connection-0?fixture=1#fragment'}]
+                await native('save',JSON.stringify(db))
+                """)
+            guard let first = environments.order.first.flatMap({environments.entries[$0]}),
+                  siteConnections.count == 1, siteConnections.isPrepared(first.id) else { throw VaultFailure.invalid }
+            siteConnections.recordDelay(3,entry:first)
+            try await runUI("""
+                for(let i=1;i<=9;i++)db.items.push({
+                    id:uuid(),type:i<4?'account':'mail',name:'Fixture '+i,user:'fixture'+i,restore:i!==9,
+                    url:originURL+'/connection-'+i+'?fixture=1#fragment'
+                })
+                await native('save',JSON.stringify(db))
+                await warmPages({mail:[],open:{[db.items[1].id]:false}})
+                await native('preconnect','',{ids:db.items.map(r=>r.id)})
+                if(db.items.some(r=>r.id!==db.items[1].id&&tabsFor(r.id).length))throw Error('unexpected tab')
+                """)
+            for _ in 0..<40 where siteConnections.count < 9 { try await Task.sleep(for:.milliseconds(50)) }
+            for _ in 0..<40 where siteConnections.pool.standbyIDs.count < 5 { try await Task.sleep(for:.milliseconds(50)) }
+            guard siteConnections.pool.standbyIDs.count >= 5,
+                  !siteConnections.pool.standbyIDs.contains(environments.entries[environments.order[9]]!.store),
+                  profiles.isEmpty, siteConnections.count == 9,
+                  !siteConnections.isPrepared(environments.order[9]) else { throw VaultFailure.invalid }
+            try await runUI("db.items[8].restore=false;await native('save',JSON.stringify(db))")
+            guard siteConnections.count == 8 else { throw VaultFailure.invalid }
+            try await runUI("const [r]=db.items.splice(7,1);await native('save',JSON.stringify(db));await native('remove',r.id)")
+            guard siteConnections.count == 7 else { throw VaultFailure.invalid }
+            guard let standby = siteConnections.pool.standby(first.store), standby.url == nil,
+                  standby.backForwardList.currentItem == nil else { throw VaultFailure.invalid }
+            _ = try await URLSession.shared.data(from:URL(string:testOrigin+"/before-open")!)
+            try await runUI("await run('project'); await select(db.items[0].id); await run('open')")
+            try await expect("connected")
+            guard let page = current, page.view.subviews.first === standby,
+                  page.view.address?.fragment == "fragment", !page.view.backAvailable,
+                  (siteConnections.lastCommit[page.id] ?? 3) < 3, siteConnections.visits(page.id) == 1,
+                  siteConnections.count == 6, profiles.count == 1 else { throw VaultFailure.invalid }
+            let slow = environments.entries[environments.order[6]]!
+            siteConnections.recordDelay(8,entry:slow)
+            siteConnections.recordVisit(slow.id)
+            siteConnections.advanceReview()
+            handleMemoryPressure(.warning)
+            guard siteConnections.pool.standbyIDs.isEmpty, siteConnections.count == 0, current === page else { throw VaultFailure.invalid }
+            try await Task.sleep(for:.milliseconds(300))
+            handleMemoryPressure(.normal)
+            guard siteConnections.count == 4, siteConnections.isPrepared(slow.id) else { throw VaultFailure.invalid }
+            try await Task.sleep(for:.milliseconds(800))
+            _ = try await URLSession.shared.data(from:URL(string:testOrigin+"/before-mail")!)
+            try await runUI("await run('closeActiveTab');await run('mail');await select(db.items[6].id);await run('open')")
+            try await expect("connected")
+            guard current?.id == slow.id, siteConnections.visits(slow.id) == 2,
+                  (siteConnections.lastCommit[slow.id] ?? 8) < 8 else { throw VaultFailure.invalid }
+            try await runUI("await run('closeActiveTab')")
+            print("PASS: single project, shared timing, mailbox learning, no extra tabs, opt-out, removal and memory pressure")
+            return false
+        case "site-timing":
+            // Opt-in public timing test. No saved user data, accounts or form input.
+            let id = UUID()
+            let lead = max(0,min(180,Int(ProcessInfo.processInfo.environment["NOOK_LEAD_SECONDS"] ?? "12") ?? 12))
+            siteConnections.suspend()
+            try await runUI("""
+                db.items=[{id:'\(id.uuidString.lowercased())',type:'project',name:'Timing',user:'个人',url:'https://chatgpt.com/'}]
+                await native('save',JSON.stringify(db))
+                await warmPages(await native('recentPages'))
+                """)
+            if lead > 0, let entry = environments.entries[id] {
+                // Give the disposable project the same budget as a known slow site.
+                siteConnections.recordDelay(10,entry:entry)
+                siteConnections.resume()
+            }
+            try await Task.sleep(for:.seconds(lead))
+            guard profiles[id] == nil else { throw VaultFailure.invalid }
+            let age = siteConnections.hintAge(id)
+            print("预热等待",lead,"秒，点击前有效提示",siteConnections.isPrepared(id),
+                  "提示年龄（秒）",age ?? -1,"备用视图",siteConnections.pool.standbyIDs.count)
+            try await runUI("await run('project')")
+            let start = ProcessInfo.processInfo.systemUptime
+            try await runUI("await run('open')")
+            guard let page = current, page.kind == .project, page.id == id,
+                  let web = page.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
+            var title:Double?
+            var content:Double?
+            for _ in 0..<1500 {
+                try await Task.sleep(for:.milliseconds(25))
+                guard web.title?.isEmpty == false else { continue }
+                if title == nil { title = ProcessInfo.processInfo.systemUptime-start }
+                if content == nil, (try? await web.evaluateJavaScript("""
+                    document.title.includes("ChatGPT") && !!document.body?.innerText.trim() &&
+                    !!document.querySelector('textarea,[contenteditable=true],button')
+                    """)) as? Bool == true {
+                    content = ProcessInfo.processInfo.systemUptime-start
+                }
+                if content != nil && !page.view.loading { break }
+            }
+            let elapsed = ProcessInfo.processInfo.systemUptime-start
+            print("Lead (s)",lead,"click to title",title ?? -1,"content and controls",content ?? -1,"end",elapsed)
+            print("Main document commit (s)",siteConnections.lastCommit[id] ?? -1)
+            if let metrics = try? await web.evaluateJavaScript("""
+                (()=>{
+                    const n=performance.getEntriesByType('navigation')[0]
+                    if(!n)return '无可用计时'
+                    return JSON.stringify({
+                        connectMs:Math.round(n.connectEnd-n.connectStart),
+                        tlsMs:n.secureConnectionStart>0?Math.round(n.connectEnd-n.secureConnectionStart):null,
+                        firstByteMs:Math.round(n.responseStart)
+                    })
+                })()
+                """) as? String { print("WebKit 网页计时",metrics) }
+            try await runUI("await run('closeActiveTab')")
+            try await runUI("db.items=[];await native('save',JSON.stringify(db))")
+            guard content != nil else { throw VaultFailure.invalid }
+            return false
         case "qq-form":
             try await checkQQMailForm()
             return false
@@ -203,11 +568,12 @@ extension App {
             // a suggestion or send credentials to the public login page.
             for warm in [false,true] {
                 let id = UUID().uuidString.lowercased()
+                if warm { UserDefaults.standard.set([id:true],forKey:"openSites") }
                 try await runUI("""
                     const r={id:'\(id)',name:'Test',type:'mail',user:'123456789@qq.com',pass:'fixture',url:providers['QQ 邮箱']}
                     db.items.push(r)
                     if(\(warm))await native('warmPage',r.id,{kind:'mail',url:r.url})
-                    else { selection.mail=r.id; await render() }
+                    else { await select(r.id); await run('open') }
                     """)
                 if warm {
                     guard let page=profiles[UUID(uuidString:id)!]?.browser else { throw VaultFailure.invalid }
@@ -217,7 +583,7 @@ extension App {
                     }
                     guard page.view.window == nil, page.view.address?.host == "mail.qq.com",
                           page.view.focusedFrame == nil else { throw VaultFailure.invalid }
-                    try await runUI("selection.mail='\(id)'; await render()")
+                    try await runUI("await select('\(id)'); await run('open')")
                     guard current === page else { throw VaultFailure.invalid }
                 }
                 for _ in 0..<120 {
@@ -292,7 +658,7 @@ extension App {
             return false
         case "startup-setup":
             try await runUI("""
-                for(const [type,count] of [['mail',6],['account',4],['project',3]]){
+                for(const [type,count] of [['mail',8],['account',4],['project',3]]){
                     for(let i=0;i<count;i++)db.items.push({
                         id:uuid(),type,name:type+i,user:'个人',url:originURL+'/startup-'+type+i,
                         restore:type!=='mail'||i!==5
@@ -300,6 +666,13 @@ extension App {
                 }
                 await native('save',JSON.stringify(db))
                 await render()
+                for(const row of items().slice(0,7)){
+                    await select(row.id)
+                    await run('open')
+                    if(row.name==='mail2')await run('details')
+                    if(row.name==='mail6')await run('closeActiveTab')
+                }
+                await select(items()[0].id)
                 for(const type of ['account','project']){
                     await run(type)
                     for(const row of items()){
@@ -360,8 +733,8 @@ extension App {
                 try await runUI("""
                     await run('\(page.kind.rawValue)')
                     await select('\(page.id.uuidString.lowercased())')
-                    if(current().name==='account2'){
-                        if(webID||!$('.accountDetail')||!$('.tabName'))throw Error('account details lost')
+                    if(['account2','mail2'].includes(current().name)){
+                        if(webID||!$('.'+section+'Detail')||!$('.tabName'))throw Error('details lost')
                         await run('open')
                     }
                     if(webID!==current().id)throw Error('site did not reopen')
@@ -370,7 +743,15 @@ extension App {
                       try await web.evaluateJavaScript("window.loadedBeforeSwitch") as? Bool == true
                 else { throw VaultFailure.invalid }
             }
-            print("PASS: 11 documents ready before selection, closed account and disabled mailbox excluded")
+            try await runUI("""
+                await run('mail')
+                for(const row of items().slice(5)){
+                    await select(row.id)
+                    if(webID||!$('.mailDetail')||$('.tabStrip'))throw Error('unexpected mailbox reopen')
+                }
+                """)
+            guard current == nil, profiles.count == 11 else { throw VaultFailure.invalid }
+            print("PASS: 11 documents ready before selection, details preserved, closed, unvisited and disabled pages excluded")
             return false
         case "memory":
             let accountID = UUID().uuidString.lowercased()
@@ -384,6 +765,11 @@ extension App {
                     db.items.push({id,type,name:type,user:'个人',url:originURL+'/'})
                 }
                 await render()
+                for(const row of items().slice(0,4)){
+                    await select(row.id)
+                    await run('open')
+                }
+                await select(items()[0].id)
                 await warmPages(await native('recentPages'))
                 """)
             try await expect("signed out")
@@ -405,7 +791,7 @@ extension App {
                 """)
             var pages = [first]
             for i in 1...4 {
-                try await runUI("await select(items()[\(i)].id)")
+                try await runUI("await select(items()[\(i)].id); if(!webID)await run('open')")
                 try await expect("signed out")
                 pages.append(current!)
             }
@@ -450,6 +836,30 @@ extension App {
             print("PASS: simulated critical pressure spared drafts and recent pages, restored idle tab with history")
             return false
         case "sites":
+            // Replace and close pending navigations within one event turn.
+            // The fixture verifies that only the final GET arrived, exactly once.
+            let obsolete = URL(string:testOrigin+"/obsolete")!
+            let final = URL(string:testOrigin+"/first-load?fixture=1#fragment")!
+            let probe = BrowserProfile(id:UUID(),kind:.preview)
+            let cancelled = probe.open(obsolete,remember:false,tab:"cancel")
+            cancelled.resume()
+            probe.closeTab("cancel")
+            let latest = probe.open(obsolete,remember:false)
+            latest.resume()
+            latest.navigate(final)
+            latest.refresh()
+            guard latest.view.displayAddress == final, latest.view.address == nil, latest.view.loading,
+                  BrowserPreconnect.origin(for:final)?.absoluteString == testOrigin+"/",
+                  BrowserPreconnect.origin(for:URL(string:"https://example.org:8443/a?b=c#d")!)?.absoluteString == "https://example.org:8443/",
+                  BrowserPreconnect.origin(for:URL(string:"https://user@example.org/")!) == nil else { throw VaultFailure.invalid }
+            for _ in 0..<100 {
+                if !latest.view.loading { break }
+                try await Task.sleep(for:.milliseconds(40))
+            }
+            guard latest.view.pageTitle == "first load", latest.view.address == final,
+                  !latest.view.backAvailable, latest.view.subviews.count == 1 else { throw VaultFailure.invalid }
+            probe.close()
+            print("PASS: pending navigation replaced, no intermediate page in history")
             try await runUI("""
                 const url=originURL+'/signin-both'
                 db.items=[{id:uuid(),type:'account',name:'个人',platformName:'Demo',user:'demo@example.com',pass:'demo-test',url},
@@ -718,17 +1128,21 @@ extension App {
                 """)
             guard current === account, account.view.subviews.count == 1 else { throw VaultFailure.invalid }
             try await runUI("await openBrowser(current(),true,originURL+'/retry')")
-            guard let retryPage = current, retryPage.view.subviews.last is BrowserStatus,
-                  retryPage.view.loading else { print("Missing loading status"); throw VaultFailure.invalid }
-            try await runUI("""
-                if(await native('warmPage',uuid(),{kind:'mail',url:originURL+'/'})!==true)throw Error('foreground blocked queue')
-                """)
+            guard let retryPage = current, retryPage.view.subviews.count == 1,
+                  retryPage.view.subviews.first is WKWebView,
+                  retryPage.view.loading else { print("Unexpected view over the loading page"); throw VaultFailure.invalid }
+            let backgroundMail = UUID().uuidString.lowercased()
+            var open = UserDefaults.standard.dictionary(forKey:"openSites") ?? [:]
+            open[backgroundMail] = true
+            UserDefaults.standard.set(open,forKey:"openSites")
+            try await runUI("await native('warmPage','\(backgroundMail)',{kind:'mail',url:originURL+'/'})")
+            guard profiles[UUID(uuidString:backgroundMail)!] != nil else { throw VaultFailure.invalid }
             for _ in 0..<100 {
                 if retryPage.view.failedURL != nil { break }
                 try await Task.sleep(for:.milliseconds(50))
             }
             guard retryPage.view.failedURL?.path == "/retry",
-                  let error = retryPage.view.subviews.last as? BrowserStatus else {
+                  let error = retryPage.view.subviews.last as? BrowserFailureView else {
                 print("Missing failure status", retryPage.view.pageTitle ?? "",retryPage.view.loading)
                 throw VaultFailure.invalid
             }
@@ -771,6 +1185,8 @@ extension App {
             try await runUI("""
                 db.items.unshift({id:uuid(),type:'mail',name:'Mail',url:originURL+'/'})
                 await run('mail')
+                if(webID||!$('.mailDetail'))throw Error('unvisited mailbox should show details')
+                await run('open')
                 """)
             try await expect("signed out")
             let inbox = current
@@ -989,11 +1405,23 @@ extension App {
             try await runUI("if(current().pass!=='demo-test')throw Error('lost saved password')")
             visit("logout")
             try await expect("signed out")
+            // Also exercise quitting immediately after closing the very tab
+            // that just removed its persistent cookie.
+            if ProcessInfo.processInfo.environment["NOOK_CLOSE_LOGOUT"] != "1" {
+                try await runUI("await select(items()[0].id)")
+            }
+            try await runUI("await run('closeActiveTab')")
             return true
         default:
+            guard current == nil, profiles.count == 1 else { throw VaultFailure.invalid }
+            let closedLogout = ProcessInfo.processInfo.environment["NOOK_CLOSE_LOGOUT"] == "1"
+            try await runUI("""
+                if(current()?.user!=='\(closedLogout ? "demo" : "new")@example.com'||webID||!$('.mailDetail')||$('.tabStrip'))throw Error('closed mailbox not restored to details')
+                await run('open')
+                """)
             try await expect("signed out")
             guard profiles.count == 2 else { throw VaultFailure.invalid }
-            try await runUI("select(items()[0].id)")
+            try await runUI("select(items()[\(closedLogout ? 0 : 1)].id)")
             try await expect("signed out")
             guard profiles.count == 2 else { throw VaultFailure.invalid }
             return false
@@ -1192,6 +1620,9 @@ extension App {
         let mail = (1...6).map { index in
             ["type":"mail","id":UUID().uuidString,"name":"Test \(index)","url":testOrigin+"/"]
         }
+        let ids = mail.compactMap { $0["id"] }
+        UserDefaults.standard.set(Dictionary(uniqueKeysWithValues:ids.map { ($0,true) }),forKey:"openSites")
+        UserDefaults.standard.set(ids.first,forKey:"lastMail")
         return String(decoding:try JSONSerialization.data(withJSONObject:["items":mail]),as:UTF8.self)
     }
     private func checkForegroundInput() async throws {

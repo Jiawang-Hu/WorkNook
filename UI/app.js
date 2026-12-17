@@ -75,47 +75,63 @@ const report=e=>notify(e.message||'操作未完成',true)
 const addText=()=>section==='project'?'新建项目':'添加'+names[section]
 
 let warmGeneration=0
-async function warmPages(recent){
+function restoreTabs(recent){
+ const restored=new Map()
+ for(const r of db.items){
+  if(!r.url||r.sample||(r.type==='mail'&&r.restore===false)||tabsFor(r.id).length||
+     !Object.hasOwn(recent.open,r.id))continue
+  const tab=addTab(r)
+  tab.selected=recent.open[r.id]
+  restored.set(r.id,tab)
+ }
+ return restored
+}
+async function warmPages(recent,restored=restoreTabs(recent)){
  const generation=++warmGeneration
  const eligible=r=>r.url&&!r.sample&&r.id!==webID&&(r.type!=='mail'||r.restore!==false)
- const entries=db.items.filter(r=>eligible(r)&&!tabsFor(r.id).length)
- const mail=entries.filter(r=>r.type==='mail').map(r=>r.id)
+ const entries=db.items.filter(r=>eligible(r)&&(restored.has(r.id)||!tabsFor(r.id).length))
+ const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
  const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
- const restored=new Map()
  function sites(type){
   const group=entries.filter(r=>r.type===type)
-  for(const r of group){
-   if(!Object.hasOwn(recent.open,r.id))continue
-   const tab=addTab(r)
-   tab.selected=recent.open[r.id]
-   restored.set(r.id,tab)
-  }
   // The previous release recorded only the most recent site of each kind.
   const last=group.find(r=>r.id===recent[type])
   const ids=group.filter(r=>restored.has(r.id)&&r!==last).map(r=>r.id)
   if(last)ids.unshift(last.id)
-  if(!ids.length&&group.length)ids.push(group[0].id)
   return ids
  }
  const groups=[mailboxes,sites('account'),sites('project')]
- let pending=[]
+ // Restore live tabs first. Native code ranks the remaining saved IDs.
+ const byID=new Map(entries.map(r=>[r.id,r]))
+ const pages=[],connections=[]
  for(let i=0;i<Math.max(...groups.map(group=>group.length));i++){
-  for(const group of groups)if(group[i])pending.push(group[i])
+  for(const group of groups){
+   const entry=byID.get(group[i])
+   if(!entry)continue
+   if(entry.type!=='mail'&&/[?#]/.test(entry.url))connections.push(entry.id)
+   else pages.push(entry.id)
+   byID.delete(entry.id)
+  }
  }
- // Post all navigations in the same turn as the foreground page. Only a
- // hidden window defers work. Recheck closed tabs before retrying.
- while(pending.length&&generation===warmGeneration){
-  const byID=new Map(db.items.map(r=>[r.id,r]))
-  const results=await Promise.all(pending.map(id=>{
-   const entry=byID.get(id),tab=restored.get(id)
-   if(!entry||!eligible(entry))return
-   const stillPending=tab?tabsFor(id).includes(tab):!tabsFor(id).length
-   if(!stillPending)return
+ connections.push(...byID.keys())
+ const available=(id,live)=>{
+  const entry=live.get(id),tab=restored.get(id)
+  return entry&&eligible(entry)&&(tab?tabsFor(id).includes(tab):!tabsFor(id).length)
+ }
+ while(pages.length&&generation===warmGeneration){
+  const live=new Map(db.items.map(r=>[r.id,r]))
+  const ids=pages.splice(0).filter(id=>available(id,live))
+  const results=await Promise.all(ids.map(id=>{
+   const entry=live.get(id)
    return native('warmPage',id,{kind:entry.type,url:entry.url}).catch(()=>null)
   }))
   if(results.includes('stop'))return
-  pending=pending.filter((_,i)=>results[i]==='hidden')
-  if(pending.length)await new Promise(resolve=>setTimeout(resolve,500))
+  pages.push(...ids.filter((_,i)=>results[i]==='hidden'))
+  if(pages.length)await new Promise(resolve=>setTimeout(resolve,500))
+ }
+ if(connections.length&&generation===warmGeneration){
+  const live=new Map(db.items.map(r=>[r.id,r]))
+  await native('preconnect','',{ids:connections.filter(id=>available(id,live))})
  }
 }
 async function init(){
@@ -128,8 +144,9 @@ async function init(){
   for(const item of db.items)if(item.type==='mail')delete item.engine
   const recent=await native('recentPages')
   selection.mail=recent.lastMail
+  const restored=restoreTabs(recent)
   render()
-  warmPages(recent).catch(()=>{})
+  warmPages(recent,restored).catch(()=>{})
  }catch(e){
   $('#root').innerHTML=`<div class="center blank">${esc(e.message)}<button class="outline" data-act="retry">重试</button></div>`
  }
@@ -292,7 +309,8 @@ async function addMailbox(url,user='',pass=''){
  if(await commit(()=>db.items.unshift(r))){
    selection.mail=r.id
    newMailboxID=r.id
-   render()
+   addTab(r)
+   await render()
  }
 }
 const searchQuery=()=>($('#q')?.value||'').trim().toLowerCase()
@@ -448,6 +466,23 @@ function render(){
  if(section==='mail')collapsedGroups.mail.delete(category(current()))
  return list({refresh:true})
 }
+// Only send a saved ID. Native code resolves the origin and its assigned
+// storage. Brief pointer crossings and selection changes do not start work.
+let anticipation=0
+function anticipate(id,row){
+ const ticket=++anticipation
+ setTimeout(()=>{
+  if(ticket!==anticipation||webID===id||document.hidden)return
+  if(row?(!row.isConnected||!row.matches(':hover')):current()?.id!==id)return
+  const entry=db.items.find(item=>item.id===id)
+  if(!entry?.url||entry.sample||(entry.type==='mail'&&entry.restore===false)||tabsFor(id).length)return
+  native('anticipate',id).catch(()=>{})
+ },row?160:90)
+}
+document.addEventListener('pointerover',event=>{
+ const row=event.target.closest('.entries [data-act="select"]')
+ if(row&&!row.contains(event.relatedTarget))anticipate(row.dataset.id,row)
+})
 function select(id){
  const item=items().find(r=>r.id===id)
  if(!item)return
@@ -470,13 +505,15 @@ function show(details=false){
  $('.selected')?.scrollIntoView({block:'nearest'})
  $('main').scrollTop=0
  const tab=lastTab(r.id)
- if(!details&&(section==='mail'||tab))return openBrowser(r)
- // Account details are the active view until a web tab is selected again.
- if(section==='account'&&tab)tab.selected=false
+ if(!details&&tab)return openBrowser(r)
+ if(section!=='project'&&tab)tab.selected=false
  hideBrowser(details)
+ if(!details&&!tab)anticipate(r.id)
+ else anticipation++
  const strip=tabStrip(r,null)
  const detail=section==='account'?accountDetail(r):section==='project'?projectDetail(r):mailDetail(r)
  $('main').innerHTML=strip?strip+'<div class="detailBody">'+detail+'</div>':detail
+ if(section==='mail')return native('selectMail',r.id).catch(report)
  if(section==='account'&&r.totp)startOTP($('.accountDetail .otpLive'),r.totp)
 }
 function browserToolbar(r){
@@ -607,6 +644,9 @@ function dialog(title,content,action,label,extra=''){
  $('#dialog').onsubmit=e=>{e.preventDefault();run(action).catch(report)}
  $('#dialog input:not([type=checkbox])')?.focus()
 }
+function environmentOption(r){
+ return `<label class="row restore"><input type="checkbox" id="dedicated" ${r?.dedicated?'checked':''}>独立浏览环境${r?'（更改后需重新登录）':'（适合使用不同第三方身份登录）'}</label>`
+}
 function mailInputs(r,fillOrigin){
  const optional=fillOrigin?'':'（选填）'
  const fields=`${input('user','邮箱地址'+optional,mailAddress(r),'name@example.com','type="email" spellcheck="false"')}
@@ -623,7 +663,7 @@ function editor(r,{fillOrigin='',owner=''}={}){
  if(section==='mail'&&!r)return chooseProvider()
  if(section==='account')return accountEditor(r)
  const content=section==='mail'?mailInputs(r,fillOrigin):
-  projectInputs(r,r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0])
+  projectInputs(r,r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0])+environmentOption(r)
  const extra=r?`<button class="red" type="button" data-act="delete">移除</button>${section==='mail'?'<button type="button" class="reset" data-act="reset">清除登录状态</button>':''}`:''
  if(fillOrigin){
   dialog('添加账号和密码',content,'submit','保存并填入登录页')
@@ -654,7 +694,8 @@ async function submit(r){
   return
  }
  if(fresh&&!$('#confirmBox').checked)return notify('请先确认更换网址',true)
- const resetProfile=r&&!mail&&(url!==r.url||section==='account'&&user!==r.user)
+ const dedicated=!mail&&!!$('#dedicated')?.checked
+ const resetProfile=r&&!mail&&(dedicated!==!!r.dedicated||url!==r.url||section==='account'&&user!==r.user)
  const value={...r,id:r&&!fresh&&!resetProfile?r.id:uuid(),type:section,name,user,url,sample:false,updated:Date.now()}
  if(section==='account'){
   if(!r&&(!url||!$('#pass').value))return notify('请填写密码和登录网址',true)
@@ -670,7 +711,10 @@ async function submit(r){
    delete value.platformName
   }
  }
- if(!mail)value.note=$('#note').value.trim()
+ if(!mail){
+  value.dedicated=dedicated
+  value.note=$('#note').value.trim()
+ }
  if(mail){
   if(!fillOrigin)value.restore=$('#restore').checked
   if(user||fresh)delete value.detectedAccount
@@ -710,9 +754,9 @@ async function run(action,el){
  if(action==='nav'||Object.hasOwn(names,action)){
   if(section===(id||action))return
   section=id||action
+  native('enterModule',section).catch(()=>{})
   if(section==='project')collapsedGroups.project.clear()
-  render()
-  return
+  return render()
  }
  switch(action){
   case 'panel':{
@@ -723,7 +767,7 @@ async function run(action,el){
    layoutBrowser()
    break
   }
-  case 'select':select(id);break
+  case 'select':await select(id);break
   case 'toggleGroup':setGroupOpen(el,el.getAttribute('aria-expanded')!=='true');break
   case 'addToGroup':
    chooseProvider()
@@ -821,7 +865,8 @@ async function run(action,el){
     selection.mail=r.id
     tabGroups.delete(old)
     await native('remove',old)
-    render()
+    addTab(r)
+    await render()
    }
    break
   }
@@ -840,7 +885,7 @@ async function run(action,el){
    }))render()
    break
   case 'open':case 'loginAccount':if(r?.url)await openEntry(r);break
-  case 'details':if(previewPage)closePreview();else show(true);break
+  case 'details':if(previewPage)closePreview();else await show(true);break
   case 'switchTab':if(r&&!previewPage)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
   case 'newTab':if(r?.url&&!previewPage)await openBrowser(r,true);break
   case 'closeActiveTab':case 'closeTab':

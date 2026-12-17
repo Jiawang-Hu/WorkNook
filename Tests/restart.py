@@ -16,15 +16,82 @@ class Inbox(http.server.BaseHTTPRequestHandler):
     def handle(self):
         # Setup intentionally closes one tab and quits with navigations in flight.
         setup = self.server.phase == 'startup-setup'
+        if self.server.phase == 'connections':
+            # Each click gets its own cut-off. Memory pressure between the
+            # clicks deliberately discards and rebuilds the mailbox hints.
+            self.server.socket_times[self.client_address] = time.monotonic()
         try:
             super().handle()
         except (ConnectionResetError, BrokenPipeError):
-            if not setup:
+            # Releasing unused hints may reset a socket before any request.
+            if not setup and not (self.server.phase == 'connections' and not getattr(self, 'raw_requestline', b'')):
                 raise
 
-    def do_GET(self):
+    def recovery(self, method):
         name = self.path[1:]
-        if name in ('A', 'B', 'C', 'logout'):
+        if name == 'favicon.ico':
+            self.send_error(404)
+            return
+        with self.server.arrivals_lock:
+            log = self.server.arrivals.setdefault((method, name), [])
+            log.append(time.monotonic())
+            count = len(log)
+        if name == 'redirect':
+            self.send_response(302)
+            self.send_header('Location', '/login?state=mock')
+            self.end_headers()
+            return
+        if name == 'interrupt' and count == 1:
+            return
+        if name in ('mail','account','project'):
+            time.sleep({'mail':8,'account':14,'project':32}[name])
+        if name in ('stuck','silent','return','offline','away','changed','menu-bar','pending-switch','closed','replaced') and count == 1:
+            self.server.release.wait(timeout=40)
+            return
+        if name in ('login?state=mock', 'protected?token=mock', 'submit', 'preview'):
+            time.sleep(6)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Cache-Control', 'no-store')
+        if name == 'seed':
+            self.send_header('Set-Cookie', 'session=mock; HttpOnly; SameSite=Strict; Path=/')
+        self.end_headers()
+        if name in ('mail','return') and self.headers.get('Cookie') != 'session=mock':
+            name = 'lost session'
+        if name == 'form':
+            self.wfile.write(b'<form method="post" action="/submit"></form><script>document.forms[0].submit()</script>')
+        elif name == 'draft':
+            self.wfile.write(b'<title>draft</title><input id="typing"><img src="/slow-image">')
+        elif name == 'slow-image':
+            time.sleep(6)
+        else:
+            self.wfile.write(f'<title>{name}</title>'.encode())
+
+    def do_POST(self):
+        if self.server.phase != 'recovery':
+            self.send_error(405)
+            return
+        self.recovery('POST')
+
+    def do_GET(self):
+        if self.server.phase == 'recovery':
+            self.recovery('GET')
+            return
+        name = self.path[1:]
+        if self.server.phase == 'connections':
+            self.server.requests.append(name)
+            if name in ('before-open','before-mail'):
+                self.server.click_time = time.monotonic()
+            elif name.startswith('connection-'):
+                early = self.server.socket_times[self.client_address] < self.server.click_time
+                print(name.split('?')[0], 'used a socket established before click:', early, flush=True)
+            self.send_response(200)
+            script = "document.title='connected'"
+        elif name in ('obsolete', 'first-load?fixture=1'):
+            self.server.first_loads.append(name)
+            self.send_response(200)
+            script = "document.title='first load'"
+        elif name in ('A', 'B', 'C', 'logout'):
             self.send_response(200)
             age = 0 if name == 'logout' else 3600
             lifetime = '' if name == 'C' else f'; Max-Age={age}'
@@ -263,12 +330,18 @@ if '--update' in sys.argv:
 
 with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
     server.phase = None
+    server.requests = []
+    server.socket_times = {}
+    server.click_time = 0
+    server.first_loads = []
     server.arrivals = {}
     server.arrivals_lock = threading.Lock()
     server.all_started = threading.Event()
     server.release = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, NOOK_PROFILE_RUN=str(uuid.uuid4()), NOOK_TEST_PORT=str(server.server_port))
+    if '--close-logout' in sys.argv:
+        env['NOOK_CLOSE_LOGOUT'] = '1'
     if '--focus' in sys.argv:
         with tempfile.TemporaryDirectory() as folder:
             # LaunchServices must not need Documents-folder access to start the test.
@@ -283,7 +356,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
             print(result, flush=True)
             sys.exit(0 if 'PASS: foreground mailbox' in result else 1)
     phases = ('startup-setup','startup-timing','startup-restore') if '--startup' in sys.argv else ('setup', 'restore', 'check-logout')
-    for phase in ('sites','scroll','memory'):
+    for phase in ('sites','scroll','memory','connections','recovery'):
         if '--'+phase in sys.argv:
             phases = (phase,)
             break
@@ -294,6 +367,29 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
         command = [bundle + '/Contents/MacOS/Nook']
         try:
             subprocess.run(command, env=dict(env, NOOK_PHASE=phase), check=True, timeout=45)
+            if phase == 'recovery':
+                server.release.set()
+                counts = {key: len(values) for key, values in server.arrivals.items()}
+                expected = {('GET', name): 1 for name in ('seed', 'draft', 'slow-image', 'redirect', 'login?state=mock',
+                                                           'protected?token=mock', 'form', 'preview', 'closed', 'replaced', 'replacement')}
+                expected.update({('GET', name): 1 for name in ('mail','account','project','changed')})
+                expected.update({('GET', name): 2 for name in ('interrupt','stuck','silent','return','offline','away','menu-bar','pending-switch')})
+                expected.update({('GET','new-home'): 1, ('POST', 'submit'): 1})
+                if counts != expected:
+                    raise RuntimeError(f'Unexpected requests: {counts}')
+                for name in ('interrupt','return','silent','offline','away','menu-bar','pending-switch'):
+                    first, second = server.arrivals['GET', name]
+                    elapsed = second - first
+                    print(name, 'retry after', round(elapsed, 2), 'seconds')
+                    if ((name in ('return','menu-bar') and not 7 < elapsed < 13)
+                            or (name == 'silent' and elapsed < 11.5)
+                            or (name == 'interrupt' and elapsed > 3)
+                            or (name == 'pending-switch' and elapsed > 11)):
+                        raise RuntimeError(f'Unexpected recovery delay: {name} {elapsed}')
+            if phase == 'connections' and server.requests != ['before-open','connection-0?fixture=1','before-mail','connection-6?fixture=1']:
+                raise RuntimeError(f'Unexpected connection requests: {server.requests}')
+            if phase == 'sites' and server.first_loads != ['first-load?fixture=1']:
+                raise RuntimeError(f'Unexpected first navigations: {server.first_loads}')
         except subprocess.TimeoutExpired:
             subprocess.run(command, env=dict(env, NOOK_PHASE='cleanup'), timeout=20)
             raise

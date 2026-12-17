@@ -73,8 +73,54 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         }
         onLoginFocus?(signal == "blur" ? .blur : .focus)
     }
+    private let store:WKWebsiteDataStore
+    var entryHint:BrowserPreconnect?
+    var standby:WKWebView?
+    private var pending:UUID?
+    private func cancelPending() {
+        pending = nil
+        entryHint = nil
+    }
+    #if TESTING
+    var responseTimeout:TimeInterval = 60
+    var useProxyStart = true
+    #else
+    private let responseTimeout:TimeInterval = 60
+    private var useProxyStart:Bool { NetworkChanges.shared.usesProxy }
+    #endif
+    // Only an app-initiated entry GET can own this timer. A WKNavigation
+    // identifies one attempt even if the next tab request has the same URL.
+    private struct Opening {
+        let started = ProcessInfo.processInfo.systemUptime
+        let navigation:WKNavigation
+        let url:URL
+        let retried:Bool
+        let timer:Timer
+        let reconnect:Reconnect?
+    }
+    private var opening:Opening? {
+        willSet { opening?.timer.invalidate() }
+    }
+    // Transfer this budget between the error screen and its next GET. A
+    // failed automatic attempt must not start another pair of initial loads.
+    private final class Reconnect {
+        var delays:[TimeInterval]
+        init(timedOut:Bool) {
+            // A complete response timeout has already spent a full attempt.
+            // Only one unattended retry in this case, even across callbacks.
+            delays = timedOut ? [4] : [4,10,25]
+        }
+        var lastAttempt:TimeInterval = -.infinity
+    }
+    private var waiting:Reconnect?
+    private var reconnectTimer:Timer? {
+        willSet { reconnectTimer?.invalidate() }
+    }
+    var canRetryEntry:Bool { waiting != nil || opening?.reconnect != nil }
+    private var firstNavigation:(navigation:WKNavigation,start:TimeInterval)?
+    var onFirstCommit:((TimeInterval)->Void)?
     private var requested:URL?
-    private var status:BrowserStatus?
+    private var failureView:BrowserFailureView?
     private(set) var failedURL:URL?
     private var hasContent = false
     private var closed = false
@@ -82,7 +128,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     // A pending URL is for the address bar only, never for login authorization.
     var displayAddress:URL? { failedURL ?? address ?? requested }
     var pageTitle:String? { web?.title }
-    var loading:Bool { web?.isLoading ?? false }
+    var loading:Bool { pending != nil || web?.isLoading == true }
     var progress:Double { web?.estimatedProgress ?? 1 }
     var backAvailable:Bool { web?.canGoBack ?? false }
     var forwardAvailable:Bool { web?.canGoForward ?? false }
@@ -99,7 +145,8 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     private static func script(_ name:String)->String {
         try! String(contentsOf:Bundle.main.url(forResource:name,withExtension:"js")!,encoding:.utf8)
     }
-    init(id:UUID,kind:PageKind,home:URL) {
+    init(id:UUID,kind:PageKind,home:URL,store:WKWebsiteDataStore) {
+        self.store = store
         self.home = home
         self.id = id
         self.kind = kind
@@ -108,51 +155,112 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         layer?.backgroundColor = NSColor.white.cgColor
     }
     required init?(coder:NSCoder) { fatalError() }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if loading { showOpening() }
-    }
-    private func showOpening() {
-        guard window != nil, !hasContent, status == nil else { return }
-        let opening = BrowserStatus(bounds:bounds)
-        status = opening
-        addSubview(opening)
-    }
-    private func revealContent() {
-        guard !hasContent, failedURL == nil else { return }
-        hasContent = true
-        status?.removeFromSuperview()
-        status = nil
-    }
     func showFailure(_ message:String, fallback:URL, retry:@escaping()->Void) {
         let url = requested ?? fallback
         failedURL = url
         hasContent = false
-        status?.removeFromSuperview()
-        let error = BrowserStatus(bounds:bounds)
-        error.showFailure(message,url:url,retry:retry)
-        status = error
+        failureView?.removeFromSuperview()
+        let error = BrowserFailureView(bounds:bounds,message:message,url:url,retry:retry)
+        if waiting != nil {
+            error.onReturnFromAbove = { [weak self] in
+                guard let self, self.waiting != nil else { return }
+                self.returnedToPage()
+            }
+        }
+        failureView = error
         addSubview(error)
         if let window, let responder = window.firstResponder as? NSView, responder.isDescendant(of:self) {
             window.makeFirstResponder(nil)
         }
+        if let waiting {
+            if NetworkChanges.shared.offline {
+                error.showStatus("网络已断开，恢复后自动重试")
+            } else if let delay = waiting.delays.first {
+                error.showStatus("将自动重试，也可切换节点后返回此页")
+                scheduleReconnect(after:delay)
+            } else {
+                error.showStatus("切换节点后返回此页可自动重试")
+            }
+        }
     }
     func clearFailure() {
+        cancelReconnect()
         guard failedURL != nil else { return }
         failedURL = nil
-        status?.removeFromSuperview()
-        status = nil
-        showOpening()
+        failureView?.removeFromSuperview()
+        failureView = nil
     }
-    func prepareWebKit() {
+    private func cancelReconnect() {
+        reconnectTimer = nil
+        waiting = nil
+    }
+
+    func returnedToPage() {
+        // Switching tabs or refocusing a window says nothing about the route.
+        guard waiting != nil else { return }
+        connectionChanged()
+    }
+
+    func connectionChanged() {
+        guard waiting != nil || opening != nil else { return }
+        reconnectTimer = nil
+        if NetworkChanges.shared.offline {
+            failureView?.showStatus("网络已断开，恢复后自动重试")
+            return
+        }
+        // Coalesce route, proxy and activation notifications from one switch.
+        scheduleReconnect(after:0.65)
+    }
+
+    private func scheduleReconnect(after delay:TimeInterval) {
+        guard canShow else { return }
+        let navigation = opening?.navigation
+        let last = waiting?.lastAttempt ?? opening?.started ?? -.infinity
+        let interval = max(delay,last + 3 - ProcessInfo.processInfo.systemUptime)
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval:interval,repeats:false) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, self.reconnectTimer === timer else { return }
+                self.reconnectTimer = nil
+                if self.opening?.navigation === navigation { self.reconnectIfNeeded() }
+            }
+        }
+    }
+
+    private func reconnectIfNeeded() {
+        guard canShow, !NetworkChanges.shared.offline, !closed, !edits.edited,
+              !submittedForm, focusedFrame == nil, let web else { return }
+        if let attempt = opening {
+            // Still waiting for headers on the old route.
+            guard web.isLoading, requested == attempt.url else { return }
+            opening = nil
+            web.stopLoading()
+            event?("retry")
+            startEntry(attempt.url,in:web,entry:true,retried:true,reconnect:attempt.reconnect)
+        } else if let retry = waiting, !loading, let url = failedURL, url == requested {
+            waiting = nil
+            if !retry.delays.isEmpty { retry.delays.removeFirst() }
+            failureView?.showStatus("正在重新连接…")
+            startEntry(url,in:web,entry:true,retried:true,reconnect:retry)
+        }
+    }
+    private func prepareWebKit() {
         guard !closed, web == nil else { return }
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = kind == .preview ? .nonPersistent() : WKWebsiteDataStore(forIdentifier:id)
+        config.websiteDataStore = store
         #if TESTING
         if ["public-menus","qq-menu"].contains(ProcessInfo.processInfo.environment["NOOK_PHASE"] ?? "") { config.websiteDataStore = .nonPersistent() }
         #endif
+        let page:WKWebView
+        if let standby, standby.configuration.websiteDataStore === config.websiteDataStore,
+           standby.url == nil, !standby.isLoading {
+            page = standby
+            page.frame = bounds
+        } else {
+            page = WKWebView(frame:bounds,configuration:config)
+        }
+        self.standby = nil
+        let controller = page.configuration.userContentController
         if kind != .preview {
-            let controller = config.userContentController
             controller.add(edits,contentWorld:.defaultClient,name:"pageEdited")
             controller.addUserScript(WKUserScript(source:"""
                 (()=>{
@@ -171,7 +279,6 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         if kind == .mail || kind == .account {
             let observer = LoginFrameFocus()
             observer.owner = self
-            let controller = config.userContentController
             controller.add(observer,contentWorld:.defaultClient,name:"loginFocus")
             let report = "(s=>webkit.messageHandlers.loginFocus.postMessage(s))"
             if kind == .mail && home.host == "mail.qq.com" {
@@ -182,47 +289,136 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
             controller.addUserScript(WKUserScript(source:focus,injectionTime:.atDocumentStart,forMainFrameOnly:false,in:.defaultClient))
         }
         if kind == .mail {
-            config.userContentController.addUserScript(WKUserScript(source:Self.passkeys,injectionTime:.atDocumentStart,forMainFrameOnly:false))
+            controller.addUserScript(WKUserScript(source:Self.passkeys,injectionTime:.atDocumentStart,forMainFrameOnly:false))
         }
-        let page = WKWebView(frame:bounds,configuration:config)
         web = page
         page.navigationDelegate = self
         page.uiDelegate = self
         page.allowsBackForwardNavigationGestures = true
         page.autoresizingMask = [.width,.height]
-        addSubview(page,positioned:.below,relativeTo:status)
-        func observe<T>(_ key:KeyPath<WKWebView,T>) {
+        addSubview(page,positioned:.below,relativeTo:failureView)
+        func observe<T>(_ key:KeyPath<WKWebView,T>,visibleOnly:Bool = false) {
             observations.append(page.observe(key) { [weak self] _,_ in
-                MainActor.assumeIsolated { self?.event?("state") }
+                MainActor.assumeIsolated {
+                    guard let self, !visibleOnly || self.superview != nil else { return }
+                    self.event?("state")
+                }
             })
         }
-        observe(\.url); observe(\.title); observe(\.estimatedProgress); observe(\.canGoBack); observe(\.canGoForward)
+        observe(\.url); observe(\.title)
+        observe(\.estimatedProgress,visibleOnly:true)
+        observe(\.canGoBack,visibleOnly:true); observe(\.canGoForward,visibleOnly:true)
     }
-    func navigate(_ url:URL) {
+    func navigate(_ url:URL, entry:Bool = false) {
         guard !closed, secureURL(url.absoluteString) != nil else { return }
+        if pending != nil, requested == url { return }
+        opening = nil
         requested = url
         clearFailure()
-        showOpening()
-        // Allocate the web process only on the first navigation.
+        if pending != nil { cancelPending() }
+        firstNavigation = nil
         prepareWebKit()
-        web?.load(URLRequest(url:url))
+        guard let web else { return }
+        if web.url == nil && !web.isLoading {
+            startEntry(url,in:web,entry:entry)
+        } else {
+            load(url,in:web,entry:entry)
+        }
     }
+
+    private func startEntry(_ url:URL,in web:WKWebView,entry:Bool,retried:Bool = false,reconnect:Reconnect? = nil) {
+        // Coalesce open / immediate edit / close within one event turn. The
+        // token also invalidates an outstanding parser callback on navigation.
+        let token = UUID()
+        pending = token
+        let start = ProcessInfo.processInfo.systemUptime
+        let load = { [weak self,weak web] in
+            guard let self, let web, self.pending == token, self.web === web else { return }
+            self.cancelPending()
+            self.load(url,in:web,entry:entry,retried:retried,reconnect:reconnect,started:start)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pending == token else { return }
+            // WKWebView.load can start a 10s speculative connection before
+            // its main GET. On a slow proxy, submit a longer-lived link hint
+            // first in the same session so WebKit can reuse its handshake.
+            guard entry, !NetworkChanges.shared.offline,
+                  let origin = BrowserPreconnect.origin(for:url) else { load(); return }
+            if let hint = self.entryHint, hint.matches(origin:origin,store:self.store) {
+                hint.whenSubmitted(load)
+                return
+            }
+            guard self.useProxyStart, self.canRecover(url),
+                  LoginDestination.accountOrigin(home:self.home,page:url) != nil else { load(); return }
+            let hint = BrowserPreconnect(origin:origin,store:self.store)
+            self.entryHint = hint
+            hint.whenSubmitted(load)
+        }
+    }
+
+    private func canRecover(_ url:URL) -> Bool {
+        kind != .preview && !edits.edited && !submittedForm &&
+            ((url.query == nil && url.fragment == nil) ||
+                (kind == .mail && (url == OutlookEntry.signIn || MailLocation.safe(url,for:home) != nil)))
+    }
+
+    private func load(_ url:URL,in web:WKWebView,entry:Bool,retried:Bool = false,reconnect:Reconnect? = nil,started:TimeInterval? = nil) {
+        let start = firstNavigation?.start ?? started ?? ProcessInfo.processInfo.systemUptime
+        guard let navigation = web.load(URLRequest(url:url)) else { return }
+        if !hasContent && (url == home || (entry && kind == .mail && LoginDestination.accountOrigin(home:home,page:url) != nil)) {
+            firstNavigation = (navigation,start)
+        }
+        guard entry, canRecover(url) else { return }
+
+        // A silent TLS handshake can still be progressing. Give the original
+        // GET a full minute, then show controls and use bounded backoff.
+        let timer = Timer.scheduledTimer(withTimeInterval:responseTimeout,repeats:false) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, let attempt = self.opening, attempt.timer === timer,
+                      let web = self.web, web.isLoading else { return }
+                self.recover(attempt,in:web,reason:.timedOut)
+            }
+        }
+        reconnect?.lastAttempt = ProcessInfo.processInfo.systemUptime
+        opening = Opening(navigation:navigation,url:url,retried:retried,timer:timer,reconnect:reconnect)
+    }
+
+    @discardableResult
+    private func recover(_ attempt:Opening,in web:WKWebView,reason:URLError.Code) -> Bool {
+        opening = nil
+        guard !closed, !edits.edited, !submittedForm, focusedFrame == nil,
+              requested == attempt.url else { return false }
+        web.stopLoading()
+        event?("retry")
+        // Only a lost connection before headers merits an immediate retry.
+        // DNS failures, refused connections and offline routes get backoff.
+        if reason != .networkConnectionLost || attempt.retried || NetworkChanges.shared.offline {
+            firstNavigation = nil
+            let retry = attempt.reconnect ?? Reconnect(timedOut:reason == .timedOut)
+            if reason == .timedOut && attempt.reconnect != nil { retry.delays.removeAll() }
+            waiting = retry
+            event?("fail")
+        } else {
+            startEntry(attempt.url,in:web,entry:true,retried:true)
+        }
+        return true
+    }
+
     private func loaded() {
-        revealContent()
         if let preference { evaluate(preference) { _ in } }
         event?("finish")
     }
-    func previousPage() { web?.goBack() }
-    func nextPage() { web?.goForward() }
-    func refreshPage() { web?.reload() }
-    func stopPage() { web?.stopLoading() }
+    func previousPage() { cancelReconnect(); cancelPending(); opening = nil; web?.goBack() }
+    func nextPage() { cancelReconnect(); cancelPending(); opening = nil; web?.goForward() }
+    func refreshPage() { cancelReconnect(); cancelPending(); opening = nil; web?.reload() }
+    func stopPage() { cancelReconnect(); cancelPending(); opening = nil; web?.stopLoading() }
     func focusPage() {
-        guard status == nil, let web else { return }
+        guard failureView == nil, let web else { return }
         window?.makeFirstResponder(web)
     }
     var canShow:Bool { window?.isVisible == true && window?.isMiniaturized == false && !isHiddenOrHasHiddenAncestor && !NSApp.isHidden }
     private var releasable:Bool {
-        guard let web, !closed, superview == nil, !web.isLoading, !edits.edited, !submittedForm,
+        guard let web, !closed, superview == nil, !loading, !edits.edited, !submittedForm,
               web.cameraCaptureState == .none, web.microphoneCaptureState == .none else { return false }
         return web.url == nil || hasContent
     }
@@ -244,7 +440,6 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         guard let sleeping, !closed else { return false }
         self.sleeping = nil
         requested = sleeping.url
-        showOpening()
         prepareWebKit()
         web?.interactionState = sleeping.state
         if let item = web?.backForwardList.currentItem {
@@ -255,6 +450,10 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         return true
     }
     private func detachWebKit() {
+        cancelReconnect()
+        opening = nil
+        cancelPending()
+        firstNavigation = nil
         observations.removeAll()
         focusedFrame = nil
         pendingQQMode = nil
@@ -267,13 +466,14 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     }
     func closePage() {
         closed = true
+        standby = nil
         onLoginFocus = nil
         event = nil
         allow = nil
         openTab = nil
         sleeping = nil
-        status?.removeFromSuperview()
-        status = nil
+        failureView?.removeFromSuperview()
+        failureView = nil
         detachWebKit()
         removeFromSuperview()
     }
@@ -334,6 +534,10 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
 
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
         guard action.targetFrame?.isMainFrame != false else { decisionHandler(.allow); return }
+        if let opening, action.request.url != opening.url || action.request.httpMethod != "GET" ||
+            action.navigationType != .other || action.targetFrame == nil {
+            self.opening = nil
+        }
         guard let url = action.request.url, allow?(url,action.navigationType == .other && action.request.httpMethod == "GET") == true else {
             decisionHandler(.cancel); return
         }
@@ -357,32 +561,55 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         }
         return nil
     }
-    func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) { focusedFrame = nil; pendingQQMode = nil; event?("start") }
+    // A response, redirect or authentication prompt ends the no-response
+    // window. A slow body or a pending MFA challenge is never replayed.
+    func webView(_ webView:WKWebView,decidePolicyFor response:WKNavigationResponse,decisionHandler:@escaping(WKNavigationResponsePolicy)->Void) {
+        if response.isForMainFrame { opening = nil }
+        decisionHandler(response.canShowMIMEType ? .allow : .cancel)
+    }
+    func webView(_ webView:WKWebView,didReceiveServerRedirectForProvisionalNavigation navigation:WKNavigation!) {
+        if opening?.navigation === navigation { opening = nil }
+    }
+    func webView(_ webView:WKWebView,didReceive challenge:URLAuthenticationChallenge,completionHandler:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
+        if challenge.protectionSpace.authenticationMethod != NSURLAuthenticationMethodServerTrust { opening = nil }
+        completionHandler(.performDefaultHandling,nil)
+    }
+    func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) {
+        if opening?.navigation !== navigation { opening = nil }
+        cancelReconnect()
+        focusedFrame = nil
+        pendingQQMode = nil
+        event?("start")
+    }
     func webView(_ webView:WKWebView,didCommit navigation:WKNavigation!) {
-        edits.edited = false
-        // Let readable content through while slow subresources are still loading.
-        guard let opening = status, failedURL == nil else { return }
-        webView.callAsyncJavaScript("""
-            await new Promise(resolve => {
-                function check() {
-                    if (document.readyState !== 'loading' || document.body?.firstChild) resolve()
-                    else requestAnimationFrame(check)
-                }
-                requestAnimationFrame(check)
-            })
-            """,arguments:[:],in:nil,in:.defaultClient) { [weak self,weak opening] result in
-            guard let self, let opening, self.status === opening, case .success = result else { return }
-            self.revealContent()
+        opening = nil
+        if failedURL != nil { event?("reconnected") }
+        if let sample = firstNavigation, sample.navigation === navigation {
+            onFirstCommit?(ProcessInfo.processInfo.systemUptime - sample.start)
         }
+        firstNavigation = nil
+        edits.edited = false
+        hasContent = true
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { loaded() }
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
+        if let attempt = opening {
+            guard attempt.navigation === navigation else { return }
+            opening = nil
+            if let network = error as? URLError,
+               [.networkConnectionLost,.timedOut,.cannotConnectToHost,.cannotFindHost,
+                .notConnectedToInternet,.dnsLookupFailed].contains(network.code),
+               recover(attempt,in:webView,reason:network.code) { return }
+        }
         if (error as NSError).code != NSURLErrorCancelled { event?("fail") }
     }
     func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
         if (error as NSError).code != NSURLErrorCancelled { event?("fail") }
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
+        cancelPending()
+        cancelReconnect()
+        opening = nil
         hasContent = false
         event?("crash")
     }
