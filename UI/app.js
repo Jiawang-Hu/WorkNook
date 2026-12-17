@@ -16,10 +16,19 @@ function notify(msg,error=false){
  timeout=setTimeout(()=>$('#toast').className='',error?4500:1900)
 }
 const button=(act,ic,label,cl='',size=18,attr='')=>`<button type="button" class="ib ${cl}" data-act="${act}" title="${esc(label)}" aria-label="${esc(label)}" ${attr}>${icon(ic,size)}</button>`
+const passwordMask='••••••••••••'
+function showDetailPassword(password=''){
+ const secret=$('#secret'),eye=$('[data-act="reveal"]')
+ if(!secret||!eye)return
+ secret.textContent=password||passwordMask
+ secret.dataset.visible=password?'yes':''
+ eye.innerHTML=icon(password?'eyeOff':'eye',19)
+ eye.title=password?'隐藏密码':'显示密码'
+ eye.setAttribute('aria-label',eye.title)
+}
 function conceal(){
  clearTimeout(maskTimer)
- const secret=$('#secret')
- if(secret){secret.textContent='••••••••••••';secret.id='secret';secret.dataset.visible='';secret.style.cssText='';$('[data-act="reveal"]').innerHTML=icon('eye')}
+ showDetailPassword()
  if($('#pass')){ $('#pass').type='password'; $('[data-act=formEye]').innerHTML=icon('eye') }
  if($('#otpKey')){ $('#otpKey').type='password'; $('#otpEye').innerHTML=icon('eye') }
  $('#otpCurrent')?.conceal?.()
@@ -202,6 +211,7 @@ function mailboxForm(first=false){
 }
 function chooseProvider(){
  if($('#first'))return $('.provider').focus()
+ conceal()
  hideBrowser()
  $('#root').inert=true
  $('#overlay').innerHTML=`<div class="shade">${mailboxForm()}</div>`
@@ -514,6 +524,11 @@ function closePreview(){
 function detailField(ic,label,val,action=''){
  return `<div class="field"><span class="label">${icon(ic,19)}${label}</span>
   <div class="value">${val||'<span class="dim">未填写</span>'}</div>${action}</div>`
+}
+function detailPassword(password,copy){
+ if(!password)return detailField('lock','密码','')
+ return detailField('lock','密码',`<span id="secret">${passwordMask}</span>`,
+  button('reveal','eye','显示密码','',19,'aria-controls="secret"')+copy)
 }
 // The remote web view stays alive offscreen while a dialog or another tab is visible.
 function hideBrowser(details=false){
@@ -850,9 +865,8 @@ async function run(action,el){
   }
   case 'reveal':
    if($('#secret').dataset.visible){conceal();break}
-   $('#secret').textContent=r.pass
-   $('#secret').dataset.visible='yes'
-   el.innerHTML=icon('eyeOff')
+   clearTimeout(maskTimer)
+   showDetailPassword(r.pass)
    maskTimer=setTimeout(conceal,15000)
    break
   case 'formEye':{

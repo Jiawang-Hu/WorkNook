@@ -100,6 +100,34 @@ test('resuming a hidden launch skips closed tabs and stops under memory pressure
  assert.deepEqual(events,['b','work','b'])
 })
 
+test('mailbox details reveal only the current password and mask it again',async()=>{
+ const {ctx,events,fields}=fixture()
+ const secret=fields['#secret']={dataset:{},textContent:''}
+ const eye=fields['[data-act="reveal"]']={dataset:{},setAttribute(){}}
+ delete fields['#pass']
+ let mask
+ ctx.clearTimeout=()=>{mask=undefined}
+ ctx.setTimeout=callback=>{mask=callback;return 1}
+ await vm.runInContext(`
+  current().pass='<local test password>'
+  conceal()
+ `,ctx)
+ assert.doesNotMatch(vm.runInContext('mailDetail(current())',ctx),/local test password/)
+ assert.match(vm.runInContext('mailDetail(current())',ctx),/data-act="reveal"/)
+ assert.doesNotMatch(vm.runInContext("mailDetail({...current(),pass:''})",ctx),/data-act="reveal"/)
+ assert.equal(eye.title,'显示密码')
+ await ctx.run('reveal',eye)
+ assert.equal(secret.textContent,'<local test password>')
+ assert.equal(eye.title,'隐藏密码')
+ await ctx.run('reveal',eye)
+ assert.equal(secret.textContent,'••••••••••••')
+ await ctx.run('reveal',eye)
+ mask()
+ assert.equal(secret.textContent,'••••••••••••')
+ assert.equal(eye.title,'显示密码')
+ assert.deepEqual(events,[])
+})
+
 test('local field requests focus repair only when the document has lost keyboard focus',async()=>{
  const {model,events,document}=fixture()
  let count=0

@@ -15,7 +15,7 @@ function mailDetail(r){
    <div class="tools">${button('delete','trash','移除邮箱')}</div>
   </div>
   ${detailField('mail','邮箱',esc(user||service),user?copy('user','账号'):'')}
-  ${detailField('lock','密码',r.pass?'••••••••••••':'',r.pass?copy('pass','密码'):'')}
+  ${detailPassword(r.pass,copy('pass','密码'))}
   ${detailField('globe','网页登录',esc(r.url))}
   <div class="actions">
    <button class="outline" data-act="edit">${icon('edit',16)}编辑邮箱</button>

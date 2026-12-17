@@ -77,7 +77,7 @@ function accountDetail(r){
    <div class="tools">${button('delete','trash','移除账号')}</div>
   </div>
   ${detailField('user','账号',esc(r.user),r.user?copy('user','账号'):'')}
-  ${detailField('lock','密码',r.pass?'<span id="secret">••••••••••••</span>':'',r.pass?button('reveal','eye','显示或隐藏密码','',19)+copy('pass','密码'):'')}
+  ${detailPassword(r.pass,copy('pass','密码'))}
   ${authenticatorField(r)}
   ${detailField('link','登录网址',site,r.url?copy('url','登录网址'):'')}
   ${detailField('note','备注',r.note?`<div class="note">${esc(r.note)}</div>`:'')}
