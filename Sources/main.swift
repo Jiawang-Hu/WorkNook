@@ -157,6 +157,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
     private var secretCopy:Int?
     private var settingsItem:NSMenuItem?
+    private let updates = UpdateReminder()
     let start = Bundle.main.url(forResource:"index",withExtension:"html")!
     func applicationDidFinishLaunching(_ notification:Notification) {
         NetworkChanges.shared.start { [weak self] in
@@ -186,6 +187,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         menu()
         let w = WorkspaceWindow(contentRect:NSRect(x:0,y:0,width:1290,height:836),styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window = w
+        updates.window = w
         w.title = "WorkNook"
         w.appearance = NSAppearance(named:.aqua)
         w.titleVisibility = .hidden
@@ -231,6 +233,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         #else
         observeWorkspaceActivation()
+        updates.start()
         #endif
         alignLights()
         ui.loadFileURL(start,allowingReadAccessTo:start.deletingLastPathComponent())
@@ -332,6 +335,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             if waitingForField { loginFocused(box) }
         }
         if ui?.superview == nil || pendingInput != nil || pendingLibrary != nil { scheduleActivationCheck() }
+        updates.showPending()
+    }
+    func windowDidEndSheet(_ notification:Notification) {
+        DispatchQueue.main.async { [weak self] in self?.updates.showPending() }
     }
     func windowDidResignKey(_ notification:Notification) {
         // WebKit keeps activeElement when switching to another application.
@@ -344,6 +351,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     func applicationDidBecomeActive(_ notification:Notification) {
         current?.view.returnedToPage()
         scheduleActivationCheck()
+        updates.showPending()
     }
     @objc private func workspaceWoke() {
         guard !quitting else { return }
@@ -414,6 +422,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     // Closing the window should preserve the live pages, including sessions
     // scoped to the current browser lifetime. Explicit Quit still terminates.
     func applicationWillTerminate(_ notification:Notification) {
+        updates.stop()
         NetworkChanges.shared.stop()
         BrowserData.cleanup()
     }
@@ -463,6 +472,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         let main = NSMenu()
         let appMenu = NSMenu()
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = appMenu
+        appMenu.addItem(withTitle:"检查更新…",action:#selector(checkForUpdates),keyEquivalent:"").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle:"隐藏 WorkNook",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         appMenu.addItem(withTitle:"退出 WorkNook",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let edit = NSMenu(title:"编辑")
@@ -482,6 +493,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             }
         }
         NSApp.mainMenu = main
+    }
+    @objc private func checkForUpdates() {
+        guard !quitting else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if !window.isVisible { window.makeKeyAndOrderFront(nil) }
+        updates.checkManually()
     }
     @objc func shortcut(_ item:NSMenuItem) {
         if let cmd = item.representedObject as? String {
