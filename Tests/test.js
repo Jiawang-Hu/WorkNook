@@ -135,7 +135,7 @@ if(stage==='mailEdit'){
  act('edit')
  assert(!$('#engine')&&!$('#dialog').innerText.includes('内核'),'no engine picker')
  assert(!$('#dialog .loginHint')&&!$('#dialog input[type=checkbox]'),'mail editor has no password hint or restore checkbox')
- assert($$('#dialog .foot button').map(b=>b.textContent.trim()).join('/')==='取消/保存','mail editor only offers cancel and save')
+ assert($$('#dialog .foot button').map(b=>b.textContent.trim()).join('/')==='清除登录状态/取消/保存','mail editor offers reset, cancel and save')
  assert($('#pass').type==='password'&&$('#pass').getClientRects().length,'masked password')
 }
 if(stage==='account'){
