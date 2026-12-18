@@ -153,7 +153,8 @@ async function init(){
   $('#root').innerHTML=`<div class="center blank">${esc(e.message)}<button class="outline" data-act="retry">重试</button></div>`
  }
 }
-let compact=false,newMailboxID=null,settingsAvailable
+let compact=false,newMailboxID=null,checkingUpdate=false
+const updateCheckLabel=()=>checkingUpdate?'正在检查…':'检查更新'
 function sidebar(){
  const entries=Object.entries(names).map(([id,label],i)=>{
   const title=label+'管理'
@@ -164,8 +165,16 @@ function sidebar(){
   <div class="lights">${button('panel','panel',compact?'展开侧栏':'收起侧栏','',18)}</div>
   <div class="brand" title="WorkNook">${brandLogo}<span>WorkNook</span></div>
   <nav aria-label="功能导航">${entries}</nav>
-  ${settingsAvailable?`<button class="module settings" data-act="settings" aria-label="设置" title="设置  ⌘,">${icon('settings',19)}<span>设置</span></button>`:''}
+  <button type="button" class="module settings" data-act="settings" aria-label="设置" title="设置  ⌘,">${icon('settings',19)}<span>设置</span></button>
  </aside>`
+}
+function setCheckingUpdate(checking){
+ checkingUpdate=checking
+ const control=$('[data-act="checkForUpdates"]')
+ if(!control)return
+ control.disabled=checking
+ control.setAttribute('aria-busy',String(checking))
+ control.querySelector('span').textContent=updateCheckLabel()
 }
 const descriptions={
  mail:'统一管理多个邮箱，快速切换与登录',
@@ -445,11 +454,6 @@ function noMatches(){
   <button class="link" data-act="clearSearch">清除搜索</button></div>`
 }
 function render(){
- const available=db.items.some(r=>r.type==='account')
- if(available!==settingsAvailable){
-  settingsAvailable=available
-  native('settingsAvailable','',{available}).catch(report)
- }
  const rows=items()
  if(!current())selection[section]=section==='mail'?rows[0]?.id:undefined
  const scroll=$('nav')?.scrollTop||0
@@ -878,10 +882,20 @@ async function run(action,el){
    }
    break
   }
+  case 'checkForUpdates':
+   if(checkingUpdate)break
+   setCheckingUpdate(true)
+   try{await native('checkForUpdates')}
+   finally{setCheckingUpdate(false)}
+   break
   case 'settings':
-   if(!settingsAvailable)break
    dialog('设置',`<label class="row"><input type="checkbox" id="accountAutofill" ${db.accountAutofill===false?'':'checked'}>在登录框显示当前账号的填充建议</label>
-    <p class="hint">仅在保存网址的同源页面显示。选择账号后才会填入，由你提交登录。</p>`,'saveSettings','保存')
+    <p class="hint">仅在保存网址的同源页面显示。选择账号后才会填入，由你提交登录。</p>
+    <section class="settingsUpdate" aria-labelledby="settingsUpdateTitle">
+     <h3 id="settingsUpdateTitle">软件更新</h3>
+     <button type="button" class="outline updateCheck" data-act="checkForUpdates" aria-busy="${checkingUpdate}" ${checkingUpdate?'disabled':''}>${icon('refresh',18)}<span>${updateCheckLabel()}</span></button>
+    </section>`,'saveSettings','保存')
+   $('#accountAutofill').focus()
    break
   case 'saveSettings':{
    const suggestions=$('#accountAutofill')

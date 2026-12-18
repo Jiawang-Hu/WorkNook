@@ -165,7 +165,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         catch { NSLog("Nook could not save mailbox positions") }
     }
     private var secretCopy:Int?
-    private var settingsItem:NSMenuItem?
     private let updates = UpdateReminder()
     let start = Bundle.main.url(forResource:"index",withExtension:"html")!
     func applicationDidFinishLaunching(_ notification:Notification) {
@@ -519,10 +518,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             let item = workspace.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
             item.target = self
             item.representedObject = command
-            if command == "settings" {
-                item.isHidden = true
-                settingsItem = item
-            }
         }
         NSApp.mainMenu = main
     }
@@ -530,7 +525,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         guard !quitting else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         if !window.isVisible { window.makeKeyAndOrderFront(nil) }
-        updates.checkManually()
+        Task { await updates.checkManually() }
     }
     @objc func shortcut(_ item:NSMenuItem) {
         if let cmd = item.representedObject as? String {
@@ -763,8 +758,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     reply(mask,nil)
                 }
                 return
-            case "settingsAvailable":
-                settingsItem?.isHidden = data["available"] as? Bool != true
+            case "checkForUpdates":
+                Task {
+                    await updates.checkManually()
+                    reply(true,nil)
+                }
+                return
             case "copy":
                 let clipboard = NSPasteboard.general
                 clipboard.clearContents()

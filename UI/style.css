@@ -268,6 +268,13 @@ textarea{resize:vertical;min-height:82px;max-height:185px;line-height:1.55}
 input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;flex:none;cursor:pointer}
 .tip,.hint,.loginHint{font-size:13px;line-height:1.65;color:var(--sub);overflow-wrap:anywhere}
 .hint{font-size:14px;margin:16px 0}
+.settingsUpdate{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.settingsUpdate .updateCheck{min-width:10em}
+.settingsUpdate .updateCheck:disabled{opacity:.72}
+@media(prefers-reduced-motion:no-preference){
+ .updateCheck[aria-busy=true] .icon{animation:updateCheckSpin 1.15s linear infinite}
+}
+@keyframes updateCheckSpin{to{transform:rotate(1turn)}}
 .tip{padding:12px 14px;border-radius:12px;background:#fff2e5;color:#914612}
 .foot{margin-top:24px;gap:10px}
 .foot button:not(.primary,.danger,.cancel){gap:6px;min-height:34px;padding:0 .57em}

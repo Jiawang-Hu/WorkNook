@@ -122,10 +122,11 @@ final class UpdateReminder {
         installing?.cancel()
     }
 
-    func checkManually() {
+    func checkManually() async {
         guard installing == nil else { return }
         manual = true
         check()
+        await task?.value
     }
 
     private func check() {
@@ -145,7 +146,7 @@ final class UpdateReminder {
             } catch let error as WorkNookRelease.Failure {
                 notice = .failed(error.localizedDescription)
             } catch {
-                notice = .failed("请检查网络连接，稍后从 WorkNook 菜单再次检查。")
+                notice = .failed("请检查网络连接，稍后重新检查更新。")
             }
             guard !Task.isCancelled else { return }
             task = nil

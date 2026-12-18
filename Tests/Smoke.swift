@@ -81,7 +81,8 @@ extension App {
                             throw VaultFailure.invalid
                         }
                         precondition(!menu.items.contains { $0.title == "锁定" })
-                        precondition(menu.item(withTitle:"设置")?.isHidden == (stage == "start"))
+                        precondition(menu.item(withTitle:"设置")?.isHidden == false)
+                        precondition(menu.item(withTitle:"设置")?.keyEquivalent == ",")
                     }
                     if stage == "legacy" { precondition(profiles.count == 2) }
                     if ["narrow","expanded","return"].contains(stage) { precondition(current.map { ObjectIdentifier($0.view) } == firstView) }

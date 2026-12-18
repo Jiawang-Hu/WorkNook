@@ -21,7 +21,10 @@ if(stage==='start'){
  await init()
  assert(section==='mail'&&$('#first'),'first view')
  assert(!db.items.length&&!$('.item')&&!$('#dialog'),'retired example does not appear even with the old setting enabled')
- assert(!$('.sidebar .settings')&&!('idle' in db)&&!('onLaunch' in db),'no empty settings or startup preferences')
+ assert($('.sidebar .settings')&&!('idle' in db)&&!('onLaunch' in db),'settings is available in an empty workspace')
+ act('settings')
+ assert($('#accountAutofill').checked&&$('#dialog [data-act=checkForUpdates]')?.type==='button','settings offers manual updates separately from saving')
+ act('close')
 }
 if(stage==='compact'){
  await provider('custom')
@@ -437,7 +440,7 @@ if(stage==='legacy'){
  await wait()
  assert(!('idle' in db)&&!('onLaunch' in db),'old workspace preferences discarded')
  act('settings')
- assert(!$('#samples')&&!$('#accountAutofill').checked&&!$('[data-act=lock]'),'only the saved login suggestion preference is shown')
+ assert(!$('#samples')&&!$('#accountAutofill').checked&&!$('[data-act=lock]'),'keeps the saved login suggestion preference and hides retired options')
  $('#accountAutofill').checked=true
  await submitForm()
  const updated=JSON.parse(await native('load'))
