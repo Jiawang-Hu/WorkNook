@@ -193,6 +193,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         let w = WorkspaceWindow(contentRect:NSRect(x:0,y:0,width:1290,height:836),styleMask:[.titled,.resizable,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window = w
         updates.window = w
+        updates.canRestart = { [weak self] in self?.importingProjects.isEmpty == true }
         w.title = "WorkNook"
         w.appearance = NSAppearance(named:.aqua)
         w.titleVisibility = .hidden
@@ -925,6 +926,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             reply(true,nil)
         } catch { reply(nil,error.localizedDescription) }
     }
+}
+
+if CommandLine.arguments.dropFirst().first == UpdateInstall.helperArgument {
+    UpdateInstall.runHelper(Array(CommandLine.arguments.dropFirst()))
 }
 
 MainActor.assumeIsolated {

@@ -22,14 +22,30 @@ struct WorkNookVersion: Comparable, CustomStringConvertible {
 
 struct WorkNookRelease {
     private static let endpoint = URL(string: "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases/latest")!
-    private static let releases = URL(string: "https://github.com/Jiawang-Hu/WorkNook/releases/tag/")!
+    private static let downloads = URL(string: "https://github.com/Jiawang-Hu/WorkNook/releases/download/")!
     let version: WorkNookVersion
-    let page: URL
+    let download: URL
+    let size: Int64
+    let sha256: String
+
+    enum Failure: LocalizedError {
+        case missingPackage
+
+        var errorDescription: String? { "正式版的更新包尚未就绪，请稍后再试。" }
+    }
 
     private struct Metadata: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let state: String
+            let size: Int64
+            let digest: String?
+        }
+
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
+        let assets: [Asset]
     }
 
     static func newer(than installed: WorkNookVersion, using session: URLSession) async throws -> Self? {
@@ -44,13 +60,24 @@ struct WorkNookRelease {
         guard !release.draft, !release.prerelease else { return nil }
         guard let version = WorkNookVersion(release.tag_name) else { throw URLError(.cannotParseResponse) }
         guard version > installed else { return nil }
-        return Self(version: version, page: releases.appendingPathComponent(release.tag_name))
+        let name = "WorkNook-\(version)-macos-arm64.zip"
+        guard let asset = release.assets.first(where: { $0.name == name && $0.state == "uploaded" }),
+              (1...(128 * 1024 * 1024)).contains(asset.size),
+              let digest = asset.digest, digest.hasPrefix("sha256:") else { throw Failure.missingPackage }
+        let sha256 = String(digest.dropFirst("sha256:".count)).lowercased()
+        guard sha256.utf8.count == 64,
+              sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw Failure.missingPackage
+        }
+        let url = downloads.appendingPathComponent(release.tag_name).appendingPathComponent(name)
+        return Self(version: version, download: url, size: asset.size, sha256: sha256)
     }
 }
 
 @MainActor
 final class UpdateReminder {
     weak var window: NSWindow?
+    var canRestart: () -> Bool = { true }
     private let installed = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
         .flatMap(WorkNookVersion.init)
     private lazy var session: URLSession = {
@@ -65,7 +92,8 @@ final class UpdateReminder {
     private enum Notice {
         case available(WorkNookRelease, installed: WorkNookVersion)
         case upToDate(WorkNookVersion)
-        case failed
+        case failed(String)
+        case installationFailed(String)
     }
 
     private let remindedKey = "lastRemindedUpdateVersion"
@@ -75,11 +103,15 @@ final class UpdateReminder {
     private var pending: Notice?
     private var manual = false
     private var task: Task<Void, Never>?
+    private var installing: Task<Void, Never>?
     private var timer: Timer?
     private var automatic = false
 
     func start() {
         automatic = true
+        if CommandLine.arguments.contains(UpdateInstall.failureArgument) {
+            pending = .installationFailed("安装未能完成，已保留当前版本。请检查应用所在文件夹的权限后重试。")
+        }
         check()
     }
 
@@ -87,9 +119,11 @@ final class UpdateReminder {
         automatic = false
         timer?.invalidate()
         task?.cancel()
+        installing?.cancel()
     }
 
     func checkManually() {
+        guard installing == nil else { return }
         manual = true
         check()
     }
@@ -97,7 +131,7 @@ final class UpdateReminder {
     private func check() {
         guard task == nil else { return }
         guard let installed else {
-            finish(.failed)
+            finish(.failed("无法识别当前版本。"))
             return
         }
         task = Task {
@@ -108,8 +142,10 @@ final class UpdateReminder {
                 } else {
                     notice = .upToDate(installed)
                 }
+            } catch let error as WorkNookRelease.Failure {
+                notice = .failed(error.localizedDescription)
             } catch {
-                notice = .failed
+                notice = .failed("请检查网络连接，稍后从 WorkNook 菜单再次检查。")
             }
             guard !Task.isCancelled else { return }
             task = nil
@@ -145,18 +181,18 @@ final class UpdateReminder {
     }
 
     func showPending() {
-        guard let pending, let window, NSApp.isActive, window.isKeyWindow,
+        guard installing == nil, let pending, let window, NSApp.isActive, window.isKeyWindow,
               window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
         self.pending = nil
         let alert = NSAlert()
-        var releasePage: URL?
+        var update: WorkNookRelease?
         switch pending {
         case .available(let release, let installed):
             alert.messageText = "WorkNook \(release.version) 可更新"
-            alert.informativeText = "当前版本为 \(installed)。可前往 GitHub 发布页查看更新说明并下载安装。"
-            alert.addButton(withTitle: "前往下载")
+            alert.informativeText = "当前版本为 \(installed)。更新完成后会自动重新启动 WorkNook。"
+            alert.addButton(withTitle: "立即更新")
             alert.addButton(withTitle: "稍后").keyEquivalent = "\u{1b}"
-            releasePage = release.page
+            update = release
             if reminded.map({ release.version > $0 }) ?? true {
                 UserDefaults.standard.set(release.version.description, forKey: remindedKey)
             }
@@ -164,13 +200,79 @@ final class UpdateReminder {
             alert.messageText = "WorkNook 已是最新版本"
             alert.informativeText = "当前版本为 \(installed)。"
             alert.addButton(withTitle: "好")
-        case .failed:
+        case .failed(let message):
             alert.messageText = "无法检查更新"
-            alert.informativeText = "请检查网络连接，稍后从 WorkNook 菜单再次检查。"
+            alert.informativeText = message
+            alert.addButton(withTitle: "好")
+        case .installationFailed(let message):
+            alert.messageText = "无法安装更新"
+            alert.informativeText = message
             alert.addButton(withTitle: "好")
         }
-        alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn, let releasePage { NSWorkspace.shared.open(releasePage) }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let update else { return }
+            DispatchQueue.main.async { [weak self] in self?.install(update, in: window) }
+        }
+    }
+
+    private func install(_ release: WorkNookRelease, in window: NSWindow) {
+        guard installing == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "正在更新 WorkNook"
+        alert.informativeText = "更新到 \(release.version) 后将自动重新启动。"
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\u{1b}"
+        let bar = NSProgressIndicator()
+        bar.isIndeterminate = false
+        bar.maxValue = 1
+        let status = NSTextField(labelWithString: "正在下载… 0%")
+        status.alignment = .left
+        let accessory = NSStackView(views: [bar, status])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        accessory.spacing = 8
+        bar.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        accessory.setFrameSize(accessory.fittingSize)
+        alert.accessoryView = accessory
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn { self?.installing?.cancel() }
+        }
+
+        installing = Task {
+            do {
+                let prepared = try await UpdateInstall.prepare(release, installation: Bundle.main.bundleURL) { fraction in
+                    Task { @MainActor in
+                        guard !bar.isIndeterminate else { return }
+                        bar.doubleValue = max(bar.doubleValue, fraction)
+                        status.stringValue = "正在下载… \(Int(bar.doubleValue * 100))%"
+                    }
+                } verifying: {
+                    await MainActor.run {
+                        bar.isIndeterminate = true
+                        bar.startAnimation(nil)
+                        status.stringValue = "正在校验和解压更新包…"
+                    }
+                }
+                do {
+                    if !canRestart() { status.stringValue = "正在等待项目资料导入完成…" }
+                    while !canRestart() { try await Task.sleep(for: .milliseconds(200)) }
+                    try Task.checkCancellation()
+                    cancel.isEnabled = false
+                    status.stringValue = "正在安装并重新启动…"
+                    try prepared.handOff()
+                } catch {
+                    prepared.discard()
+                    throw error
+                }
+                // AppKit can defer termination while a sheet is still attached.
+                window.endSheet(alert.window, returnCode: .OK)
+                DispatchQueue.main.async { NSApp.terminate(nil) }
+            } catch {
+                if !Task.isCancelled { pending = .installationFailed(error.localizedDescription) }
+                if alert.window.sheetParent === window { window.endSheet(alert.window) }
+                installing = nil
+                showPending()
+            }
         }
     }
 }
