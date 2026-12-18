@@ -130,6 +130,19 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     var displayAddress:URL? { failedURL ?? address ?? requested }
     var pageTitle:String? { web?.title }
     var loading:Bool { pending != nil || web?.isLoading == true }
+    // During a redirect WebKit can expose the next URL with the old title.
+    // Use an early title only after this document commits and publishes its own.
+    private var committedMailURL:URL?
+    private var receivedMailTitle = false
+    var mailDocumentReady:Bool {
+        guard pending == nil, let committedMailURL, let address else { return false }
+        return committedMailURL.scheme == address.scheme && committedMailURL.host == address.host &&
+            committedMailURL.port == address.port
+    }
+    var mailIdentityTitle:String? {
+        guard mailDocumentReady, receivedMailTitle || !loading else { return nil }
+        return pageTitle
+    }
     var progress:Double { web?.estimatedProgress ?? 1 }
     var backAvailable:Bool { web?.canGoBack ?? false }
     var forwardAvailable:Bool { web?.canGoForward ?? false }
@@ -300,9 +313,11 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         page.autoresizingMask = [.width,.height]
         addSubview(page,positioned:.below,relativeTo:failureView)
         func observe<T>(_ key:KeyPath<WKWebView,T>,visibleOnly:Bool = false) {
+            let isTitle = key == \WKWebView.title
             observations.append(page.observe(key) { [weak self] _,_ in
                 MainActor.assumeIsolated {
                     guard let self, !visibleOnly || self.superview != nil else { return }
+                    if isTitle, self.committedMailURL != nil { self.receivedMailTitle = true }
                     self.event?("state")
                 }
             })
@@ -457,6 +472,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         cancelPending()
         firstNavigation = nil
         observations.removeAll()
+        committedMailURL = nil
         focusedFrame = nil
         pendingQQMode = nil
         hasContent = false
@@ -503,9 +519,11 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         if let child { child.execute(script,completion) }
         else { evaluate(script,completion:completion) }
     }
-    func inspectLogin(_ origins:[String],result:@escaping(Int,NSRect)->Void) {
+    func inspectLogin(_ origins:[String],result:@escaping(Int,NSRect,String?)->Void) {
         login(origins,inspect:true) { [weak self] value in
-            guard let self, let a = value as? [CGFloat], a.count == 6, a[5]>0 else { result(0,.zero); return }
+            let info = value as? [String:Any]
+            let mailUser = info?["mailUser"] as? String
+            guard let self, let a = (info?["bounds"] ?? value) as? [CGFloat], a.count == 6, a[5]>0 else { result(0,.zero,nil); return }
             if self.focusedFrame != nil {
                 // An embedded login can use a separate sign-in frame.
                 // Ask only for its location in the parent, never its contents.
@@ -520,16 +538,16 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
                     })()
                     """) { [weak self] value in
                     guard let self, let frame = value as? [CGFloat], frame.count == 4,
-                          frame[2] > 0, frame[3] > 0 else { result(Int(a[0]),.zero); return }
+                          frame[2] > 0, frame[3] > 0 else { result(Int(a[0]),.zero,nil); return }
                     let scale = self.bounds.width/frame[3]
                     let inner = scale*frame[2]/a[5]
                     result(Int(a[0]),NSRect(x:frame[0]*scale+a[1]*inner,y:frame[1]*scale+a[2]*inner,
-                                             width:a[3]*inner,height:a[4]*inner))
+                                             width:a[3]*inner,height:a[4]*inner),mailUser)
                 }
                 return
             }
             let scale = self.bounds.width/a[5]
-            result(Int(a[0]),NSRect(x:a[1]*scale,y:a[2]*scale,width:a[3]*scale,height:a[4]*scale))
+            result(Int(a[0]),NSRect(x:a[1]*scale,y:a[2]*scale,width:a[3]*scale,height:a[4]*scale),mailUser)
         }
     }
     func fill(user:String,password:String,origins:[String],confirmedLogin:Bool,reviewID:String,
@@ -595,6 +613,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         completionHandler(.performDefaultHandling,nil)
     }
     func webView(_ webView:WKWebView,didStartProvisionalNavigation navigation:WKNavigation!) {
+        committedMailURL = nil
         if opening?.navigation !== navigation { opening = nil }
         cancelReconnect()
         focusedFrame = nil
@@ -610,6 +629,11 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         firstNavigation = nil
         edits.edited = false
         hasContent = true
+        if kind == .mail {
+            committedMailURL = webView.url
+            receivedMailTitle = false
+            event?("state")
+        }
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) { loaded() }
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
@@ -627,6 +651,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         if (error as NSError).code != NSURLErrorCancelled { event?("fail") }
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
+        committedMailURL = nil
         cancelPending()
         cancelReconnect()
         opening = nil

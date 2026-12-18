@@ -14,23 +14,23 @@ function accountLabel(r){
  const usage=r.usage||suffix?.[2].trim()||''
  const base=suffix&&suffix[2].trim()===usage?suffix[1]:name
  const title=usage&&base===name?name+'（'+usage+'）':name
- let host=''
+ let host='',hostname=''
  if(r.url){
-  try{host=new URL(r.url).hostname.replace(/^www\./,'')}catch{}
+  try{const url=new URL(r.url);host=url.host;hostname=url.hostname.replace(/^www\./,'')}catch{}
  }
- const brand=Object.keys(accountSites).find(site=>host?
-  accountSites[site].some(domain=>host===domain||host.endsWith('.'+domain)):
+ const brand=Object.keys(accountSites).find(site=>hostname?
+  accountSites[site].some(domain=>hostname===domain||hostname.endsWith('.'+domain)):
   new RegExp('^'+site+'(?![a-z0-9])','i').test(base))
- return {service:r.platformName||brand||host||base,brand,usage,title,base}
+ return {service:r.platformName||brand||hostname||base,brand,usage,title,base,host}
 }
 function accountGroups(rows,query){
  const groups=new Map()
  for(const r of rows){
   const label=accountLabel(r)
-  if(query&&![label.service,label.title,r.user,r.url,r.note].join(' ').toLowerCase().includes(query))continue
+  if(query&&![label.title,r.user,label.host].some(text=>text?.toLowerCase().includes(query)))continue
   const key=label.service.toLowerCase()
   if(!groups.has(key))groups.set(key,{...label,entries:[]})
-  groups.get(key).entries.push({r,title:label.title})
+  groups.get(key).entries.push({r,title:label.title,host:label.host})
  }
  return [...groups.values()]
 }
@@ -43,13 +43,19 @@ function accountList(groups,total,query,selected){
   const open=query||entries.some(({r})=>r.id===selected)
   const titles=new Set(entries.map(entry=>entry.title))
   const duplicate=titles.size!==entries.length
-  const children=entries.map(({r,title})=>`
+  const children=entries.map(({r,title,host})=>{
+   const userMatches=query&&r.user?.toLowerCase().includes(query)
+   const hostMatches=query&&host.toLowerCase().includes(query)
+   const subtitle=[duplicate||userMatches?r.user:'',hostMatches?host:''].filter(Boolean).join(' · ')
+   const hint=[title,r.user,hostMatches?host:''].filter(Boolean).join(' · ')
+   return `
    <div class="actionRow">
-    <button class="item ${selected===r.id?'selected':''}" data-act="select" data-id="${esc(r.id)}" aria-pressed="${r.id===selected}" title="${esc(title+' · '+r.user)}">
-     <span class="truncate">${esc(title)}${duplicate?`<small>${esc(r.user)}</small>`:''}</span>
+    <button class="item ${selected===r.id?'selected':''}" data-act="select" data-id="${esc(r.id)}" aria-pressed="${r.id===selected}" title="${esc(hint)}">
+     <span class="truncate">${esc(title)}${subtitle?`<small>${esc(subtitle)}</small>`:''}</span>
     </button>
     ${rowMore(r.id,duplicate?title+' · '+r.user:title)}
-   </div>`).join('')
+   </div>`
+  }).join('')
   return `<details class="accountGroup" ${open?'open':''}>
    <summary>${icon('down',16)}${accountLogo(group)}<b title="${esc(service)}">${esc(service)}</b><span class="accountCount">${entries.length}</span></summary>
    <div class="accountChildren">${children}</div>
@@ -59,7 +65,7 @@ function accountList(groups,total,query,selected){
   (cards||(query?noMatches():''))
 }
 function accountSuggestions(r){
- return db?.accountAutofill!==false && !!r.user
+ return !!r.user
 }
 function accountDetail(r){
  const label=accountLabel(r)
@@ -68,7 +74,7 @@ function accountDetail(r){
  const disabled=r.url?'':'disabled'
  const copy=(key,title)=>button('copy','copy','复制'+title,'',19,`data-key="${key}"`)
  const site=r.url?`<button class="link" data-act="open" title="${openTitle}">${esc(r.url.replace(/^(https:\/\/[^/]+)\/$/,'$1'))}</button>`:''
- return `<div class="detail sheet accountDetail">
+ return `<div class="detail sheet accountDetail" data-account-id="${esc(r.id)}">
   <div class="heading">
    ${accountLogo(label)}
    <div class="accountTitle"><h1 title="${esc(label.title)}">${esc(label.title)}</h1>

@@ -114,11 +114,10 @@ final class Vault {
         return json
     }
     // A login choice identifies a saved account. Resolve its current secret
-    // only after checking the record, saved address and local preference.
+    // only after checking the record and saved address.
     func accountCredentials(id:String,home:URL) throws -> (String,String)? {
         guard canSave, let json = try read(),
               let db = try JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any],
-              db["accountAutofill"] as? Bool != false,
               let rows = db["items"] as? [[String:Any]],
               let row = rows.first(where: { $0["id"] as? String == id && $0["type"] as? String == "account" }),
               row["sample"] as? Bool != true,

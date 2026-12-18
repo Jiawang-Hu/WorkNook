@@ -28,7 +28,7 @@ function projectGroups(rows,query='',filter=''){
  for(const r of rows){
   const group=groups.find(g=>g.owner===projectOwner(r))
   if(!group)continue
-  if(query&&![r.name,group.owner+'项目',r.url,r.note].some(text=>text?.toLowerCase().includes(query)))continue
+  if(query&&![r.name,projectHost(r)].some(text=>text?.toLowerCase().includes(query)))continue
   group.entries.push({r})
  }
  return query?groups.filter(group=>group.entries.length):groups

@@ -1,0 +1,94 @@
+/* The todo list shares the workspace column widths and typography. */
+.todoTabs,.todoGroupBy,.todoLink,.todoPicker,.todoBadge{display:flex;align-items:center}
+.todoTabs{gap:.32em;margin:.95em 0 .65em;font-size:clamp(12px,.98vw,16px)}
+.todoTabs button{flex:1 1 auto;gap:.24em;padding:.4em .3em;background:#e9edfa;border-radius:99px;font-weight:550;white-space:nowrap}
+.todoTabs span{font-size:.88em;font-variant-numeric:tabular-nums;min-width:1.35em;max-width:3em;overflow:hidden;text-overflow:ellipsis;border-radius:99px;padding-inline:.2em;text-align:center}
+.todoTabs button[aria-pressed=true]{background:#e0e3ff;color:var(--accent)}
+.todoTabs [aria-pressed=true] span{background:var(--blue);color:white}
+.todoGroupBy{justify-content:space-between;gap:.6em;padding:.15em 0 .7em;border-bottom:1px solid var(--line);font-size:.9em;color:var(--sub);font-weight:540}
+.todoGroupingControl{position:relative;min-width:8.7em}
+#todoGrouping{justify-content:space-between;gap:.65em;width:100%;min-height:2.5em;padding:.35em .7em;border:1px solid #cbd4f4;border-radius:.75em;background:#ffffffb5;color:var(--ink);box-shadow:0 1px 3px #263d9109}
+#todoGrouping:hover,#todoGrouping[aria-expanded=true]{border-color:#9faafa;background:#fff;color:var(--accent)}
+#todoGrouping .icon{color:var(--sub);transition:transform .16s}
+#todoGrouping[aria-expanded=true] .icon{transform:rotate(180deg)}
+#todoGroupingMenu{position:absolute;top:calc(100% + 6px);right:0;z-index:3;width:max-content;min-width:100%;padding:4px;border:1px solid #d1d8f4;border-radius:12px;background:#fbfcff;box-shadow:0 8px 23px #24369626,0 2px 5px #24369610}
+#todoGroupingMenu button{justify-content:flex-start;gap:.55em;width:100%;padding:.6em .65em;border-radius:8px;color:var(--navy);white-space:nowrap}
+#todoGroupingMenu button[aria-checked=true]{color:var(--accent);background:#e9ebff}
+#todoGroupingMenu button:hover{background:#e0e5fc}
+#todoGroupingMenu .choiceCheck{margin-left:auto;visibility:hidden;color:var(--accent)}
+#todoGroupingMenu [aria-checked=true] .choiceCheck{visibility:visible}
+.todoGroup+.todoGroup{border-top:1px solid var(--line);margin-top:.28em;padding-top:.28em}
+.todoGroup .groupToggle{min-width:0;gap:.56em}
+.todoGroup .groupToggle .logo{margin-left:0}
+.todoGroup .groupToggle .projectCount{flex:none}
+.todoGroup .todoStateIcon{width:1.45em;height:1.45em;color:var(--sub)}
+.todoGroup .todoStateIcon.doing{color:#3a48ed}
+.todoGroup .todoStateIcon.done{color:#13935b}
+.todoUnlinked{background:#e7ebf8;color:#697899}
+.todoRows{padding-left:1.6em}
+.todoRows .item{min-height:calc(var(--row) - 6px);padding:.4em .65em;gap:.5em;border-radius:clamp(11px,1vw,16px)}
+.todoRows .item.withProject{min-height:var(--row);gap:.7em}
+.todoRows .truncate b{font-size:1em;font-weight:560}
+.todoBadge{display:inline-flex;gap:.35em;padding:.2em .56em;font-size:.82em;font-weight:550;white-space:nowrap;border-radius:99px;background:#e7ebf7;color:#465470}
+.todoBadge:before{content:"";width:.52em;height:.52em;border-radius:50%;background:#667294}
+.todoBadge.doing{background:#dfe3ff;color:#353ae5}
+.todoBadge.doing:before{background:#1178ff}
+.todoBadge.done{background:#d8f7e6;color:#08773c}
+.todoBadge.done:before{background:#0aa559}
+
+.todoSheet .heading>.icon{color:var(--accent);width:1.95em;height:1.95em;filter:drop-shadow(0 3px 4px #453dff25)}
+.todoSheet .heading h1{-webkit-line-clamp:unset;overflow-wrap:anywhere}
+.todoSheet .field:has(.note){align-items:flex-start;min-height:5em}
+.todoLink{justify-content:flex-start;gap:.5em;text-align:left;max-width:100%;font-weight:550;padding:.28em .4em;margin-left:-.4em;border-radius:.6em}
+.todoLink span:not(.logo){min-width:0;overflow-wrap:anywhere}
+.todoLink>.icon{color:var(--accent)}
+.todoSheet .todoChoices{max-width:21em}
+.dialog.todoEditor{width:588px;font-size:15px;padding:26px 30px}
+.todoEditor h2{display:flex;align-items:center;gap:.55em;margin-bottom:18px}
+.todoEditor h2 svg{color:var(--accent)}
+.todoEditor .label{width:7.4em;font-weight:500}
+.todoEditor .field{padding:.95em 0}
+.todoEditor .foot{margin-top:8px}
+.todoEditor .foot .primary{min-width:114px}
+.todoAssignment,.todoEditor .field:has(textarea){align-items:flex-start}
+.todoAssignment .label,.todoEditor label[for=todoNote]{padding-top:.45em}
+#todoName,.todoPicker,#todoNote{min-width:0;flex:1;background:#ffffff70;border:1px solid #c1c9f9;border-radius:.72em;box-shadow:0 2px 4px #3b42a609}
+#todoName,#todoNote,.todoPicker input{font:inherit;padding:.48em .8em}
+#todoNote{margin:0;min-height:6em}
+.todoPicker{position:relative}
+.todoPicker input{flex:1;padding-right:.35em}
+#todoPickerButton{flex:none;gap:.24em;margin-right:4px;padding:.38em .55em .38em .8em;border-radius:.55em;color:#373be0;background:#e9ebff;font-size:.88em;font-weight:600}
+#todoPickerButton:hover,#todoPickerButton[aria-expanded=true]{background:#dfe2ff}
+#todoPickerButton[aria-expanded=true] svg{transform:rotate(180deg)}
+#todoProjectMenu{position:absolute;top:calc(100% + 7px);left:-1px;right:-1px;z-index:2;padding:5px;max-height:192px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid #d1d7f7;border-radius:15px;background:linear-gradient(130deg,#fff,#f8f8ff);box-shadow:0 8px 24px #24369624,0 2px 5px #38479812;-webkit-user-select:none;user-select:none}
+#todoProjectMenu [role=option]{display:flex;align-items:center;gap:.85em;padding:.34em 1em;min-height:34px;cursor:pointer;border-radius:10px;font-weight:510}
+#todoProjectMenu [role=option]:first-child{position:relative;margin-bottom:6px}
+#todoProjectMenu [role=option]:first-child:after{content:"";position:absolute;inset:auto 10px -3px;height:1px;background:var(--line)}
+#todoProjectMenu span:not(.logo){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#todoProjectMenu [role=option]>.icon{color:#52639a}
+#todoProjectMenu .choiceCheck{margin-left:auto;visibility:hidden;color:var(--accent)}
+#todoProjectMenu [aria-selected=true] .choiceCheck{visibility:visible}
+#todoProjectMenu [role=option]:is(:hover,.active){color:var(--accent);background:#e8e9ff}
+#todoProjectMenu [role=option]:is(:hover,.active)>.icon{color:inherit}
+#todoProjectMenu p{padding:.65em 1em;color:var(--sub);font-size:.9em}
+#todoName:focus,.todoPicker:focus-within,#todoNote:focus{border-color:#777fff;box-shadow:0 0 0 3px #787aff17}
+#todoHint{display:block;color:var(--sub);font-size:.84em;font-weight:420;margin-top:.32em}
+/* The same moving selection capsule is used in the form and details. */
+.todoChoices{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));flex:1;min-width:0;padding:3px;border:1px solid #d6dcf3;border-radius:99px;background:#eaf0fc;font-size:.94em;isolation:isolate;-webkit-user-select:none;user-select:none}
+.todoChoices:before{content:"";position:absolute;z-index:-1;top:3px;bottom:3px;left:3px;width:calc((100% - 6px) / 3);border-radius:99px;background:var(--blue);box-shadow:0 2px 6px #3939f52b;transition:transform .26s cubic-bezier(.22,.7,.25,1)}
+.todoChoices:has(input[value=doing]:checked):before{transform:translateX(100%)}
+.todoChoices:has(input[value=done]:checked):before{transform:translateX(200%)}
+.todoChoices label{position:relative;min-width:0;cursor:pointer}
+.todoChoices input{position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+.todoChoices span{display:flex;align-items:center;justify-content:center;gap:.3em;height:2.45em;white-space:nowrap;border-radius:99px;color:#526185;font-weight:550;transition:color .18s}
+.todoChoices span svg{width:1.12em;height:1.12em}
+.todoChoices input:not(:checked):hover+span{color:var(--accent)}
+.todoChoices input:checked+span{color:#fff}
+.todoChoices input:focus-visible+span{outline:2px solid #757cff;outline-offset:2px}
+.todoChoices[aria-busy=true]{pointer-events:none}
+@container (max-width:420px){
+ .todoSheet .todoChoices span{gap:.22em;font-size:.92em}
+}
+@media(prefers-reduced-motion:reduce){
+ .todoChoices:before,.todoChoices span,#todoGrouping .icon{transition:none}
+}

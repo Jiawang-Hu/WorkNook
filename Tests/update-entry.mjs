@@ -8,7 +8,7 @@ function fixture(){
  const label={textContent:'检查更新'}
  const attributes={}
  const button={dataset:{},querySelector:()=>label,setAttribute:(key,value)=>attributes[key]=value}
- const fields={'[data-act="checkForUpdates"]':button,'#accountAutofill':{focus(){}}}
+ const fields={'[data-act="checkForUpdates"]':button,'#dialog [type=submit]':{focus(){}}}
  const settings={}
  let finish
  const postMessage=msg=>{
@@ -35,15 +35,15 @@ test('settings is always visible and contains a separate update button',async()=
   assert.doesNotMatch(render(),/data-act="checkForUpdates"/)
   await openSettings()
   assert.equal(settings.title,'设置')
-  assert.equal(settings.action,'saveSettings')
-  assert.match(settings.content,/role="switch"[^>]*id="accountAutofill"[^>]*checked/)
+  assert.equal(settings.action,'close')
+  assert.doesNotMatch(settings.content,/accountAutofill|登录填充建议|role="switch"/)
   assert.match(settings.content,/当前版本 <span class="settingsVersion">v8\.6\.4<\/span>/)
   assert.match(settings.content,/data-act="close"[^>]*aria-label="关闭设置"/)
   assert.match(settings.content,/软件更新[\s\S]*<button type="button"[^>]*data-act="checkForUpdates"/)
  }
  vm.runInContext('db.accountAutofill=false',ctx)
  await openSettings()
- assert.doesNotMatch(settings.content,/id="accountAutofill"[^>]*checked/)
+ assert.doesNotMatch(settings.content,/accountAutofill|登录填充建议|role="switch"/)
 })
 
 test('settings shows update progress across reopening and allows retries after a failure',async()=>{

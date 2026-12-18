@@ -514,7 +514,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let workspace = NSMenu(title:"工作空间")
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = workspace
-        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
+        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
             let item = workspace.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
             item.target = self
             item.representedObject = command
@@ -598,12 +598,24 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 }
             }
             let origin = box.loginOrigin
-            if origin != nil { lastAccount = nil }
-            if box.kind == .mail, origin == nil, !box.view.loading, error.isEmpty,
-               let account = MailIdentity.account(home:box.home,url:box.view.address,title:box.view.pageTitle),
+            if origin != nil {
+                lastAccount = nil
+                if box === self.current, box.view.mailDocumentReady { box.mailSignIn?.begin() }
+            } else if !box.view.loading, let host = box.view.address?.host,
+                      host != box.home.host && !(box.home.host == "mail.qq.com" && host == "wx.mail.qq.com") {
+                box.mailSignIn?.cancel()
+            }
+            if box.kind == .mail, origin == nil, error.isEmpty,
+               let title = box.view.mailIdentityTitle,
+               let account = MailIdentity.account(home:box.home,url:box.view.address,title:title),
                account != lastAccount {
                 lastAccount = account
-                self.send("mailIdentity",["id":id,"account":account])
+                var identity:[String:Any] = ["id":id,"account":account]
+                if profile.browser === box, box.mailSignIn?.finish(account:account) == true {
+                    identity["tab"] = box.tab
+                    identity["signedIn"] = true
+                }
+                self.send("mailIdentity",identity)
             }
             guard box === self.current else { return }
             if !error.isEmpty { self.dismissSuggestions() }

@@ -3,7 +3,22 @@ import Foundation
 // Only use the account slot in a known webmail title. Never forward the
 // full title (which may include a subject or search terms) to the workspace.
 enum MailIdentity {
+    static func supportsSignIn(_ home:URL) -> Bool {
+        #if TESTING
+        if mailSyncTest, home.absoluteString == testOrigin + "/" { return true }
+        #endif
+        return ["https://mail.google.com/","https://outlook.live.com/mail/",
+                "https://outlook.office.com/mail/","https://mail.qq.com/"].contains(home.absoluteString)
+    }
+
     static func account(home:URL, url:URL?, title:String?) -> String? {
+        #if TESTING
+        if mailSyncTest, home.absoluteString == testOrigin + "/", let url,
+           [testOrigin + "/inbox",testOrigin + "/inbox?slow"].contains(url.absoluteString) {
+            return account(home:URL(string:"https://mail.google.com/")!,
+                           url:URL(string:"https://mail.google.com/mail/u/0/#inbox"),title:title)
+        }
+        #endif
         guard let url, home.scheme == "https", url.scheme == home.scheme,
               (url.host == home.host || (home.host == "mail.qq.com" && url.host == "wx.mail.qq.com")),
               home.port == nil, url.port == nil, url.user == nil, url.password == nil,
@@ -30,5 +45,19 @@ enum MailIdentity {
         default: return nil
         }
         return value
+    }
+}
+
+// Only a foreground login in this tab can promote a title to a saved address.
+@MainActor
+final class MailSignIn {
+    private var deadline:TimeInterval = 0
+
+    func begin() { deadline = ProcessInfo.processInfo.systemUptime + 900 }
+    func cancel() { deadline = 0 }
+    func finish(account:String) -> Bool {
+        guard account.contains("@"), deadline > ProcessInfo.processInfo.systemUptime else { return false }
+        cancel()
+        return true
     }
 }

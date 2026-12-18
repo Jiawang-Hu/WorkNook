@@ -41,10 +41,17 @@ test('display old and new labels once, including accounts without a URL',()=>{
  assert.equal(accountLabel({name:'我的博客（个人）'}).service,'我的博客')
 })
 
-test('search platform, address and usage but exclude passwords',()=>{
- for(const [query,expected] of [['github','2'],['团队','3'],['a@example','1'],['test-only',undefined]]){
-  assert.equal(accountGroups(rows,query)[0]?.entries[0].r.id,expected)
+test('search account names, usernames and domains without matching notes, group names or URL paths',()=>{
+ const sample=[...rows,{id:'5',name:'测试账号',user:'test@example.com',platformName:'我的测试平台',
+  url:'https://tools.example.test/private?token=hidden',note:'待处理的事项',pass:'secret-only'}]
+ const ids=query=>Array.from(accountGroups(sample,query).flatMap(g=>g.entries),e=>e.r.id)
+ for(const [query,expected] of [['github',['2']],['团队',['3']],['a@example',['1']],['claude.ai',['1','3']],
+  ['www.claude.ai',['3']],['测试账号',['5']],['的',[]],['private',[]],['hidden',[]],['test-only',[]],['secret-only',[]]]){
+  assert.deepEqual(ids(query),expected)
  }
+ const html=query=>accountList(accountGroups(sample,query),1,query,'5')
+ assert.match(html('test@example'),/<small>test@example.com<\/small>/)
+ assert.match(html('tools.example'),/<small>tools.example.test<\/small>/)
 })
 
 test('mask passwords, escape text and disable opening missing URLs',()=>{
@@ -83,10 +90,10 @@ test('opening a login page never passes credentials, and only a selection fills 
  assert.equal(events.at(-1).action,'fillLogin')
  assert.deepEqual(events.at(-1),{action:'fillLogin',value:'1',origin:'https://claude.ai',tab:events[0].tab})
  ctx.data.accountAutofill=false
- assert.equal(ctx.loginSummary(),null)
+ assert.equal(ctx.loginSummary().saved,true)
  await ctx.fillLogin(ctx.data.items[0],'https://claude.ai')
- assert.equal(events.length,3)
- ctx.data.accountAutofill=true
+ assert.equal(events.length,4)
+ assert.deepEqual(events.at(-1),{action:'fillLogin',value:'1',origin:'https://claude.ai',tab:events[0].tab})
  vm.runInContext("selection.account='2'",ctx)
  assert.equal(ctx.loginSummary(),null)
 })

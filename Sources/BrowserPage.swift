@@ -62,6 +62,7 @@ final class BrowserProfile {
     func open(_ url:URL, remember:Bool, tab:String = "") -> BrowserPage {
         if let browser, browser.home != url { close() }
         let page = pages[tab] ?? BrowserPage(id:id,url:url,kind:kind,tab:tab,store:store)
+        if browser !== page { browser?.mailSignIn?.cancel() }
         if let standby {
             page.view.standby = standby
             self.standby = nil
@@ -92,6 +93,7 @@ final class BrowserPage {
     let view: BrowserView
     let kind:PageKind
     let home: URL
+    let mailSignIn:MailSignIn?
     // A speculative page that has never been shown is the first candidate.
     var hiddenSince:TimeInterval = -.infinity
     private var outlook = OutlookEntry()
@@ -146,6 +148,7 @@ final class BrowserPage {
         self.kind = kind
         self.id = id
         home = url
+        mailSignIn = kind == .mail && MailIdentity.supportsSignIn(url) ? MailSignIn() : nil
         view = BrowserView(id:id,kind:kind,home:url,store:store)
         view.allow = { [weak self] url,automatic in
             guard let self, secureURL(url.absoluteString) != nil else { return false }
@@ -162,8 +165,8 @@ final class BrowserPage {
             case "retry": self.restoring = false // Do not stack a second fallback.
             case "reconnected": self.update("")
             case "finish": self.finished()
-            case "fail": self.failed()
-            case "crash": self.processEnded()
+            case "fail": self.mailSignIn?.cancel(); self.failed()
+            case "crash": self.mailSignIn?.cancel(); self.processEnded()
             default: self.update()
             }
         }
@@ -216,6 +219,7 @@ final class BrowserPage {
         update()
     }
     func navigate(_ url:URL) {
+        mailSignIn?.cancel()
         blank = false
         restoring = false
         view.navigate(url,entry:url == home || url.path.isEmpty || url.path == "/")

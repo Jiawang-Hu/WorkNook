@@ -208,7 +208,7 @@ extension App {
         let origin = target.recipient
         let needsReview = box.loginOrigin == nil
         let generation = suggestionGeneration
-        box.view.inspectLogin(target.origins) { [weak self,weak box] kind,rect in
+        box.view.inspectLogin(target.origins) { [weak self,weak box] kind,rect,mailUser in
             guard let self, let box, (1...3).contains(kind), self.current === box,
                   generation == self.suggestionGeneration, url == box.view.address else { return }
             var field = rect
@@ -227,6 +227,11 @@ extension App {
                       UUID(uuidString:id) == box.id, let user = data["user"] as? String else { return }
                 let saved = data["saved"] as? Bool == true
                 guard kind != 3 || (box.kind == .account && saved) else { return }
+                // Leave the site's password field alone unless we can offer a saved login.
+                if box.kind == .mail, kind == 2 {
+                    guard saved, !user.isEmpty else { return }
+                    if box.mailSignIn != nil, let mailUser, mailUser.lowercased() != user.lowercased() { return }
+                }
                 let popup = LoginSuggestions(user:user,hasPassword:saved,passwordField:kind == 2,
                                              review:needsReview ? origin : nil,conflict:kind == 3)
                 let x = min(max(field.minX,8),bounds.width-popup.frame.width-8)

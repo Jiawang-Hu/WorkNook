@@ -3,7 +3,8 @@ const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
 const native=(action,value='',data={})=>window.webkit.messageHandlers.desktop.postMessage({action,value,...data})
 const uuid=()=>crypto.randomUUID()
-const names={mail:'邮箱',account:'账号',project:'项目'}
+const names={mail:'邮箱',account:'账号',project:'项目',todo:'待办事项'}
+const moduleTitle=id=>names[id]+(id==='todo'?'':'管理')
 const providers={
  'Gmail':'https://mail.google.com/', 'Outlook':'https://outlook.live.com/mail/',
  'iCloud':'https://www.icloud.com/mail/', 'Microsoft 365':'https://outlook.office.com/mail/',
@@ -69,10 +70,10 @@ function mailLabel(r){
  return {title,subtitle,alias,account,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
 }
 let db,appVersion,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
-const items=()=>db.items.filter(r=>r.type===section)
+const items=()=>section==='todo'?(db.todos||[]):db.items.filter(r=>r.type===section)
 const current=()=>items().find(r=>r.id===selection[section])
 const report=e=>notify(e.message||'操作未完成',true)
-const addText=()=>section==='project'?'新建项目':'添加'+names[section]
+const addText=()=>section==='todo'?'新建待办':section==='project'?'新建项目':'添加'+names[section]
 
 let warmGeneration=0
 function restoreTabs(recent){
@@ -139,6 +140,7 @@ async function init(){
   // Drop obsolete preferences on the next regular save.
   delete db.idle
   delete db.onLaunch
+  delete db.accountAutofill
   for(const item of db.items)if(item.type==='mail'){
    delete item.engine
    delete item.restore
@@ -157,8 +159,8 @@ async function init(){
 let compact=false,newMailboxID=null,checkingUpdate=false
 const updateCheckLabel=()=>checkingUpdate?'正在检查…':'检查更新'
 function sidebar(){
- const entries=Object.entries(names).map(([id,label],i)=>{
-  const title=label+'管理'
+ const entries=Object.keys(names).map((id,i)=>{
+  const title=moduleTitle(id)
   return `<button class="module" data-act="nav" data-id="${id}" aria-label="${title}" aria-current="${section===id?'page':'false'}" title="${title}  ⌘${i+1}">
    ${icon(id==='mail'&&section===id?'mailFilled':id,20)}<span>${title}</span></button>`
  }).join('')
@@ -188,22 +190,25 @@ function category(r){
 }
 function toolbar(rows){
  const name=names[section]
- const filterLabel={mail:'按邮箱服务商筛选',account:'按网站筛选',project:'按项目归属筛选'}[section]
- const available=new Set(rows.map(category))
+ const filterLabel={mail:'按邮箱服务商筛选',account:'按网站筛选',project:'按项目归属筛选',todo:'按关联项目筛选'}[section]
+ const available=new Set(section==='todo'?[]:rows.map(category))
  const categories=section==='project'?projectOwners.filter(owner=>available.has(owner)):[...available]
- const placeholder={mail:'搜索邮箱',account:'搜索账号或网站',project:'搜索项目、网址或备注'}[section]
+ const placeholder={mail:'搜索别名或邮箱地址',account:'搜索名称、账号或域名',project:'搜索项目名称或域名',todo:'搜索任务名称'}[section]
  return `<header>
-  <div class="titleLine"><h2>${icon(section,24)}${name}管理</h2>
+  <div class="titleLine"><h2>${icon(section,24)}${moduleTitle(section)}</h2>
    <button data-act="new" class="primary" title="${addText()}  ⌘N">${icon('plus',18)}${addText()}</button>
   </div>
   ${descriptions[section]?`<p>${descriptions[section]}</p>`:''}
   <div class="searchBox">
    <label class="search">${icon('search',18)}<input type="search" id="q" autocomplete="off" spellcheck="false" aria-label="搜索${name}" title="搜索${name}  ⌘K" placeholder="${placeholder}…"></label>
-   <label class="filter" title="${filterLabel}" ${section==='project'&&categories.length<2?'hidden':''}>${icon('filter',19)}
-    <select id="filter" aria-label="${filterLabel}"><option value="">全部${name}</option>${options(categories,'')}</select>
-   </label>
+   <div class="filter" ${section==='project'&&categories.length<2?'hidden':''}>
+    <button id="filterButton" type="button" title="${filterLabel}" aria-label="${filterLabel}" data-label="${filterLabel}" aria-haspopup="menu" aria-expanded="false" aria-controls="filterMenu">${icon('filter',19)}</button>
+    <select id="filter" hidden><option value="">全部${section==='todo'?'项目':name}</option>${section==='todo'?todoProjectOptions():options(categories,'')}</select>
+    <div id="filterMenu" role="menu" aria-label="${filterLabel}" hidden></div>
+   </div>
   </div>
   <button class="applied" data-act="clearFilter" hidden title="清除筛选"><span></span>${icon('close',14)}</button>
+  ${section==='todo'?todoToolbar():''}
  </header>`
 }
 function emptyView(){
@@ -291,7 +296,8 @@ function selectProvider(el){
  $('#user').type=domain?'text':'email'
  $('#user').placeholder=qq?'QQ 号或完整邮箱地址':domain?'用户名或完整邮箱地址':'name@example.com'
  showMailboxSuffix()
- $('#loginGuide').textContent=qq?'保存数字 QQ 号和密码后，会优先打开账密登录。':custom?'自定义邮箱请从工具栏复制账号和密码。':'点登录页输入框即可选择账号。'
+ $('#loginGuide').textContent=qq?'保存数字 QQ 号和密码后，会优先打开账密登录。':custom?'自定义邮箱请从工具栏复制账号和密码。':
+  id==='iCloud'?'点登录页输入框即可选择账号。':'换号登录成功后自动更新邮箱地址，原密码会清空。'
  $('.mailboxForm [type=submit]').disabled=false
  return focusLocalField($(custom?'#url':'#user'))
 }
@@ -326,7 +332,55 @@ async function addMailbox(url,user='',pass=''){
  }
 }
 const searchQuery=()=>($('#q')?.value||'').trim().toLowerCase()
-const collapsedGroups={mail:new Set(),project:new Set()}
+const collapsedGroups={mail:new Set(),project:new Set(),todo:new Set()}
+function closeFilterMenu(restoreFocus=false){
+ const trigger=$('#filterButton')
+ if(!trigger||trigger.getAttribute('aria-expanded')!=='true')return false
+ trigger.setAttribute('aria-expanded','false')
+ $('#filterMenu').hidden=true
+ if(restoreFocus)trigger.focus()
+ return true
+}
+function mountFilter(){
+ const control=$('.filter'),trigger=$('#filterButton'),filter=$('#filter'),menu=$('#filterMenu')
+ function focusOption(option){
+  option.focus({preventScroll:true})
+  if(option===menu.firstElementChild)menu.scrollTop=0
+  else if(option===menu.lastElementChild)menu.scrollTop=menu.scrollHeight
+  else option.scrollIntoView({block:'nearest'})
+ }
+ function open(){
+  menu.innerHTML=Array.from(filter.options,option=>`<button type="button" role="menuitemradio" tabindex="-1" data-value="${esc(option.value)}" aria-checked="${option.selected}" title="${esc(option.textContent)}"><span>${esc(option.textContent)}</span>${icon('check',16,'choiceCheck')}</button>`).join('')
+  menu.hidden=false
+  trigger.setAttribute('aria-expanded','true')
+  focusOption(menu.children[filter.selectedIndex]||menu.firstElementChild)
+ }
+ trigger.onclick=()=>menu.hidden?open():closeFilterMenu(true)
+ menu.onclick=e=>{
+  const option=e.target.closest('[role=menuitemradio]')
+  if(!option)return
+  filter.value=option.dataset.value
+  closeFilterMenu(true)
+  list()
+ }
+ control.onfocusout=e=>{if(!control.contains(e.relatedTarget))closeFilterMenu()}
+ control.onkeydown=e=>{
+  if(e.isComposing||e.metaKey||e.ctrlKey||e.altKey)return
+  if(e.key==='Escape'&&!menu.hidden)closeFilterMenu(true)
+  else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+   if(menu.hidden)open()
+   else{
+    const choices=Array.from(menu.children),index=choices.indexOf(document.activeElement)
+    focusOption(choices[(index+choices.length+(e.key==='ArrowDown'?1:-1))%choices.length])
+   }
+  }else if((e.key==='Home'||e.key==='End')&&!menu.hidden){
+   focusOption(e.key==='Home'?menu.firstElementChild:menu.lastElementChild)
+  }else if(e.key==='Tab'&&!menu.hidden){closeFilterMenu(true);return}
+  else return
+  e.preventDefault()
+  e.stopPropagation()
+ }
+}
 function mailGroups(rows){
  const groups=new Map()
  for(const r of rows){
@@ -346,13 +400,13 @@ function matchingMail(){
  if(!q)return rows
  return rows.filter(r=>{
    const label=mailLabel(r)
-   return [label.title,label.account,label.service,r.url,r.note].join(' ').toLowerCase().includes(q)
+   return [label.title,label.account].some(text=>text.toLowerCase().includes(q))
  })
 }
 function listed(){
  // The rendered list already knows the search, filter and group order.
  const byID=new Map(items().map(r=>[r.id,r]))
- const selector=section==='project'?'.projectRows:not([hidden]) .item':'.entries .item'
+ const selector=['project','todo'].includes(section)?'.'+section+'Rows:not([hidden]) .item':'.entries .item'
  return $$(selector).map(el=>byID.get(el.dataset.id)).filter(Boolean)
 }
 function rowMore(id,title){
@@ -370,14 +424,16 @@ function collapsibleGroup(type,id,heading,add,rows,searching){
   <div class="${type}Rows" ${open?'':'hidden'}>${rows}</div>
  </section>`
 }
-function mailList(groups,selected,searching){
+function mailList(groups,selected,searching,query=''){
  return [...groups].map(([service,entries])=>{
   const rows=entries.map(({r,label})=>{
-   const secondary=label.subtitle!==service||!label.account
+   const showAddress=query&&label.account.toLowerCase().includes(query)&&!label.title.toLowerCase().includes(query)
+   const subtitle=showAddress?label.account:label.subtitle
+   const secondary=subtitle!==service||!label.account
    return `<div class="actionRow mailRow">
     <button class="item ${selected===r.id?'selected':''}" data-act="select" data-id="${esc(r.id)}" title="${esc(label.hint)}" aria-pressed="${selected===r.id}">
      ${logo(r,24)}
-     <span class="truncate"><b>${esc(label.title)}</b><small ${secondary?'':'hidden'}>${esc(label.subtitle)}</small></span>
+     <span class="truncate"><b>${esc(label.title)}</b><small ${secondary?'':'hidden'}>${esc(subtitle)}</small></span>
     </button>
     ${rowMore(r.id,label.title)}
    </div>`
@@ -424,16 +480,23 @@ function clearFilter(){
  $('#filter').value=''
  list()
 }
-function list({refresh=false}={}){
+function list({refresh=false,details=false}={}){
  closeRowMenu()
  const filter=$('#filter').value,query=searchQuery()
  $('.applied').hidden=!filter
- $('.applied span').textContent=filter
+ $('.applied span').textContent=filter?$('#filter').selectedOptions[0].textContent:''
+ const trigger=$('#filterButton')
+ if(trigger){
+  trigger.classList.toggle('active',!!filter)
+  trigger.title=trigger.dataset.label+(filter?' · '+$('#filter').selectedOptions[0].textContent:'')
+  trigger.setAttribute('aria-label',trigger.title)
+ }
+ if(section==='todo')return listTodos(query,filter)
  const selected=selection[section]
  const searching=!!(filter||query)
  if(section==='mail'){
-  const content=mailList(mailGroups(matchingMail()),selected,searching)
-  $('.entries').innerHTML=content||noMatches()
+  const content=mailList(mailGroups(matchingMail()),selected,searching,query)
+  $('.entries').innerHTML=content||noMatches(!query&&!!filter)
   if(refresh)return show()
   return
  }
@@ -444,32 +507,36 @@ function list({refresh=false}={}){
  const active=(entries.find(({r})=>r.id===target)||entries[0])?.r
  selection[section]=active?.id
  if(projects&&refresh&&active)collapsedGroups.project.delete(projectOwner(active))
- $('.entries').innerHTML=projects?projectList(groups,selection.project,searching)||noMatches():
-  accountList(groups,items().length,query,selection.account)
- if(!active){hideBrowser();$('main').innerHTML=''}
- else if(refresh||selection[section]!==selected)return show()
+ $('.entries').innerHTML=projects?projectList(groups,selection.project,searching)||noMatches(!query&&!!filter):
+  accountList(groups,entries.length,query,selection.account)
+ if(!active){rememberAccountDetails();hideBrowser();$('main').innerHTML=''}
+ else if(refresh||selection[section]!==selected)return show(details)
  else $('.entries .selected')?.scrollIntoView({block:'nearest'})
 }
-function noMatches(){
+function noMatches(onlyFilter=false){
  return `<div class="none" role="status">${icon('search',26)}没有找到匹配的${names[section]}
-  <button class="link" data-act="clearSearch">清除搜索</button></div>`
+  <button class="link" data-act="${onlyFilter?'clearFilter':'clearSearch'}">${onlyFilter?'清除筛选':'清除搜索'}</button></div>`
 }
-function render(){
+function render({details=false}={}){
+ rememberAccountDetails()
  const rows=items()
  if(!current())selection[section]=section==='mail'?rows[0]?.id:undefined
  const scroll=$('nav')?.scrollTop||0
  $('#root').className=compact?'compact':''
  $('#root').dataset.section=section
- const library=rows.length?`<section class="library" aria-label="${names[section]}列表">${toolbar(rows)}<div class="entries"></div></section>`:''
- $('#root').innerHTML=sidebar()+library+(rows.length?'<main></main>':emptyView())
+ const hasList=rows.length||section==='todo'
+ const library=hasList?`<section class="library" aria-label="${names[section]}列表">${toolbar(rows)}<div class="entries"></div></section>`:''
+ $('#root').innerHTML=sidebar()+library+(hasList?'<main></main>':emptyView())
  $('nav').scrollTop=scroll
  $('[aria-current="page"]').scrollIntoView({block:'nearest'})
- if(!rows.length)return hideBrowser()
+ if(!hasList)return hideBrowser()
+ if(section==='todo')mountTodoGrouping()
+ mountFilter()
  $('#q').oninput=list
  $('#filter').onchange=list
  $('.entries').onscroll=closeRowMenu
  if(section==='mail')collapsedGroups.mail.delete(category(current()))
- return list({refresh:true})
+ return list({refresh:true,details})
 }
 // Only send a saved ID. Native code resolves the origin and its assigned
 // storage. Brief pointer crossings and selection changes do not start work.
@@ -505,13 +572,21 @@ function select(id){
  }else list()
  return show()
 }
+// Keep the displayed details associated with their owner when the list or
+// module selection changes, even if that account has open background tabs.
+function rememberAccountDetails(){
+ const id=$('.accountDetail')?.dataset?.accountId
+ if(id)for(const tab of tabsFor(id))tab.selected=false
+}
 function show(details=false){
+ rememberAccountDetails()
  const r=current()
  $('.selected')?.scrollIntoView({block:'nearest'})
  $('main').scrollTop=0
+ if(section==='todo')return showTodo(r)
  const tab=lastTab(r.id)
  if(!details&&tab)return openBrowser(r)
- if(section!=='project'&&tab)tab.selected=false
+ if(section!=='project')for(const t of tabsFor(r.id))t.selected=false
  const hiding=hideBrowser(details||r.type==='account'?r:undefined)
  if(!details&&!tab)anticipate(r.id)
  else anticipation++
@@ -595,6 +670,8 @@ function layoutBrowser(){
 }
 window.addEventListener?.('resize',layoutBrowser)
 window.addEventListener?.('blur',closeRowMenu)
+window.addEventListener?.('blur',closeTodoGrouping)
+window.addEventListener?.('blur',()=>closeFilterMenu())
 document.addEventListener('focusin',e=>{
  if($('#rowMenu')&&!e.target.closest('#rowMenu,[data-act=rowMore]'))closeRowMenu()
 })
@@ -615,18 +692,21 @@ function resumeBrowser(destination){
  })
 }
 const pendingLabels=new Map()
+let savingMailIdentity
 function flushLabels(){
  const labels=[...pendingLabels.values()]
  pendingLabels.clear()
  for(const data of labels)updateMailIdentity(data)
 }
-async function commit(change,{keepDialog=false,removeProject}={}){
+async function commit(change,{keepDialog=false,removeProject,editedLogin}={}){
  if(busy)return false
  busy=true
  const before=JSON.stringify(db)
  try{
   change()
   await native('save',JSON.stringify(db),removeProject?{removeProject}:{})
+  // A credential edit submitted while the inbox was loading takes priority.
+  if(editedLogin)pendingLabels.delete(editedLogin)
   if(!keepDialog)dismiss(false)
   return true
  }catch(e){
@@ -640,9 +720,11 @@ async function commit(change,{keepDialog=false,removeProject}={}){
 }
 function dismiss(resume=true){
  if($('#dialog[aria-busy=true]'))return
+ if(resume&&$('#dialog')?.onDismiss)return $('#dialog').onDismiss()
  $('#overlay').innerHTML=''
  $('#root').inert=false
  formItem=null
+ if(!busy)flushLabels()
  if(resume&&db)resumeBrowser()
 }
 function dialog(title,content,action,label,extra='',className=''){
@@ -651,7 +733,7 @@ function dialog(title,content,action,label,extra='',className=''){
  $('#root').inert=true
  $('#overlay').innerHTML=`<div class="shade"><form class="dialog${className?' '+esc(className):''}" id="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
   <h2>${esc(title)}</h2>${content}
-  <div class="foot">${extra}<div class="spacer"></div><button type="button" class="cancel" data-act="close">取消</button><button class="${action.startsWith('delete')?'danger':'primary'}" type="submit">${label}</button></div></form></div>`
+  <div class="foot">${extra}<div class="spacer"></div>${action==='close'?'':'<button type="button" class="cancel" data-act="close">取消</button>'}<button class="${action.startsWith('delete')?'danger':'primary'}" type="submit">${label}</button></div></form></div>`
  $('#dialog').onsubmit=e=>{e.preventDefault();run(action).catch(report)}
  $('#dialog input:not([type=checkbox])')?.focus()
 }
@@ -669,6 +751,7 @@ function mailInputs(r,fillOrigin){
    ${input('name','别名（选填）',alias,'留空显示账号')}${custom}`
 }
 function editor(r,{fillOrigin='',owner=''}={}){
+ if(section==='todo')return editTodo(r)
  if(section==='mail'&&!r)return chooseProvider()
  if(section==='account')return accountEditor(r)
  const content=section==='mail'?mailInputs(r,fillOrigin):
@@ -729,10 +812,11 @@ async function submit(r){
  if(section==='account'||mail)value.pass=fresh?'':$('#pass').value
  if(section==='project'&&resetProfile)value.materialFolder=r.materialFolder||r.id
  if(section==='project'&&!r)value.color=items().length%palette.length
+ const editedLogin=mail&&(user!==mailAddress(r)||value.pass!==(r.pass||''))?r.id:null
  if(await commit(()=>{
   if(r)db.items[db.items.findIndex(x=>x.id===r.id)]=value
   else db.items.unshift(value)
- })){
+ },{editedLogin})){
   if(fresh||resetProfile)tabGroups.delete(r.id)
   if(fresh||resetProfile)await native('remove',r.id)
   if(!r||r.id===selection[section])selection[section]=value.id
@@ -748,12 +832,19 @@ function step(direction){
  select(rs[index<0?start:(index+direction+rs.length)%rs.length].id)
 }
 function confirmRemoval(r){
+ if(section==='todo')return confirmTodoRemoval(r)
  const name=section==='mail'?mailLabel(r).hint:section==='account'?accountLabel(r).title+' · '+r.user:
   [r.name,projectOwner(r)+'项目',projectHost(r)].filter(Boolean).join(' · ')
- dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。':section==='project'?'项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。原位置的关联文件会保留。':'此操作无法撤销。'}</p>`,'deleteItem','移除')
+ dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。':section==='project'?'项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。原位置的关联文件会保留。'+todoRemovalNotice(r):'此操作无法撤销。'}</p>`,'deleteItem','移除')
  formItem=r
 }
 async function run(action,el){
+ if(action==='details'&&section==='mail'&&savingMailIdentity){
+   // A click just as the inbox appears must survive the automatic save.
+   const id=webID
+   while(savingMailIdentity)await savingMailIdentity
+   if(!id||webID!==id)return
+ }
  if(busy)return
  if(action==='retry')return init()
  if(!db)return
@@ -833,7 +924,21 @@ async function run(action,el){
    break
   }
   case 'saveMailbox':await saveMailbox();break
-  case 'new':editor(null,{owner:id});break
+  case 'todoStatus':todoStatus=id;list();break
+  case 'todoSave':await saveTodo();break
+  case 'deleteTodo':await removeTodo(r);break
+  case 'todoProject':{
+   const project=todoProject(r?.projectKey)
+   if(!project)break
+   selection.project=project.id
+   section='project'
+   native('enterModule',section).catch(()=>{})
+   return render({details:true})
+  }
+  case 'new':
+   if(section==='todo')editTodo(null,id)
+   else editor(null,{owner:id})
+   break
   case 'prepareLogin':{
    const origin=$('.webbar')?.dataset.origin
    if(origin&&r?.id===webID)editor(r,section==='mail'?{fillOrigin:origin}:{})
@@ -874,6 +979,7 @@ async function run(action,el){
     neighbor=peers[index+1]||peers[index-1]
    }
    if(await commit(()=>{
+     if(r.type==='project')detachTodos(r)
      db.items=db.items.filter(x=>x.id!==r.id)
    },r.type==='project'?{removeProject:r.id}:{})){
     tabGroups.delete(r.id)
@@ -892,14 +998,6 @@ async function run(action,el){
   case 'settings':
    dialog('设置',`${button('close','close','关闭设置','settingsClose',20)}
     <div class="settingsPanel">
-     <div class="settingsRow">
-      <span class="settingsIcon">${icon('key',24)}</span>
-      <div class="settingsCopy">
-       <label for="accountAutofill">登录填充建议</label>
-       <p id="settingsAutofillHint">仅在已保存网址的同源页面显示。选择账号后自动填入，由你提交登录。</p>
-      </div>
-      <input type="checkbox" role="switch" class="settingsSwitch" id="accountAutofill" aria-describedby="settingsAutofillHint" ${db.accountAutofill===false?'':'checked'}>
-     </div>
      <section class="settingsRow settingsUpdate" aria-labelledby="settingsUpdateTitle">
       <span class="settingsIcon">${icon('refresh',24)}</span>
       <div class="settingsCopy">
@@ -908,14 +1006,9 @@ async function run(action,el){
       </div>
       <button type="button" class="outline updateCheck" data-act="checkForUpdates" aria-busy="${checkingUpdate}" ${checkingUpdate?'disabled':''}><span>${updateCheckLabel()}</span></button>
      </section>
-    </div>`,'saveSettings','保存','','settingsDialog')
-   $('#accountAutofill').focus()
+    </div>`,'close','完成','','settingsDialog')
+   $('#dialog [type=submit]').focus()
    break
-  case 'saveSettings':{
-   const suggestions=$('#accountAutofill')
-   if(suggestions&&await commit(()=>{db.accountAutofill=suggestions.checked}))render()
-   break
-  }
   case 'open':case 'loginAccount':if(r?.url)await openEntry(r);break
   case 'details':if(previewPage)closePreview();else await show(true);break
   case 'switchTab':if(r&&!previewPage)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
@@ -954,16 +1047,40 @@ async function run(action,el){
   }
  }
 }
-function updateMailIdentity(data){
+async function updateMailIdentity(data){
  if(!db)return
- if(busy){pendingLabels.set(data.id,data);return}
+ if(busy||(formItem?.id===data.id&&data.signedIn)){
+   if(data.signedIn||!pendingLabels.get(data.id)?.signedIn)pendingLabels.set(data.id,data)
+   return
+ }
  const r=db.items.find(x=>x.type==='mail'&&x.id===data.id)
  if(!r)return
- if(r.user||r.detectedAccount===data.account||mailLabel(r).namedAddress)return
- // Save the label separately from manual login details. A background update
- // must never close an open editor or reload the selected mailbox.
- r.detectedAccount=data.account
- native('save',JSON.stringify(db)).catch(report)
+ const label=mailLabel(r)
+ if(data.signedIn){
+   const tab=tabsFor(r.id).find(t=>t.id===data.tab)
+   if(!tab||(lastTab(r.id)&&!tab.selected))return
+   if(!['Gmail','Outlook','Microsoft 365','QQ 邮箱'].includes(providerFor(r.url)))return
+   if(typeof data.account!=='string'||data.account.length>240||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.account))return
+   const changed=label.account.toLowerCase()!==data.account.toLowerCase()
+   if(!changed&&r.user)return
+   const saving=commit(()=>{
+     r.name=label.alias
+     r.user=data.account
+     if(changed)r.pass=''
+     r.updated=Date.now()
+     delete r.detectedAccount
+   },{keepDialog:true})
+   savingMailIdentity=saving
+   const saved=await saving
+   if(savingMailIdentity===saving)savingMailIdentity=null
+   if(!saved)return
+ }else{
+   // Passive title changes, including Outlook display names, are labels only.
+   if(r.user||r.detectedAccount===data.account||label.namedAddress||(r.pass&&r.detectedAccount))return
+   r.detectedAccount=data.account
+   native('save',JSON.stringify(db)).catch(report)
+ }
+ // Refresh both views without recreating the browser or closing a dialog.
  if(section==='mail'){
    list()
    if(r===current()&&$('.mailDetail'))$('.mailDetail').outerHTML=mailDetail(r)
@@ -1037,6 +1154,8 @@ document.addEventListener('submit',e=>{
 document.addEventListener('click',e=>{
  const el=e.target.closest('[data-act]')
  if(el?.dataset.act!=='rowMore')closeRowMenu()
+ if(!e.target.closest('.todoGroupBy'))closeTodoGrouping()
+ if(!e.target.closest('.filter'))closeFilterMenu()
  if(el)run(el.dataset.act,el).catch(report)
  else if(e.target.matches('form input:not([type=checkbox],[type=radio]),form textarea')){
   focusLocalField(e.target).catch(report)
@@ -1065,6 +1184,7 @@ document.addEventListener('keydown',e=>{
    return
  }
  if(e.key==='Escape'){
+   if(closeFilterMenu(true))return
    if(previewPage)closePreview()
    else if($('#otpDialog'))$('#otpDialog .cancel').click()
    else if($('.siteShade'))closePlatform()
@@ -1074,7 +1194,7 @@ document.addEventListener('keydown',e=>{
    else conceal()
    return
  }
- if($('#dialog')||$('#otpDialog')||!current()||e.target.matches?.('select'))return
+ if($('#dialog')||$('#otpDialog')||!current()||e.target.matches?.('select,.todoChoices input'))return
  if(e.key==='Enter'&&document.activeElement===$('#q')){
    e.preventDefault()
    const results=listed()

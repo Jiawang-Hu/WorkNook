@@ -266,24 +266,34 @@
     const passwordless=!!(form||panel)&&/magic link|send (?:me )?(?:a )?(?:sign.in|login) link|发送登录链接|获取短信验证码|邮箱登录|使用邮件继续|send sign.in code/i.test(groupText)
     if(!identifier&&!login&&!next&&!contactStep&&!passwordless&&!/auth|signin|login/i.test(form&&formValue('action')||''))return 0
   }
-  if (inspect) {
-    const rect = active.getBoundingClientRect()
-    return [conflict?3:type,left+rect.left,topOffset+rect.top,rect.width,rect.height,innerWidth]
-  }
   // QQ's embedded QQ-number form and the full email form share a mailbox.
   const legacyQQ = ['xui.ptlogin2.qq.com','ssl.ptlogin2.qq.com'].includes(location.hostname)
     && field?.type === 'text' && (field.id === 'u' || field.name === 'u')
   const qqNumber = (qqConnect || legacyQQ) && /^[1-9]\d+@qq\.com$/i.test(user)
-  if(qqConnect && !qqNumber)return 0
+  if(!inspect && qqConnect && !qqNumber)return 0
   const loginName = qqNumber ? user.split('@')[0] : user
   const matchesUser = value => [loginName.toLowerCase(),user.toLowerCase()].includes(value.toLowerCase())
-  // Google can display the chosen address in a chip outside the form.
-  const profile = secret && !field && doc.location.origin === 'https://accounts.google.com' && doc.getElementById('profileIdentifier')
+  // The chosen address can appear outside the password form.
+  const profile = secret && !field && (doc.location.origin === 'https://accounts.google.com' ?
+    doc.getElementById('profileIdentifier') : !account && ['https://login.live.com','https://login.microsoftonline.com'].includes(origin) &&
+    (doc.getElementById('displayName')||doc.getElementById('userDisplayName')))
   const profileEmail = profile && visible(profile) && (profile.getAttribute('data-email') || profile.innerText).trim()
   const selectedUsers = () => [field?.value,...fixedUsers.map(el=>el.value),
     /^[^\s@]+@[^\s@]+$/.test(profileEmail||'') ? profileEmail : ''].filter(Boolean)
   const usersBefore = selectedUsers()
   const mismatch = usersBefore.some(value=>!matchesUser(value))
+  if(inspect){
+    const rect=active.getBoundingClientRect()
+    const bounds=[conflict?3:type,left+rect.left,topOffset+rect.top,rect.width,rect.height,innerWidth]
+    // A selected address can suppress an unrelated saved password suggestion.
+    if(!account&&type===2&&usersBefore.length){
+      const addresses=usersBefore.map(value=>(qqConnect||legacyQQ)&&/^[1-9]\d+$/.test(value)?value+'@qq.com':value)
+      const first=addresses[0]
+      if(first.length<=240&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(first)&&
+         addresses.every(value=>value.toLowerCase()===first.toLowerCase()))return {bounds,mailUser:first}
+    }
+    return bounds
+  }
   function fill(el, value, expected) {
     if (!el || !value || !el.isConnected || el.value || kind(el)!==expected) return false
     if (formOf(el) !== form || !allowed() || location.origin !== origin ||

@@ -171,6 +171,21 @@ function check(fill){
   target.form.action='https://other.example/'
   expect(review('third',true)===0&&!target.value,'form origin is rechecked after approval')
  }
+ document.body.innerHTML='<form><input type="hidden" name="identifier" value="new@example.test"><input type="password" autocomplete="current-password"></form>'
+ const [chosen,mailPassword]=document.querySelectorAll('input')
+ mailPassword.focus()
+ const inspectMail=()=>fill(location.origin,'','',true,false,location.href)
+ events.length=0
+ const offer=inspectMail()
+ expect(offer.mailUser==='new@example.test'&&offer.bounds[0]===2&&!mailPassword.value&&!events.length,'identify a different mailbox without filling')
+ expect(!probe().mailUser,'account inspection stays separate')
+ chosen.value=''
+ expect(!inspectMail().mailUser,'missing mail identity')
+ mailPassword.autocomplete='one-time-code'
+ expect(!inspectMail(),'skip OTP')
+ mailPassword.autocomplete='current-password'
+ mailPassword.value='fixture'
+ expect(!inspectMail()&&!events.length,'leave entered passwords alone')
  document.body.innerHTML='<div id="component"></div>'
  const shadow=document.querySelector('#component').attachShadow({mode:'open'})
  shadow.innerHTML='<form><input placeholder="Email address"><button>Continue</button></form>'

@@ -47,6 +47,30 @@ function fixture({failSave=false,provider}={}){
  return {model,events,fields,document:ctx.document,ctx}
 }
 
+test('mail search matches aliases, saved and detected addresses without matching notes or provider URLs',()=>{
+ const {ctx,fields}=fixture()
+ vm.runInContext(`db.items=[
+  {type:'mail',id:'a',url:providers.Gmail,name:'我的邮箱',user:'first@gmail.com'},
+  {type:'mail',id:'b',url:providers.Gmail,name:'Gmail 1',detectedAccount:'weekend@gmail.com',note:'待处理的邮件'},
+  {type:'mail',id:'c',url:'https://mail.example.test/hidden',name:'工作',user:'team@work.test'},
+  {type:'mail',id:'d',url:providers.Outlook,name:'Outlook 2',detectedAccount:'Alex Chen'},
+  {type:'account',id:'e',name:'我的账号',user:'first@gmail.com'}]`,ctx)
+ const ids=query=>{
+  fields['#q']={value:query}
+  return Array.from(ctx.matchingMail(),r=>r.id)
+ }
+ for(const [query,expected] of [['的',['a']],[' WEEKEND@GMAIL.COM ',['b']],['first@gmail.com',['a']],
+  ['alex chen',['d']],['mail.example.test',[]],['hidden',[]],['outlook',[]]]){
+  assert.deepEqual(ids(query),expected)
+ }
+ assert.deepEqual(ids('gmail.com'),['a','b'])
+ const html=ctx.mailList(ctx.mailGroups(ctx.matchingMail()),'b',true,'gmail.com')
+ assert.match(html,/<small >weekend@gmail.com<\/small>/)
+ fields['#filter']={value:'Outlook'}
+ assert.deepEqual(ids('gmail.com'),[])
+ assert.deepEqual(ids(''),['d'])
+})
+
 test('startup dispatches every eligible page without timers or waiting for the first reply',async()=>{
  const {ctx,events}=fixture()
  ctx.recent={mail:['active','removed','legacy','closed','latest','older'],
@@ -267,6 +291,123 @@ test('editing and clearing a password update the same mailbox without filling',a
  assert.equal(model.loginSummary().saved,false)
  assert.equal(JSON.parse(events.at(-1).value).items[0].pass,'')
  assert.equal(events.filter(e=>e.action==='fillLogin').length,1)
+})
+
+function signInFixture(options){
+ const f=fixture(options)
+ Object.assign(f.fields,{'#filter':{value:''},'.applied':{},'.applied span':{},'.entries':{},'.mailDetail':{}})
+ vm.runInContext(`
+   Object.assign(current(),{user:'before@gmail.com',name:'before',pass:'old secret'})
+   webID=current().id
+   addTab(current())
+ `,f.ctx)
+ f.finish=(data={})=>f.model.updateMailIdentity({id:'a',tab:'a',signedIn:true,account:'after@gmail.com',...data})
+ return f
+}
+
+test('a confirmed login silently switches the address, ignores any password and refreshes both views',async()=>{
+ const {model,fields,events,finish,ctx}=signInFixture()
+ ctx.notify=()=>assert.fail('login should be silent')
+ await finish({password:'new secret'})
+ assert.deepEqual(events.map(e=>e.action),['save'])
+ const [saved,other]=JSON.parse(events[0].value).items
+ assert.equal(saved.id,'a')
+ assert.equal(saved.user,'after@gmail.com')
+ assert.equal(saved.pass,'')
+ assert.equal(saved.name,'')
+ assert.ok(!('detectedAccount' in saved))
+ assert.equal(other.pass,'other')
+ assert.equal(other.user,'other@example.com')
+ assert.match(fields['.entries'].innerHTML,/<b>after<\/b>/)
+ assert.match(fields['.mailDetail'].outerHTML,/after@gmail\.com/)
+ assert.doesNotMatch(fields['.mailDetail'].outerHTML,/data-act="reveal"|data-key="pass"|before@gmail/)
+ assert.deepEqual({...model.loginSummary()},{id:'a',user:saved.user,saved:false})
+ assert.equal(vm.runInContext("lastTab('a').id",ctx),'a')
+ await model.copy('user')
+ assert.deepEqual(events.slice(1).map(e=>e.value),[saved.user])
+})
+
+test('a switch without a matching password never reuses the previous one, including legacy entries',async()=>{
+ for(const name of ['Work','before@gmail.com','Gmail 1']){
+  const {model,fields,finish}=signInFixture()
+  Object.assign(model.current(),{name,user:name==='before@gmail.com'?'':'before@gmail.com'})
+  await finish()
+  assert.equal(model.current().user,'after@gmail.com')
+  assert.equal(model.current().pass,'')
+  assert.equal(model.current().name,name==='Work'?'Work':'')
+  if(name==='Work')assert.match(fields['.entries'].innerHTML,/<b>Work<\/b><small >after@gmail\.com/)
+  assert.equal(model.loginSummary().saved,false)
+ }
+ const {model,finish}=signInFixture()
+ delete model.current().pass
+ await finish()
+ assert.equal(model.current().pass,'')
+})
+
+test('same identity keeps its password, and stale tabs, display names and custom sites cannot replace it',async()=>{
+ const {model,finish,events,ctx}=signInFixture()
+ await finish({account:'BEFORE@gmail.com',password:'ignored'})
+ await finish({account:'Alex Chen',password:'wrong'})
+ await finish({tab:'closed'})
+ await finish({id:'b'})
+ await model.updateMailIdentity({id:'a',account:'different@gmail.com'})
+ vm.runInContext('addTab(current(),true)',ctx)
+ await finish()
+ vm.runInContext("selectTab(tabsFor('a')[0])",ctx)
+ model.current().url='https://mail.google.com.example.test/'
+ await finish()
+ assert.equal(model.current().pass,'old secret')
+ assert.equal(model.current().user,'before@gmail.com')
+ assert.equal(events.length,0)
+})
+
+test('a rejected sign-in save restores the previous address and password',async()=>{
+ const {model,finish,events,fields}=signInFixture({failSave:true})
+ await finish({password:'new secret'})
+ assert.equal(events.length,1)
+ assert.equal(model.current().user,'before@gmail.com')
+ assert.equal(model.current().pass,'old secret')
+ assert.equal(fields['.entries'].innerHTML,undefined)
+})
+
+test('opening details during an automatic save shows the persisted address even after rollback',async()=>{
+ for(const fail of [false,true]){
+  const {ctx,finish}=signInFixture()
+  let complete
+  ctx.window.webkit.messageHandlers.desktop.postMessage=msg=>{
+   assert.equal(msg.action,'save')
+   return new Promise((resolve,reject)=>{complete=()=>fail?reject(Error('save failed')):resolve()})
+  }
+  vm.runInContext("show=()=>{window.shown=current().user;webID=null}",ctx)
+  const saving=finish()
+  const opening=ctx.run('details')
+  assert.equal(ctx.window.shown,undefined)
+  complete()
+  await Promise.all([saving,opening])
+  assert.equal(ctx.window.shown,fail?'before@gmail.com':'after@gmail.com')
+ }
+})
+
+test('a queued sign-in respects an explicit credential edit and survives unrelated saves',async()=>{
+ const {model,finish,fields,events,ctx}=signInFixture()
+ vm.runInContext('formItem=current()',ctx)
+ fields['#dialog'].dataset={}
+ fields['#user'].value='edited@gmail.com'
+ fields['#pass'].value='saved explicitly'
+ await finish()
+ assert.equal(events.length,0)
+ await model.submit()
+ assert.equal(model.current().user,'edited@gmail.com')
+ assert.equal(model.current().pass,'saved explicitly')
+ assert.equal(vm.runInContext('pendingLabels.size',ctx),0)
+ vm.runInContext('formItem=null;busy=true',ctx)
+ await finish()
+ await model.updateMailIdentity({id:'a',account:'passive@gmail.com'})
+ vm.runInContext('busy=false;flushLabels()',ctx)
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(model.current().user,'after@gmail.com')
+ assert.equal(model.current().pass,'')
+ assert.equal(events.length,2)
 })
 
 test('changing the mailbox address preserves the password and record',async()=>{

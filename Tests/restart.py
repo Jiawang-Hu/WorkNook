@@ -258,6 +258,20 @@ class Inbox(http.server.BaseHTTPRequestHandler):
               field.oninput=()=>document.title=field.value==='a'?'typed manually':'wrong input'
             })
             """
+        elif name == 'inbox-image' and self.server.phase == 'mail-sync':
+            time.sleep(10)
+            self.send_response(204)
+            self.end_headers()
+            return
+        elif name == 'inbox?slow' and self.server.phase == 'mail-sync':
+            self.send_response(200)
+            script = """
+            document.write('<main>Inbox</main><img src="/inbox-image">')
+            document.title='Inbox - other@example.com - Gmail'
+            """
+        elif name == 'inbox' and self.server.phase == 'mail-sync':
+            self.send_response(200)
+            script = "document.title='Inbox - other@example.com - Gmail'"
         elif name == 'signin-other-account':
             self.send_response(200)
             script = """
@@ -371,7 +385,7 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
             print(result, flush=True)
             sys.exit(0 if 'PASS: foreground mailbox' in result else 1)
     phases = ('startup-setup','startup-timing','startup-restore') if '--startup' in sys.argv else ('setup', 'restore', 'check-logout')
-    for phase in ('sites','scroll','memory','connections','recovery'):
+    for phase in ('sites','scroll','memory','connections','recovery','mail-sync'):
         if '--'+phase in sys.argv:
             phases = (phase,)
             break

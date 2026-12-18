@@ -4,6 +4,7 @@ import CoreImage
 let profileRun = ProcessInfo.processInfo.environment["NOOK_PROFILE_RUN"].flatMap(UUID.init(uuidString:))
 let qqFocusTest = profileRun != nil && ["qq-form","qq-menu"].contains(ProcessInfo.processInfo.environment["NOOK_PHASE"] ?? "")
 let foregroundTest = profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "focus"
+let mailSyncTest = profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "mail-sync"
 let testOrigin = "http://127.0.0.1:" + (ProcessInfo.processInfo.environment["NOOK_TEST_PORT"] ?? "")
 
 extension App {
@@ -498,7 +499,41 @@ extension App {
         func visit(_ path:String) {
             current!.view.navigate(URL(string:testOrigin + "/" + path)!)
         }
+        func workspaceSnapshot(_ name:String) async throws {
+            let cfg = WKSnapshotConfiguration()
+            cfg.snapshotWidth = NSNumber(value:ui.frame.width / (window.screen?.backingScaleFactor ?? 1))
+            let image = try await ui.takeSnapshot(configuration:cfg)
+            let png = NSBitmapImageRep(data:image.tiffRepresentation!)!.representation(using:.png,properties:[:])!
+            try png.write(to:URL(fileURLWithPath:".build/\(name).png"))
+        }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "search":
+            let file = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:file,encoding:.utf8)
+            for (stage,width,height) in [("search",1280,778),("search-filter",940,620)] {
+                window.setContentSize(NSSize(width:width,height:height))
+                try await Task.sleep(for:.milliseconds(150))
+                try await runUI("const stage='\(stage)'\n" + code)
+                try await workspaceSnapshot(stage)
+            }
+            print("PASS: scoped search, matched identities and shared filter menu across four modules")
+            return false
+        case "todos":
+            let file = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:file,encoding:.utf8)
+            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778)] {
+                window.setContentSize(NSSize(width:width,height:height))
+                try await Task.sleep(for:.milliseconds(150))
+                try await runUI("const stage='\(stage)'\n" + code)
+                try await workspaceSnapshot(stage)
+                if stage == "todos" {
+                    let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
+                    let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
+                    guard Set(names) == ["日志管理助手","AI 工作台","网上留言簿"] else { throw VaultFailure.invalid }
+                }
+            }
+            print("PASS: todo editing, project folders, grouping, detail navigation and persistence")
+            return false
         case "materials":
             let fm = FileManager.default
             let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -536,13 +571,6 @@ extension App {
                   fm.fileExists(atPath:root.appendingPathComponent("博客").path),
                   fm.fileExists(atPath:root.appendingPathComponent("工作室").path) else { throw VaultFailure.invalid }
             try checkProjectDirectories(temp:temp,original:original)
-            func materialSnapshot(_ name:String) async throws {
-                let cfg = WKSnapshotConfiguration()
-                cfg.snapshotWidth = NSNumber(value:ui.frame.width / (window.screen?.backingScaleFactor ?? 1))
-                let image = try await ui.takeSnapshot(configuration:cfg)
-                let png = NSBitmapImageRep(data:image.tiffRepresentation!)!.representation(using:.png,properties:[:])!
-                try png.write(to:URL(fileURLWithPath:".build/materials-\(name).png"))
-            }
             do {
                 try files.importItems([.init(url:slides,move:true),.init(url:temp.appendingPathComponent("missing"),move:false)])
                 throw VaultFailure.invalid
@@ -575,7 +603,7 @@ extension App {
                     throw Error('batch staging')
                 """)
             try await Task.sleep(for:.milliseconds(200))
-            try await materialSnapshot("batch")
+            try await workspaceSnapshot("materials-batch")
             guard try files.entries().isEmpty else { throw VaultFailure.invalid }
             try await runUI("""
                 await $('#dialog').onsubmit({preventDefault(){}})
@@ -701,7 +729,7 @@ extension App {
             for width in [1290,940] {
                 window.setContentSize(NSSize(width:width,height:width==940 ? 620 : 836))
                 try await Task.sleep(for:.milliseconds(240))
-                try await materialSnapshot(String(width))
+                try await workspaceSnapshot("materials-"+String(width))
             }
             func rightClickFirst(_ title:String) async throws {
                 let code = "const r=$('.materialRow').getBoundingClientRect();return [r.left+75,r.top+r.height/2]"
@@ -768,7 +796,7 @@ extension App {
                 if(!$('.selectAllMaterials').indeterminate||$$('.materialRow input:checked').length!==2)
                     throw Error('mixed selection')
                 """)
-            try await materialSnapshot("selection")
+            try await workspaceSnapshot("materials-selection")
             try await runUI("""
                 $('.deleteSelected').click()
                 const hint=$('#dialog .hint').innerText
@@ -806,7 +834,7 @@ extension App {
                 const hovered=$('.materialRow.hovered')
                 if(!hovered||getComputedStyle(hovered).backgroundColor==='rgba(0, 0, 0, 0)')throw Error('no row hover after opening')
                 """)
-            try await materialSnapshot("hover")
+            try await workspaceSnapshot("materials-hover")
             try Data().write(to:files.folder.appendingPathComponent("长列表变更.pdf"))
             try await runUI("""
                 await $('.materials').refresh()
@@ -1518,9 +1546,7 @@ extension App {
             try await runUI("""
                 db.accountAutofill=false
                 await native('save',JSON.stringify(db))
-                let blocked=false
-                try{await native('fillLogin',webID,{origin:originURL,tab:lastTab(webID).id})}catch{blocked=true}
-                if(!blocked||loginSummary())throw Error('disabled fill')
+                if(!loginSummary()?.saved)throw Error('legacy preference disabled suggestions')
                 await run('details')
                 if(webID||!$('.accountDetail'))throw Error('return to details')
                 await run('open')
@@ -1528,8 +1554,11 @@ extension App {
             guard current === account else { throw VaultFailure.invalid }
             visit("signin-auto")
             try await expect("autofocus")
-            try await Task.sleep(for:.milliseconds(350))
-            guard suggestions == nil else { throw VaultFailure.invalid }
+            try await checkMenu("fillLogin",automatic:true)
+            guard let legacyMenu = suggestions else { throw VaultFailure.invalid }
+            clickWindow(legacyMenu.convert(NSPoint(x:70,y:25),to:nil))
+            try await expect("automatic suggestion chosen")
+            print("PASS: legacy disabled preference no longer blocks login suggestions or filling")
             visit("signin-both")
             try await expect("combined")
             try await runUI("""
@@ -1661,6 +1690,93 @@ extension App {
             times.sort()
             print("Native WebKit",web.bounds.size,"backing",web.convertToBacking(web.bounds).size,"scale",scale)
             print("Input to document title update ms, median",times[12],"p95",times[22])
+            return false
+        case "mail-sync":
+            func enterFixture(_ selector:String,_ value:String) async throws {
+                guard let web = current?.view.subviews.first as? WKWebView,
+                      web.url?.absoluteString.hasPrefix(testOrigin+"/signin") == true else { throw VaultFailure.invalid }
+                let _:Any? = try await withCheckedThrowingContinuation { continuation in
+                    web.callAsyncJavaScript("""
+                        const field=document.querySelector(selector)
+                        field.focus()
+                        field.value=value
+                        field.dispatchEvent(new Event('input',{bubbles:true}))
+                        """,arguments:["selector":selector,"value":value],in:nil,in:.page) { continuation.resume(with:$0) }
+                }
+            }
+            try await runUI("""
+                providers.Gmail=originURL+'/'
+                await addMailbox(providers.Gmail,'manual@example.com','previous-test')
+                """)
+            try await expect("signed out")
+            visit("inbox")
+            try await expect("Inbox - other@example.com - Gmail")
+            visit("signin")
+            try await expect("sign in")
+            try await enterFixture("input[type=email]","other@example.com")
+            visit("signin-other-account")
+            try await expect("another account")
+            try await checkMenu(nil,automatic:true)
+            try await enterFixture("input[type=password]","invalid-test")
+            try await expect("wrong credentials")
+            try await runUI("""
+                if(current().user!=='manual@example.com'||current().pass!=='previous-test')throw Error('passive title or failed login replaced credentials')
+                """)
+            try await enterFixture("input[type=password]","demo-test")
+            try await expect("other account password filled")
+            guard let inbox = current?.view else { throw VaultFailure.invalid }
+            let start = CACurrentMediaTime()
+            visit("inbox?slow")
+            for _ in 0..<300 {
+                if inbox.pageTitle == "Inbox - other@example.com - Gmail" { break }
+                try await Task.sleep(for:.milliseconds(10))
+            }
+            guard inbox.pageTitle == "Inbox - other@example.com - Gmail", inbox.loading else {
+                print("Expected the inbox title while the image was loading")
+                throw VaultFailure.invalid
+            }
+            let titled = CACurrentMediaTime()
+            try await runUI("""
+                await run('details')
+                for(let i=0;i<1200&&(busy||$('.selected b').textContent!=='other');i++)await new Promise(r=>setTimeout(r,10))
+                if(current().user!=='other@example.com'||current().pass||$('.selected b').textContent!=='other'||
+                   !$('.mailDetail').textContent.includes('other@example.com'))throw Error('inbox identity missing')
+                """)
+            let synced = CACurrentMediaTime()
+            print("Inbox title after",Int((titled-start)*1000),"ms, list and details after",Int((synced-start)*1000),"ms, loading:",inbox.loading)
+            guard inbox.loading, synced-titled < 1.5 else { throw VaultFailure.invalid }
+            try await runUI("""
+                await addMailbox(providers.Gmail,'placeholder@example.com')
+                """)
+            try await expect("signed out")
+            visit("signin-both")
+            try await expect("combined")
+            try await enterFixture("input[type=email]","other@example.com")
+            guard let combined = current?.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
+            _ = try await combined.evaluateJavaScript("document.querySelector('input[type=password]').focus()")
+            try await checkMenu(nil,automatic:true)
+            try await checkMenu(nil)
+            try await enterFixture("input[type=password]","mock-test")
+            try await runUI("if(current().user!=='placeholder@example.com')throw Error('login still pending')")
+            visit("inbox")
+            try await expect("Inbox - other@example.com - Gmail")
+            try await runUI("""
+                for(let i=0;i<50&&(busy||current().user!=='other@example.com');i++)await new Promise(r=>setTimeout(r,30))
+                if(current().user!=='other@example.com'||$('.selected b').textContent!=='other'||current().pass)throw Error('combined login identity')
+                const [saved,other]=JSON.parse(await native('load')).items
+                if(saved.id!==webID||saved.user!=='other@example.com'||saved.pass||other.pass||
+                   loginSummary().user!==saved.user||loginSummary().saved)throw Error('mail sync failed')
+                """)
+            visit("signin")
+            try await expect("sign in")
+            try await checkMenu("fillLogin",automatic:true)
+            visit("signin-other-account")
+            try await expect("another account")
+            try await checkMenu(nil,automatic:true)
+            visit("signin-password")
+            try await expect("password")
+            try await checkMenu(nil,automatic:true)
+            print("PASS: silent mailbox switch, no password prompts, username suggestion preserved")
             return false
         case "setup":
             try await runUI("await addMailbox(originURL+'/')")
@@ -1992,6 +2108,18 @@ extension App {
         let gmail = URL(string:"https://mail.google.com/")!
         let inbox = URL(string:"https://mail.google.com/mail/u/0/#inbox")!
         let outlook = OutlookEntry.inbox
+        precondition(MailIdentity.supportsSignIn(gmail))
+        precondition(!MailIdentity.supportsSignIn(site))
+        precondition(!MailIdentity.supportsSignIn(URL(string:"https://mail.google.com.example.org/")!))
+        let login = MailSignIn(), other = MailSignIn()
+        login.begin()
+        precondition(!other.finish(account:"new@gmail.com"))
+        precondition(!login.finish(account:"Alex Chen"))
+        precondition(login.finish(account:"new@gmail.com"))
+        precondition(!login.finish(account:"new@gmail.com"))
+        login.begin()
+        login.cancel()
+        precondition(!login.finish(account:"new@gmail.com"))
         precondition(LoginDestination.origin(home:gmail,page:URL(string:"https://accounts.google.com/signin")) != nil)
         for raw in ["https://accounts.google.com.evil.example/", "http://accounts.google.com/", "https://accounts.google.com:444/", "https://login.live.com/", "https://accounts.google.com@evil.example/"] {
             precondition(LoginDestination.origin(home:gmail,page:URL(string:raw)) == nil)
