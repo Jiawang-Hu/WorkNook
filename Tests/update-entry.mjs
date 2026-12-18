@@ -20,7 +20,7 @@ function fixture(){
   openDialog:(title,content,action)=>Object.assign(settings,{title,content,action}),
   document:{querySelector:selector=>fields[selector],addEventListener(){}}})
  for(const file of ['icons','app'])vm.runInContext(readFileSync(new URL(`../UI/${file}.js`,import.meta.url),'utf8'),ctx)
- vm.runInContext('db={items:[]};dialog=openDialog',ctx)
+ vm.runInContext('db={items:[]};appVersion="8.6.4";dialog=openDialog',ctx)
  const render=()=>vm.runInContext('sidebar()',ctx)
  const openSettings=()=>vm.runInContext('run("settings")',ctx)
  const click=()=>vm.runInContext('run("checkForUpdates")',ctx)
@@ -36,12 +36,14 @@ test('settings is always visible and contains a separate update button',async()=
   await openSettings()
   assert.equal(settings.title,'设置')
   assert.equal(settings.action,'saveSettings')
-  assert.match(settings.content,/id="accountAutofill" checked/)
+  assert.match(settings.content,/role="switch"[^>]*id="accountAutofill"[^>]*checked/)
+  assert.match(settings.content,/当前版本 <span class="settingsVersion">v8\.6\.4<\/span>/)
+  assert.match(settings.content,/data-act="close"[^>]*aria-label="关闭设置"/)
   assert.match(settings.content,/软件更新[\s\S]*<button type="button"[^>]*data-act="checkForUpdates"/)
  }
  vm.runInContext('db.accountAutofill=false',ctx)
  await openSettings()
- assert.doesNotMatch(settings.content,/id="accountAutofill" checked/)
+ assert.doesNotMatch(settings.content,/id="accountAutofill"[^>]*checked/)
 })
 
 test('settings shows update progress across reopening and allows retries after a failure',async()=>{

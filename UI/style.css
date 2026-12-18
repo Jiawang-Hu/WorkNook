@@ -268,19 +268,43 @@ textarea{resize:vertical;min-height:82px;max-height:185px;line-height:1.55}
 input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;flex:none;cursor:pointer}
 .tip,.hint,.loginHint{font-size:13px;line-height:1.65;color:var(--sub);overflow-wrap:anywhere}
 .hint{font-size:14px;margin:16px 0}
-.settingsUpdate{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
-.settingsUpdate .updateCheck{min-width:10em}
-.settingsUpdate .updateCheck:disabled{opacity:.72}
-@media(prefers-reduced-motion:no-preference){
- .updateCheck[aria-busy=true] .icon{animation:updateCheckSpin 1.15s linear infinite}
-}
-@keyframes updateCheckSpin{to{transform:rotate(1turn)}}
 .tip{padding:12px 14px;border-radius:12px;background:#fff2e5;color:#914612}
 .foot{margin-top:24px;gap:10px}
 .foot button:not(.primary,.danger,.cancel){gap:6px;min-height:34px;padding:0 .57em}
 .foot .red{margin-left:-.57em}
 .foot .reset{color:var(--sub);font-size:13px}
 .foot .primary,.foot .cancel,.foot .danger{min-width:80px}
+.settingsDialog{position:relative;width:590px;padding:27px 22px 25px;border-radius:24px;background:linear-gradient(135deg,#fffeff,#f9f8fc)}
+.settingsDialog h2{margin:0 13px 23px;font-size:25px}
+.settingsClose{position:absolute;top:23px;right:22px;color:var(--sub);border-radius:10px}
+.settingsPanel{padding:0 20px;border-radius:18px;background:#eff0fb}
+.settingsRow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:17px;padding:18px 0}
+.settingsRow+.settingsRow{border-top:1px solid #dadef4}
+.settingsIcon{display:grid;place-items:center;width:44px;height:44px;border-radius:11px;color:#504ae5;background:#e0e3fb}
+.settingsUpdate .settingsIcon{color:#5a65aa}
+.settingsCopy :is(label,h3){display:block;font-size:17px;font-weight:640;line-height:1.3}
+.settingsCopy label{cursor:pointer}
+.settingsCopy p{margin-top:4px;color:var(--sub);line-height:1.5}
+#settingsAutofillHint{max-width:24em}
+.settingsVersion{margin-inline-start:.35em;font-variant-numeric:tabular-nums}
+.settingsRow .settingsSwitch[type=checkbox]{position:relative;appearance:none;width:48px;height:27px;border-radius:99px;background:#a6afc9;transition:background-color .15s}
+.settingsSwitch::before{position:absolute;top:3px;left:3px;width:21px;height:21px;border-radius:50%;background:white;content:"";transition:transform .15s}
+.settingsRow .settingsSwitch:checked{background:var(--blue)}
+.settingsSwitch:checked::before{transform:translateX(21px)}
+.settingsSwitch:focus-visible{outline:2px solid #686cff;outline-offset:3px}
+.settingsDialog .foot{margin-top:34px}
+.settingsDialog :is(.outline,.foot button){min-width:96px;border-radius:11px}
+.settingsDialog :is(.outline,.cancel){border:1px solid #c6cce4;background:#f5f6fd}
+.settingsDialog :is(.outline,.cancel):hover:not(:disabled){background:#e9edff}
+.settingsUpdate .updateCheck{min-width:108px;padding-inline:12px}
+.settingsUpdate .updateCheck:disabled{opacity:.72}
+@media(prefers-reduced-motion:no-preference){
+ .settingsUpdate:has(.updateCheck[aria-busy=true]) .icon{animation:updateCheckSpin 1.15s linear infinite}
+}
+@media(prefers-reduced-motion:reduce){
+ .settingsRow .settingsSwitch,.settingsSwitch::before{transition:none}
+}
+@keyframes updateCheckSpin{to{transform:rotate(1turn)}}
 .providers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:22px}
 .provider{justify-content:flex-start;gap:9px;padding:0 10px;height:54px;border-radius:14px;background:#fff;border:1px solid #dfe6f7;font-weight:540;white-space:nowrap;box-shadow:0 2px 5px #1b36a505}
 .provider:hover:not(:disabled),.platformTile:hover:not(:disabled){border-color:#abb7ff;background:#f5f6ff}

@@ -68,7 +68,7 @@ function mailLabel(r){
  const title=alias||handle||service
  return {title,subtitle,alias,account,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
 }
-let db,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
+let db,appVersion,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
 const items=()=>db.items.filter(r=>r.type===section)
 const current=()=>items().find(r=>r.id===selection[section])
 const report=e=>notify(e.message||'操作未完成',true)
@@ -143,7 +143,8 @@ async function init(){
    delete item.engine
    delete item.restore
   }
-  const recent=await native('recentPages')
+  const [recent,version]=await Promise.all([native('recentPages'),native('appVersion').catch(()=>null)])
+  appVersion=version
   selection.mail=recent.lastMail
   selection.account=recent.lastAccount
   const restored=restoreTabs(recent)
@@ -644,11 +645,11 @@ function dismiss(resume=true){
  formItem=null
  if(resume&&db)resumeBrowser()
 }
-function dialog(title,content,action,label,extra=''){
+function dialog(title,content,action,label,extra='',className=''){
  hideBrowser()
  conceal()
  $('#root').inert=true
- $('#overlay').innerHTML=`<div class="shade"><form class="dialog" id="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+ $('#overlay').innerHTML=`<div class="shade"><form class="dialog${className?' '+esc(className):''}" id="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
   <h2>${esc(title)}</h2>${content}
   <div class="foot">${extra}<div class="spacer"></div><button type="button" class="cancel" data-act="close">取消</button><button class="${action.startsWith('delete')?'danger':'primary'}" type="submit">${label}</button></div></form></div>`
  $('#dialog').onsubmit=e=>{e.preventDefault();run(action).catch(report)}
@@ -889,12 +890,25 @@ async function run(action,el){
    finally{setCheckingUpdate(false)}
    break
   case 'settings':
-   dialog('设置',`<label class="row"><input type="checkbox" id="accountAutofill" ${db.accountAutofill===false?'':'checked'}>在登录框显示当前账号的填充建议</label>
-    <p class="hint">仅在保存网址的同源页面显示。选择账号后才会填入，由你提交登录。</p>
-    <section class="settingsUpdate" aria-labelledby="settingsUpdateTitle">
-     <h3 id="settingsUpdateTitle">软件更新</h3>
-     <button type="button" class="outline updateCheck" data-act="checkForUpdates" aria-busy="${checkingUpdate}" ${checkingUpdate?'disabled':''}>${icon('refresh',18)}<span>${updateCheckLabel()}</span></button>
-    </section>`,'saveSettings','保存')
+   dialog('设置',`${button('close','close','关闭设置','settingsClose',20)}
+    <div class="settingsPanel">
+     <div class="settingsRow">
+      <span class="settingsIcon">${icon('key',24)}</span>
+      <div class="settingsCopy">
+       <label for="accountAutofill">登录填充建议</label>
+       <p id="settingsAutofillHint">仅在已保存网址的同源页面显示。选择账号后自动填入，由你提交登录。</p>
+      </div>
+      <input type="checkbox" role="switch" class="settingsSwitch" id="accountAutofill" aria-describedby="settingsAutofillHint" ${db.accountAutofill===false?'':'checked'}>
+     </div>
+     <section class="settingsRow settingsUpdate" aria-labelledby="settingsUpdateTitle">
+      <span class="settingsIcon">${icon('refresh',24)}</span>
+      <div class="settingsCopy">
+       <h3 id="settingsUpdateTitle">软件更新</h3>
+       <p>当前版本 <span class="settingsVersion">${appVersion?'v'+esc(appVersion):'未知'}</span></p>
+      </div>
+      <button type="button" class="outline updateCheck" data-act="checkForUpdates" aria-busy="${checkingUpdate}" ${checkingUpdate?'disabled':''}><span>${updateCheckLabel()}</span></button>
+     </section>
+    </div>`,'saveSettings','保存','','settingsDialog')
    $('#accountAutofill').focus()
    break
   case 'saveSettings':{

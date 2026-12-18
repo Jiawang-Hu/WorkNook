@@ -23,8 +23,12 @@ if(stage==='start'){
  assert(!db.items.length&&!$('.item')&&!$('#dialog'),'retired example does not appear even with the old setting enabled')
  assert($('.sidebar .settings')&&!('idle' in db)&&!('onLaunch' in db),'settings is available in an empty workspace')
  act('settings')
- assert($('#accountAutofill').checked&&$('#dialog [data-act=checkForUpdates]')?.type==='button','settings offers manual updates separately from saving')
- act('close')
+ assert($('#accountAutofill').checked&&$('#accountAutofill').getAttribute('role')==='switch'&&
+  $('#dialog [data-act=checkForUpdates]')?.type==='button','settings offers manual updates separately from saving')
+ const version=await native('appVersion')
+ assert(/^\d+\.\d+\.\d+$/.test(version)&&$('.settingsVersion')?.textContent==='v'+version,'settings shows the installed bundle version')
+ click('.settingsClose')
+ assert(!$('#dialog'),'settings closes from its title area')
 }
 if(stage==='compact'){
  await provider('custom')

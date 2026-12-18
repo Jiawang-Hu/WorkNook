@@ -688,6 +688,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                        "mail":recentMail,"account":recentSites["account"] ?? "",
                        "project":recentSites["project"] ?? "","open":openSites] as [String:Any],nil)
                 return
+            case "appVersion":
+                reply(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,nil)
+                return
             case "selectMail":
                 if UUID(uuidString:value) != nil && UserDefaults.standard.string(forKey:"lastMail") != value {
                     UserDefaults.standard.set(value,forKey:"lastMail")
