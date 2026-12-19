@@ -3,6 +3,8 @@ const paths = {
  code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18',
  bot:'M5 6h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V8q0-2 2-2ZM12 6V2H9M1 12h2m18 0h2M8 11v1m8-1v1m-6 4h4',
  folder:'M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 9h20',
+ folderAdd:'M22 10V8q0-2-2-2h-8L9 3H4Q2 3 2 5v13q0 2 2 2h9M18 12v8m-4-4h8',
+ transfer:'M15 19H4q-2 0-2-2V5q0-2 2-2h5l3 3h6q2 0 2 2v3m-7 5h9m-4-4 4 4-4 4',
  qr:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM6.5 6.5h.01m11 0h.01m-11 11h.01M14 14h3v3h4m0-3v.01M14 17v4h3m4 0h.01',
  mail:'M4 4.5h16q2 0 2 2v11q0 2-2 2H4q-2 0-2-2v-11q0-2 2-2ZM2.5 6l9.5 7 9.5-7',
  account:'M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM3 22a9 8 0 0 1 18 0',
@@ -67,8 +69,62 @@ const logoMap={
  stripe:['linear-gradient(135deg,#774bff,#6633f4)','<path fill="white" d="M34 12q-5-2-10-2-11 0-11 9c0 10 14 8 14 12 0 3-8 2-14-1v7q6 2 11 2 12 0 12-9c0-10-14-8-14-12 0-3 8-2 12 1Z"/>'],
  linear:['#6066dc','<circle cx="24" cy="24" r="16" fill="white"/><path stroke="#6066dc" stroke-width="2" d="m6 15 27 27M5 22l21 21M5 29l15 15"/>'],
 }
-const projectIcons=['<path fill="white" d="M5 35 18 12l5 9-8 14Zm13 0 12-22 13 22Z"/>','<path fill="white" d="M24 5 29 19 43 24 29 29 24 43 19 29 5 24 19 19Z"/>','<path fill="none" stroke="white" stroke-width="3.5" d="M9 24 24 9l15 15-15 15ZM9 15 24 30 39 15"/>','<circle cx="24" cy="24" r="13" fill="none" stroke="white" stroke-width="6"/>']
 const palette=['#7860ed','#349bb2','#5082ef','#d2774f','#d35b84','#429476']
+const projectColors=[...palette,'#5067b7','#278c80','#b465d3','#b78332','#b84e54','#486c91']
+const projectIcons=[
+ '<path fill="white" d="M5 35 18 12l5 9-8 14Zm13 0 12-22 13 22Z"/>',
+ '<path fill="white" d="M24 5 29 19 43 24 29 29 24 43 19 29 5 24 19 19Z"/>',
+ '<path fill="none" stroke="white" stroke-width="3.5" d="M9 24 24 9l15 15-15 15ZM9 15 24 30 39 15"/>',
+ '<circle cx="24" cy="24" r="13" fill="none" stroke="white" stroke-width="6"/>',
+ ...[
+  'M3 4h18v16H3ZM3 9h18M6 6.5h.01M9 6.5h.01', // browser
+  'M3 19a9 9 0 0 1 18 0ZM12 19l5-7', // gauge
+  paths.code,paths.office,paths.globe,'M13 2 4 14h7l-1 8 10-12h-7Z', // lightning
+  paths.bot,paths.shield,paths.folder,paths.settings,paths.tag,
+  'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z', // grid
+  'M4 4v17M4 5q4-3 8 0t8 0v10q-4 3-8 0t-8 0', // flag
+  'M4 5h16v12H9l-5 4Z', // conversation
+  'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0ZM4 6v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0', // database
+  paths.activity,paths.home,paths.key,paths.mail,
+  'M3 7h4l2-3h6l2 3h4v13H3ZM16 13.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z', // camera
+  'M12 2 21 7v10l-9 5-9-5V7Zm0 10 9-5M12 12 3 7m9 5v10', // cube
+  'M4 20V4m0 16h16M8 16v-4m5 4V8m5 8V5', // chart
+  paths.note,paths.clock,paths.account,paths.search,
+  'M3 12h18M12 3v18M5.6 5.6l12.8 12.8m0-12.8L5.6 18.4' // asterisk
+ ].map(d=>`<path d="${d}" transform="translate(6 6) scale(1.5)" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`)
+]
+const validProjectIcon=index=>Number.isSafeInteger(index)&&index>=0
+function assignProjectIcons(projects){
+ const used=new Set(),pending=[]
+ for(const project of projects){
+  if(validProjectIcon(project.iconIndex)&&!used.has(project.iconIndex))used.add(project.iconIndex)
+  else pending.push(project)
+ }
+ // Reserve the original colors where possible before filling the unused slots.
+ const remaining=[]
+ for(const project of pending){
+  const index=project.color
+  if(!validProjectIcon(project.iconIndex)&&validProjectIcon(index)&&index<palette.length&&!used.has(index)){
+   project.iconIndex=index
+   used.add(index)
+  }else remaining.push(project)
+ }
+ let index=0
+ for(const project of remaining){
+  while(used.has(index))index++
+  project.iconIndex=index
+  used.add(index)
+ }
+}
+function projectAppearance(r){
+ const index=validProjectIcon(r.iconIndex)?r.iconIndex:validProjectIcon(r.color)?r.color:0
+ const cycle=Math.floor(index/projectIcons.length)
+ const glyphIndex=index%projectIcons.length
+ const bg=projectColors[(glyphIndex+cycle)%projectColors.length]
+ const glyph=cycle<projectColors.length?projectIcons[glyphIndex]:
+  `<text x="24" y="25" dominant-baseline="middle" text-anchor="middle" fill="white" font-size="16" font-weight="650">${index+1}</text>`
+ return [bg,glyph]
+}
 function initialColor(name){
  let hash=0
  for(const char of name)hash=(Math.imul(hash,31)+char.codePointAt(0))>>>0
@@ -81,7 +137,7 @@ function logo(r,size=42){
   k=({'mail.qq.com':'qqmail','mail.google.com':'gmail','outlook.live.com':'outlook',
       'outlook.office.com':'microsoft 365','www.icloud.com':'icloud'})[host]||'mail'
  }
- let [bg,g]=r.type==='project'?[palette[r.color||0],projectIcons[(r.color||0)%4]]:logoMap[k]||[initialColor(r.name),null]
+ let [bg,g]=r.type==='project'?projectAppearance(r):logoMap[k]||[initialColor(r.name),null]
  if(r.type==='mail'&&['outlook','gmail','microsoft 365','icloud'].includes(k)){
   bg='transparent'
   g=`<g transform="translate(-6 -6) scale(1.25)">${g}</g>`

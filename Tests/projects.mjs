@@ -46,6 +46,47 @@ test('empty groups stay accessible while browsing and disappear in search',()=>{
  assert.deepEqual(ids(projectGroups(rows,'周记','公司')),[])
 })
 
+test('subprojects stay beneath a stable parent key and search reveals their branch',()=>{
+ const parent={...rows[0],id:'new-browser-id',materialFolder:'a'}
+ const portal={type:'project',id:'portal',parentKey:'a',name:'门户端',user:'公司',url:'https://portal.example.com/'}
+ const ops={type:'project',id:'ops',parentKey:'a',name:'运营端',user:'公司'}
+ const projects=[portal,rows[1],parent,ops,rows[2]]
+ const groups=projectGroups(projects)
+ assert.deepEqual(ids(groups),[['b'],['new-browser-id','portal','ops','c']])
+ assert.deepEqual(ids(projectGroups(projects,'portal.example.com')),[['new-browser-id','portal']])
+ assert.deepEqual(ids(projectGroups(projects,'博客','公司')),[['new-browser-id','portal','ops']])
+ assert.deepEqual(ids(projectGroups(projects,'门户','个人')),[])
+ const html=projectList(groups,'portal',false)
+ assert.match(html,/data-act="toggleProject"[^>]*data-id="a" aria-expanded="true"/)
+ assert.match(html,/class="projectChildren"[^>]*>[\s\S]*门户端[\s\S]*运营端/)
+ assert.match(html,/公司项目<\/strong><span class="projectCount">2<\/span>/)
+ vm.runInContext('collapsedProjects.add("a")',ctx)
+ assert.match(projectList(groups,'portal',false),/class="projectChildren" hidden/)
+ assert.doesNotMatch(projectList(groups,'portal',true),/class="projectChildren" hidden/)
+ vm.runInContext('collapsedProjects.clear()',ctx)
+ assert.match(projectInputs(portal,'公司',parent),/公司项目 \/ 博客/)
+ assert.doesNotMatch(projectInputs(portal,'公司',parent),/name="owner"/)
+})
+
+test('project icons migrate old duplicates and stay unique when projects are added, edited or removed',()=>{
+ const projects=Array.from({length:500},(_,i)=>({type:'project',id:String(i),name:'项目 '+i,color:i%6}))
+ projects[10].iconIndex=16
+ projects[11].iconIndex=16
+ ctx.assignProjectIcons(projects)
+ assert.equal(projects[10].iconIndex,16)
+ assert.equal(new Set(projects.map(p=>p.iconIndex)).size,projects.length)
+ assert.equal(new Set(projects.map(p=>ctx.logo(p,32))).size,projects.length)
+ assert.equal(new Set(projects.slice(0,30).map(p=>ctx.projectAppearance(p)[1])).size,30)
+ const retained=projects.slice(1)
+ const original=retained.map(p=>p.iconIndex)
+ retained[0].id='new-id'
+ retained[0].name='改名'
+ retained.push({type:'project',id:'new',name:'新项目',color:0})
+ ctx.assignProjectIcons(retained)
+ assert.deepEqual(retained.slice(0,-1).map(p=>p.iconIndex),original)
+ assert.equal(new Set(retained.map(p=>ctx.logo(p,32))).size,retained.length)
+})
+
 test('details show the full address, escape text and omit missing optional fields',()=>{
  const r={...rows[0],name:'<img src=x>',note:'</textarea><b>项目</b>'}
  const html=projectDetail(r)

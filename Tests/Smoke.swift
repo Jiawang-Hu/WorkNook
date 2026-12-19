@@ -521,7 +521,7 @@ extension App {
         case "todos":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
-            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778)] {
+            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778),("todo-project-owner",940,620),("todo-project-tree",1280,778),("todo-bulk-menu",1280,778),("todo-bulk-transfer",940,620),("todo-bulk-finish",1280,778),("todo-picker-match",940,620),("todo-unlinked-menu",940,620),("todo-status-row-menu",1280,778),("todo-unlinked-delete",940,620),("todo-project-cascade",940,620),("todo-project-cascade-finish",1280,778)] {
                 window.setContentSize(NSSize(width:width,height:height))
                 try await Task.sleep(for:.milliseconds(150))
                 try await runUI("const stage='\(stage)'\n" + code)
@@ -530,6 +530,13 @@ extension App {
                     let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
                     let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
                     guard Set(names) == ["日志管理助手","AI 工作台","网上留言簿"] else { throw VaultFailure.invalid }
+                }
+                if stage == "todo-project-cascade-finish" {
+                    let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
+                    let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
+                    let trashed = try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("test-trash").path)
+                    guard Set(names).isDisjoint(with:["待移除父项目","待移除子项目甲","待移除子项目乙"]),
+                          names.contains("运营端"),names.contains("门户端"),trashed.count == 4 else { throw VaultFailure.invalid }
                 }
             }
             print("PASS: todo editing, project folders, grouping, detail navigation and persistence")

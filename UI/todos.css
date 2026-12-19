@@ -21,6 +21,9 @@
 .todoGroup .groupToggle{min-width:0;gap:.56em}
 .todoGroup .groupToggle .logo{margin-left:0}
 .todoGroup .groupToggle .projectCount{flex:none}
+.todoGroup .groupLine .ib[data-act=rowMore][aria-expanded=true]{background:#d2d9ff;color:#2936e6}
+#rowMenu.todoGroupMenu{width:174px}
+#rowMenu.todoGroupMenu [data-option=transfer] .icon{color:var(--accent)}
 .todoGroup .todoStateIcon{width:1.45em;height:1.45em;color:var(--sub)}
 .todoGroup .todoStateIcon.doing{color:#3a48ed}
 .todoGroup .todoStateIcon.done{color:#13935b}
@@ -28,6 +31,7 @@
 .todoRows{padding-left:1.6em}
 .todoRows .item{min-height:calc(var(--row) - 6px);padding:.4em .65em;gap:.5em;border-radius:clamp(11px,1vw,16px)}
 .todoRows .item.withProject{min-height:var(--row);gap:.7em}
+.todoRows .actionRow .item{padding-right:2.8em}
 .todoRows .truncate b{font-size:1em;font-weight:560}
 .todoBadge{display:inline-flex;gap:.35em;padding:.2em .56em;font-size:.82em;font-weight:550;white-space:nowrap;border-radius:99px;background:#e7ebf7;color:#465470}
 .todoBadge:before{content:"";width:.52em;height:.52em;border-radius:50%;background:#667294}
@@ -50,6 +54,8 @@
 .todoEditor .field{padding:.95em 0}
 .todoEditor .foot{margin-top:8px}
 .todoEditor .foot .primary{min-width:114px}
+.todoGroupHint{margin-bottom:1em;overflow-wrap:anywhere}
+.dialog.todoTransfer{overflow:visible}
 .todoAssignment,.todoEditor .field:has(textarea){align-items:flex-start}
 .todoAssignment .label,.todoEditor label[for=todoNote]{padding-top:.45em}
 #todoName,.todoPicker,#todoNote{min-width:0;flex:1;background:#ffffff70;border:1px solid #c1c9f9;border-radius:.72em;box-shadow:0 2px 4px #3b42a609}
@@ -60,10 +66,15 @@
 #todoPickerButton{flex:none;gap:.24em;margin-right:4px;padding:.38em .55em .38em .8em;border-radius:.55em;color:#373be0;background:#e9ebff;font-size:.88em;font-weight:600}
 #todoPickerButton:hover,#todoPickerButton[aria-expanded=true]{background:#dfe2ff}
 #todoPickerButton[aria-expanded=true] svg{transform:rotate(180deg)}
+.todoOwner{display:flex;align-items:center;gap:.65em;margin-top:.5em;font-size:.9em}
+.todoOwner>span{color:var(--sub);white-space:nowrap}
+.todoOwner .ownerChoices{flex:1;min-width:0;height:2.35em;margin:0;padding:2px;border-radius:99px}
+.todoOwner .ownerChoices span{border-radius:99px}
+.todoOwner .ownerChoices input:checked+span{background:#dfe2ff;color:var(--accent);box-shadow:none}
 #todoProjectMenu{position:absolute;top:calc(100% + 7px);left:-1px;right:-1px;z-index:2;padding:5px;max-height:192px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid #d1d7f7;border-radius:15px;background:linear-gradient(130deg,#fff,#f8f8ff);box-shadow:0 8px 24px #24369624,0 2px 5px #38479812;-webkit-user-select:none;user-select:none}
 #todoProjectMenu [role=option]{display:flex;align-items:center;gap:.85em;padding:.34em 1em;min-height:34px;cursor:pointer;border-radius:10px;font-weight:510}
-#todoProjectMenu [role=option]:first-child{position:relative;margin-bottom:6px}
-#todoProjectMenu [role=option]:first-child:after{content:"";position:absolute;inset:auto 10px -3px;height:1px;background:var(--line)}
+#todoProjectMenu [data-key=""]{position:relative;margin-bottom:6px}
+#todoProjectMenu [data-key=""]:after{content:"";position:absolute;inset:auto 10px -3px;height:1px;background:var(--line)}
 #todoProjectMenu span:not(.logo){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #todoProjectMenu [role=option]>.icon{color:#52639a}
 #todoProjectMenu .choiceCheck{margin-left:auto;visibility:hidden;color:var(--accent)}

@@ -719,13 +719,21 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     window.restoreWorkspaceInput()
                 }
             case "save":
-                let removed = try (data["removeProject"] as? String).map { try vault.projectFiles($0) }
-                if let removed, importingProjects.contains(removed.directory.key) { throw ProjectFiles.Failure.copying }
-                try removed?.validateRemoval(from:value)
+                let removalIDs = data["removeProjects"] as? [String] ?? (data["removeProject"] as? String).map { [$0] } ?? []
+                guard Set(removalIDs).count == removalIDs.count else { throw ProjectFiles.Failure.unavailable }
+                let removed = try removalIDs.map { try vault.projectFiles($0) }
+                for project in removed {
+                    if importingProjects.contains(project.directory.key) { throw ProjectFiles.Failure.copying }
+                    try project.validateRemoval(from:value)
+                }
                 try saveLibrary(value)
-                if let removed {
-                    do { try removed.trashFolder() }
-                    catch { send("materialError",["message":"项目已移除，资料文件夹未能移到废纸篓，仍保留在 " + removed.folder.path]) }
+                var remaining:[String] = []
+                for project in removed {
+                    do { try project.trashFolder() }
+                    catch { remaining.append(project.folder.path) }
+                }
+                if !remaining.isEmpty {
+                    send("materialError",["message":"项目已移除，部分资料文件夹未能移到废纸篓，仍保留在 " + remaining.joined(separator:"、")])
                 }
             case "materialTarget":
                 if let rect = data["rect"] as? [CGFloat], rect.count == 4, current == nil {

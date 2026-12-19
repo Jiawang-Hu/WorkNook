@@ -16,6 +16,21 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
 .projectTitle{min-width:0;flex:1}
 .projectTitle h1{-webkit-line-clamp:2;font-size:clamp(24px,2vw,34px)}
 .ownerLabel{display:flex;align-items:center;gap:.4em;margin-top:.35em;font-weight:500}
+.ownerLabel span{min-width:0;overflow-wrap:anywhere}
+.projectBranch .actionRow .projectBranchToggle{left:-1.65em;right:auto;width:1.5em;color:var(--sub)}
+.projectBranch .actionRow .projectBranchToggle[aria-expanded=true]:not(:hover){background:none}
+.projectBranchToggle[aria-expanded=false] .icon{transform:rotate(-90deg)}
+.projectChildren{position:relative;margin-left:.45em;padding-left:1.15em}
+.projectChildren>.actionRow{position:relative}
+.projectChildren>.actionRow:before{content:"";position:absolute;left:-1.15em;top:0;bottom:0;border-left:1px solid #c8d1ea;pointer-events:none}
+.projectChildren>.actionRow:after{content:"";position:absolute;left:-1.15em;top:50%;width:.85em;border-bottom:1px solid #c8d1ea;pointer-events:none}
+.projectChildren>.actionRow:last-child:before{bottom:50%;border-bottom-left-radius:4px}
+.projectChildren .item{min-height:3.7em}
+.projectChildren .logo{width:26px;height:26px}
+.parentProjectName{display:flex;align-items:center;gap:.5em;margin-top:7px;padding:10px 13px;border:1px solid #dbe2f4;border-radius:12px;background:#edf1fc;color:var(--sub);overflow-wrap:anywhere}
+.parentProjectName span{min-width:0}
+.projectRemoveChildren{gap:.6em;padding:.8em 1em;border-radius:10px;background:#e9edfa;color:var(--navy);font-size:14px;font-weight:550;cursor:pointer}
+.childRemovalNotice{margin-top:.6em}
 .projectOverview .actions{margin:0;gap:.75em}
 .projectDetail :is(.actions button,.addMaterials){min-width:0;min-height:36px;height:2.6em;padding:0 1.1em;border-radius:.83em;font-size:1em}
 .projectDetail .outline{border:1px solid #c8d4ff;background:#ffffff5c;box-shadow:0 2px 4px #3249bc13;color:var(--navy)}

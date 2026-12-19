@@ -35,9 +35,52 @@ test('only projects match, unique names are reused and duplicate names require a
  const project=ctx.resolveTodoProject('文档','')
  assert.equal(project.type,'project')
  assert.equal(project.user,'个人')
+ assert.equal(ctx.resolveTodoProject('公司新项目','','公司').user,'公司')
+ assert.equal(ctx.resolveTodoProject('api','','个人'),projects[2])
  assert.notEqual(project.id,'account')
  assert.equal(library.items.length,4)
  assert.doesNotMatch(ctx.todoProjectOptions(),/dummy|文档/)
+})
+
+test('the picker filters partial names, paths and domains without resolving a partial name automatically',()=>{
+ const {ctx,projects}=fixture()
+ const child={type:'project',id:'portal',name:'门户端',parentKey:'work',user:'公司',url:'https://portal.example.test/'}
+ projects.push(child)
+ const labels=ctx.todoProjectLabels(projects)
+ const matches=query=>Array.from(ctx.todoPickerMatches([null,...projects],labels,query),p=>p?.id)
+ assert.deepEqual(matches('博客'),['personal','work-new','portal'])
+ assert.deepEqual(matches('门户'),['portal'])
+ assert.deepEqual(matches('portal.example'),['portal'])
+ assert.deepEqual(matches('不存在'),[])
+ assert.deepEqual(matches(''),[undefined,'personal','work-new','api','portal'])
+ assert.equal(ctx.resolveTodoProject('AP','').name,'AP')
+})
+
+test('unlinked group actions include missing legacy associations and status rows have individual menus',async()=>{
+ const {ctx,library,fields,writes}=fixture()
+ library.todos=[
+  {id:'pending',name:'未关联',projectKey:'',status:'pending'},
+  {id:'missing',name:'旧项目',projectKey:'missing',status:'done'},
+  {id:'legacy',name:'旧待办',status:'doing'},
+  {id:'linked',name:'关联',projectKey:'api',status:'pending'}
+ ]
+ const before=structuredClone(library)
+ const labels=ctx.todoProjectLabels(library.items.filter(p=>p.type==='project'))
+ const unlinked=ctx.todoGroups(library.todos,labels,'','','','project').groups.find(g=>g.id==='')
+ assert.match(ctx.todoListGroup(unlinked,false,false),/data-id=""[^>]*data-menu="todoGroup"/)
+ const statuses=ctx.todoGroups(library.todos,labels,'','','','status')
+ const html=ctx.todoListGroup(statuses.groups[0],true,false)
+ assert.equal((html.match(/data-act="rowMore"/g)||[]).length,2)
+ assert.doesNotMatch(html,/data-menu="todoGroup"/)
+ fields['#dialog.todoTransfer']={dataset:{sourceKey:''},elements:{}}
+ fields['#todoProject']={value:'API',dataset:{key:'api'}}
+ await ctx.transferProjectTodos()
+ assert.deepEqual(JSON.parse(writes[0].value).todos.map(t=>t.projectKey),['api','api','api','api'])
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(db)',ctx)),before)
+ fields['#dialog']={dataset:{sourceKey:''}}
+ await ctx.removeProjectTodos()
+ assert.deepEqual(JSON.parse(writes[1].value).todos.map(t=>t.id),['linked'])
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(db)',ctx)),before)
 })
 
 test('duplicate projects stay separate across status filters and project removal',()=>{
@@ -113,7 +156,7 @@ test('tasks are ordered by status within projects and kept together by project w
 test('failed save rolls back both the task and its project on a legacy library',async()=>{
  const {ctx,library,fields,writes}=fixture()
  const before=structuredClone(library)
- fields['#dialog.todoEditor']={dataset:{id:''},elements:{status:{value:'doing'}}}
+ fields['#dialog.todoEditor']={dataset:{id:''},elements:{status:{value:'doing'},owner:{value:'公司'}}}
  fields['#todoName']={value:'任务'}
  fields['#todoNote']={value:'说明'}
  fields['#todoProject']={value:'新项目',dataset:{key:''}}
@@ -122,8 +165,41 @@ test('failed save rolls back both the task and its project on a legacy library',
  const payload=JSON.parse(writes[0].value)
  assert.equal(payload.todos[0].projectKey,payload.items[0].id)
  assert.equal(payload.items[0].name,'新项目')
+ assert.equal(payload.items[0].user,'公司')
  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(db)',ctx)),before)
  assert.equal(fields['#todoNote'].value,'说明')
+})
+
+test('bulk transfer and removal include every status of the exact project and roll back together',async()=>{
+ const {ctx,library,fields,writes}=fixture()
+ const child={type:'project',id:'portal',name:'门户端',parentKey:'work',user:'公司'}
+ library.items.push(child)
+ library.todos=[
+  {id:'pending',name:'待办',projectKey:'work',status:'pending'},
+  {id:'done',name:'完成',projectKey:'work',status:'done'},
+  {id:'child',name:'门户',projectKey:'portal',status:'doing'},
+  {id:'personal',name:'个人',projectKey:'personal',status:'pending'}
+ ]
+ const before=structuredClone(library)
+ assert.equal(ctx.todoProjectLabels(library.items.filter(p=>p.type==='project')).get('portal'),'博客 / 门户端')
+ fields['#dialog.todoTransfer']={dataset:{sourceKey:'work'},elements:{owner:{value:'公司'}}}
+ fields['#todoProject']={value:'新目标',dataset:{key:''}}
+ await ctx.transferProjectTodos()
+ const transferred=JSON.parse(writes[0].value)
+ const target=transferred.items[0]
+ assert.equal(target.user,'公司')
+ assert.deepEqual(transferred.todos.map(t=>t.projectKey),[target.id,target.id,'portal','personal'])
+ assert.deepEqual(transferred.todos.map(t=>t.status),['pending','done','doing','pending'])
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(db)',ctx)),before)
+ fields['#todoProject']={value:'博客',dataset:{key:'work'}}
+ await ctx.transferProjectTodos()
+ assert.equal(writes.length,1)
+ fields['#dialog']={dataset:{sourceKey:'work'}}
+ await ctx.removeProjectTodos()
+ const removed=JSON.parse(writes[1].value)
+ assert.deepEqual(removed.todos.map(t=>t.id),['child','personal'])
+ assert.deepEqual(removed.items,before.items)
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(db)',ctx)),before)
 })
 
 test('detail status changes roll back the stored status and the selected capsule on a failed save',async()=>{

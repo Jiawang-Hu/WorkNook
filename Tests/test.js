@@ -246,6 +246,280 @@ if(stage==='todo-finish'){
  await init()
  assert(items().length===5&&items().filter(t=>t.status==='done').length===2,'reopen saved library')
 }
+if(stage==='todo-project-owner'){
+ act('new')
+ $('#todoName').value='评测平台任务'
+ const input=$('#todoProject')
+ input.value='评测平台 MedUniBench'
+ input.dispatchEvent(new Event('input'))
+ assert(!$('.todoOwner').hidden,'show owner for new project')
+ click('.todoOwner [value=公司]')
+ assert($('#dialog').elements.owner.value==='公司','select company owner')
+ assert($('#dialog').scrollHeight===$('#dialog').clientHeight,'new owner fits compact dialog')
+}
+if(stage==='todo-project-tree'){
+ await submitForm()
+ const parent=todoProject(current().projectKey)
+ assert(parent.name==='评测平台 MedUniBench'&&parent.user==='公司','todo creates company project')
+ act('edit')
+ assert($('.todoOwner').hidden,'existing project inherits owner')
+ $('#todoProject').value='编辑时的新项目'
+ $('#todoProject').dispatchEvent(new Event('input'))
+ assert(!$('.todoOwner').hidden,'editing can create a new project')
+ click('.todoOwner [value=公司]')
+ await submitForm()
+ const editedProject=todoProject(current().projectKey)
+ assert(editedProject.name==='编辑时的新项目'&&editedProject.user==='公司','editing creates company project')
+ act('edit')
+ click('#todoPickerButton')
+ click('#todoProjectMenu [data-key="'+projectKey(parent)+'"]')
+ assert($('.todoOwner').hidden,'existing project hides owner picker')
+ await submitForm()
+ act('todoProject')
+ await wait()
+ const parentRow=()=>$('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
+ const addChild=async(name,url)=>{
+  parentRow().click()
+  click('#rowMenu [data-option=addChild]')
+  assert($('.parentProjectName').textContent.includes(parent.name)&&!$('[name=owner]'),'child inherits parent owner')
+  $('#name').value=name
+  $('#url').value=url
+  await submitForm()
+  assert(current().name===name&&current().parentKey===projectKey(parent)&&current().user==='公司','create '+name)
+  return current()
+ }
+ const portal=await addChild('门户端','portal.example.test')
+ const ops=await addChild('运营端','ops.example.test')
+ const toggle=$('.projectBranchToggle')
+ assert($('.projectChildren').contains($('.selected'))&&$('.ownerLabel').textContent.includes(parent.name),'nested detail and breadcrumb')
+ assert($$('.projectChildren .item').length===2&&$('.projectGroup:last-child .projectCount').textContent===String(todoProjects().filter(p=>!p.parentKey&&p.user==='公司').length),'count top-level projects')
+ toggle.click()
+ assert($('.projectChildren').hidden&&!listed().includes(portal)&&!listed().includes(ops),'collapse excludes children from keyboard navigation')
+ $('#q').value='portal.example.test'
+ $('#q').oninput()
+ assert(current()===portal&&!$('.projectChildren').hidden,'search selects matching child')
+ $('#q').value=''
+ $('#q').oninput()
+ assert(current()===ops&&$('.projectChildren').hidden,'clear search restores collapsed branch')
+ click('.projectBranchToggle')
+ click('.projectChildren [data-act=rowMore][data-id="'+portal.id+'"]')
+ assert(!$('#rowMenu [data-option=addChild]'),'limit to two levels')
+ closeRowMenu()
+ parentRow().click()
+ click('#rowMenu [data-option=edit]')
+ click('[name=owner][value=个人]')
+ $('#name').value='评测平台'
+ $('#url').value='platform.example.test'
+ await submitForm()
+ const updatedParent=todoProject(projectKey(parent))
+ assert(updatedParent.id!==parent.id&&updatedParent.user==='个人'&&portal.user==='个人'&&ops.user==='个人','parent URL and owner edits retain both children')
+ assert(projectParent(portal)===updatedParent&&$('.ownerLabel').textContent.includes('评测平台'),'parent path follows rename')
+ click('.projectChildren [data-act=select][data-id="'+portal.id+'"]')
+ click('.projectBranch .actionRow [data-act=rowMore][data-id="'+updatedParent.id+'"]')
+}
+if(stage==='todo-bulk-menu'){
+ closeRowMenu()
+ nav('todo')
+ click('.todoTabs button')
+ click('#todoGrouping')
+ click('#todoGroupingMenu [data-mode=project]')
+ const parent=todoProjects().find(p=>p.name==='评测平台')
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ const ops=todoProjects().find(p=>p.name==='运营端')
+ const add=async(name,project,status)=>{
+  act('new')
+  $('#todoName').value=name
+  click('#todoPickerButton')
+  click('#todoProjectMenu [data-key="'+projectKey(project)+'"]')
+  click('#dialog .todoChoices [value="'+status+'"]')
+  await submitForm()
+  assert(current().projectKey===projectKey(project),'link '+name)
+ }
+ await add('已完成的评测任务',parent,'done')
+ await add('进行中的评测任务',parent,'doing')
+ await add('门户端任务',portal,'pending')
+ await add('运营端任务',ops,'pending')
+ $('#filter').value=projectKey(parent)
+ $('#filter').onchange()
+ click('.todoTabs [data-id=doing]')
+ $('#q').value='进行中'
+ $('#q').oninput()
+ assert($$('.todoRows .item').length===1&&projectTodos(projectKey(parent)).length===3,'filter exposes only one of three tasks')
+ click('.todoGroup [data-act=rowMore]')
+ assert($('#rowMenu [data-option=transfer]')&&$('#rowMenu [data-option=delete]'),'all-todo menu in project grouping')
+}
+if(stage==='todo-bulk-transfer'){
+ const parent=todoProjects().find(p=>p.name==='评测平台')
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ if(!$('#rowMenu'))click('.todoGroup [data-act=rowMore]')
+ click('#rowMenu [data-option=transfer]')
+ assert($('.todoGroupHint').textContent.includes('3 条待办'),'transfer counts all tasks despite filters')
+ click('#todoPickerButton')
+ assert(!$('#todoProjectMenu [data-key="'+projectKey(parent)+'"]'),'source is not a transfer option')
+ click('#todoProjectMenu [data-key="'+projectKey(portal)+'"]')
+ await submitForm()
+ assert(projectTodos(projectKey(parent)).length===0&&projectTodos(projectKey(portal)).length===4,'transfer all and preserve existing target tasks')
+ assert($('#filter').value===projectKey(portal)&&current().projectKey===projectKey(portal),'filtered view follows target')
+ click('.todoGroup [data-act=rowMore]')
+ click('#rowMenu [data-option=transfer]')
+ $('#todoProject').value='新归属项目'
+ $('#todoProject').dispatchEvent(new Event('input'))
+ click('.todoOwner [value=公司]')
+ assert(!$('.todoOwner').hidden&&$('#dialog').elements.owner.value==='公司','transfer can create a company project')
+}
+if(stage==='todo-bulk-finish'){
+ await submitForm()
+ const target=todoProjects().find(p=>p.name==='新归属项目')
+ const ops=todoProjects().find(p=>p.name==='运营端')
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ const parent=projectParent(portal)
+ assert(target.user==='公司'&&projectTodos(projectKey(target)).length===4&&!projectTodos(projectKey(portal)).length,'bulk transfer creates target with all tasks')
+ click('.todoGroup [data-act=rowMore]')
+ click('#rowMenu [data-option=delete]')
+ assert($('.hint').textContent.includes('4 条待办'),'bulk delete counts all tasks')
+ act('close')
+ assert(projectTodos(projectKey(target)).length===4,'cancel deletion')
+ click('.todoGroup [data-act=rowMore]')
+ click('#rowMenu [data-option=delete]')
+ await submitForm()
+ assert(!projectTodos(projectKey(target)).length&&todoProject(projectKey(target))&&projectTodos(projectKey(ops)).length===1,'bulk deletion preserves projects and unrelated tasks')
+ nav('project')
+ await wait()
+ click('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
+ click('#rowMenu [data-option=delete]')
+ assert($('#removeChildren').checked&&$('#childRemovalNotice').textContent.includes('2 个子项目'),'parent removal defaults to cascade')
+ click('#removeChildren')
+ assert(!$('#removeChildren').checked&&$('#childRemovalNotice').textContent.includes('提升为独立项目'),'uncheck retains children')
+ await submitForm()
+ assert(!projectParent(portal)&&!projectParent(ops)&&!portal.parentKey&&!ops.parentKey,'children become independent when parent removed')
+ await init()
+ assert(!todoProject(projectKey(parent))&&todoProject(projectKey(ops))&&projectTodos(projectKey(ops)).length===1&&todoProject(projectKey(target)),'hierarchy and todo changes persist')
+}
+if(stage==='todo-picker-match'){
+ nav('todo')
+ click('.todoTabs button')
+ act('new')
+ click('#todoPickerButton')
+ assert(!$('#todoProjectMenu').hidden,'open all projects initially')
+ const input=$('#todoProject')
+ const type=value=>{input.value=value;input.dispatchEvent(new Event('input'))}
+ type('工作')
+ assert(!$('#todoProjectMenu').hidden&&$$('#todoProjectMenu [role=option]').length===1&&$('#todoProjectMenu').textContent.includes('AI 工作台'),'partial project name filters open menu')
+ input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))
+ input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))
+ assert(input.value==='AI 工作台'&&input.dataset.key&&$('#todoProjectMenu').hidden,'keyboard picks filtered project')
+ type('没有匹配的项目名称')
+ assert($('#todoProjectMenu').hidden&&!$('.todoOwner').hidden,'no match closes menu and offers owner')
+ type('工作')
+ assert(!$('#todoProjectMenu').hidden,'matching input reopens menu')
+}
+if(stage==='todo-unlinked-menu'){
+ act('close')
+ click('#todoGrouping')
+ click('#todoGroupingMenu [data-mode=project]')
+ const add=async(name,status)=>{
+  act('new')
+  $('#todoName').value=name
+  click('#dialog .todoChoices [value="'+status+'"]')
+  await submitForm()
+  assert(current().projectKey==='','created unlinked todo')
+ }
+ await add('未关联的待办','pending')
+ await add('未关联的完成事项','done')
+ click('.todoTabs [data-id=pending]')
+ click('.todoGroup [data-act=rowMore][data-id=""]')
+ assert($('#rowMenu [data-option=transfer]')&&$('#rowMenu [data-option=delete]'),'unlinked group supports bulk actions')
+}
+if(stage==='todo-status-row-menu'){
+ if(!$('#rowMenu'))click('.todoGroup [data-act=rowMore][data-id=""]')
+ click('#rowMenu [data-option=transfer]')
+ assert($('.todoGroupHint').textContent.includes('2 条待办'),'unlinked transfer includes hidden status')
+ $('#todoProject').value='工作'
+ $('#todoProject').dispatchEvent(new Event('input'))
+ const target=todoProjects().find(p=>p.name==='AI 工作台')
+ assert(!$('#todoProjectMenu').hidden&&$$('#todoProjectMenu [role=option]').length===1,'transfer uses same fuzzy picker')
+ click('#todoProjectMenu [data-key="'+projectKey(target)+'"]')
+ await submitForm()
+ assert(!projectTodos('').length&&projectTodos(projectKey(target)).filter(t=>t.name.startsWith('未关联的')).length===2,'all unlinked tasks transferred to existing project')
+ click('.todoTabs button')
+ const add=async(name,status)=>{
+  act('new')
+  $('#todoName').value=name
+  click('#dialog .todoChoices [value="'+status+'"]')
+  await submitForm()
+  return current()
+ }
+ const first=await add('批量清除甲','pending')
+ const second=await add('批量清除乙','done')
+ click('#todoGrouping')
+ click('#todoGroupingMenu [data-mode=status]')
+ const taskMenu=id=>$('.todoRows [data-act=rowMore][data-id="'+id+'"]')
+ assert(current().id===second.id&&taskMenu(first.id),'status grouping shows individual task menus')
+ taskMenu(first.id).click()
+ click('#rowMenu [data-option=edit]')
+ assert($('#todoName').value===first.name&&current().id===second.id,'edit menu targets non-selected task')
+ $('#todoName').value='批量清除甲已修改'
+ await submitForm()
+ assert(current().id===first.id&&current().name==='批量清除甲已修改'&&items().find(t=>t.id===second.id).name===second.name,'edit only selected menu task')
+ taskMenu(second.id).click()
+ click('#rowMenu [data-option=delete]')
+ assert($('.hint').textContent.includes(second.name),'delete menu targets non-selected task')
+ act('close')
+ assert(items().some(t=>t.id===second.id),'cancel individual deletion')
+ taskMenu(second.id).click()
+ click('#rowMenu [data-option=delete]')
+ await submitForm()
+ assert(!items().some(t=>t.id===second.id)&&items().some(t=>t.id===first.id),'individual deletion targets the right task')
+ await add('批量清除丙','done')
+ taskMenu(first.id).click()
+}
+if(stage==='todo-unlinked-delete'){
+ closeRowMenu()
+ click('.todoTabs [data-id=done]')
+ click('.todoGroup [data-act=rowMore][data-id=""]')
+ click('#rowMenu [data-option=delete]')
+ assert($('.hint').textContent.includes('2 条待办'),'unlinked delete includes hidden status')
+ await submitForm()
+ assert(!projectTodos('').length&&items().some(t=>t.name==='运营端任务'),'unlinked bulk delete preserves linked tasks')
+}
+if(stage==='todo-project-cascade'){
+ nav('project')
+ act('new')
+ $('#name').value='待移除父项目'
+ await submitForm()
+ const parent=current()
+ const child=async(name)=>{
+  click('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
+  click('#rowMenu [data-option=addChild]')
+  $('#name').value=name
+  await submitForm()
+  return current()
+ }
+ const first=await child('待移除子项目甲')
+ const second=await child('待移除子项目乙')
+ const projects=todoProjects()
+ assert(new Set(projects.map(p=>logo(p,32))).size===projects.length,'every project including child has a unique icon')
+ db.todos.push(...[parent,first,second].map(project=>({id:uuid(),name:project.name+'待办',projectKey:projectKey(project),status:'pending',note:''})))
+ await native('save',JSON.stringify(db))
+ const invalid=JSON.stringify({...db,items:db.items.filter(p=>p.id!==parent.id)})
+ let rejected=false
+ try{await native('save',invalid,{removeProjects:[parent.id,first.id]})}catch{rejected=true}
+ assert(rejected&&JSON.parse(await native('load')).items.some(p=>p.id===parent.id),'native validates all folders before saving removal')
+ click('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
+ click('#rowMenu [data-option=delete]')
+ assert($('#removeChildren').checked&&$('#childRemovalNotice').textContent.includes('2 条待办'),'cascade confirmation describes child tasks')
+}
+if(stage==='todo-project-cascade-finish'){
+ await submitForm()
+ const removedNames=['待移除父项目','待移除子项目甲','待移除子项目乙']
+ assert(todoProjects().every(p=>!removedNames.includes(p.name)),'cascade removes parents and children')
+ assert(projectTodos('').filter(t=>removedNames.some(name=>t.name===name+'待办')).length===3,'cascade detaches all associated todos')
+ assert(todoProjects().some(p=>p.name==='运营端'),'unrelated projects remain')
+ await init()
+ const projects=todoProjects()
+ assert(projects.every(p=>!removedNames.includes(p.name))&&projectTodos('').length===3,'cascade persists')
+ assert(new Set(projects.map(p=>logo(p,32))).size===projects.length,'project icons persist across reload')
+}
 if(stage==='create')act('new')
 if(stage==='start'||stage==='create'){
  const cards=$$('.provider')
