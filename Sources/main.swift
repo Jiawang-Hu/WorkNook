@@ -46,7 +46,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         // A newly created mailbox already opens directly after saving.
         siteConnections.schedule(next.order.compactMap { next.entries[$0] }.filter {
-            profiles[$0.id] == nil && $0.kind != .mail && previous.entries[$0.id] == nil
+            profiles[$0.id] == nil && $0.kind == .project && previous.entries[$0.id] == nil
         })
     }
     var current:BrowserPage?
@@ -697,7 +697,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             case "recentPages":
                 reply(["lastMail":UserDefaults.standard.string(forKey:"lastMail") ?? "",
                        "lastAccount":lastAccount ?? "",
-                       "mail":recentMail,"account":recentSites["account"] ?? "",
+                       "mail":recentMail,
                        "project":recentSites["project"] ?? "","open":openSites] as [String:Any],nil)
                 return
             case "appVersion":
@@ -708,12 +708,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     UserDefaults.standard.set(value,forKey:"lastMail")
                 }
             case "showAccountDetails":
-                guard let id = UUID(uuidString:value) else { break }
+                guard UUID(uuidString:value) != nil else { break }
                 if lastAccount != value { lastAccount = value }
-                // The selected account can have a saved tab even when no page is visible.
-                if environments.entries[id]?.kind == .account, openSites[value] == true {
-                    openSites[value] = false
-                }
                 if current != nil {
                     hideBrowser()
                     window.restoreWorkspaceInput()
@@ -721,11 +717,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             case "save":
                 let removalIDs = data["removeProjects"] as? [String] ?? (data["removeProject"] as? String).map { [$0] } ?? []
                 guard Set(removalIDs).count == removalIDs.count else { throw ProjectFiles.Failure.unavailable }
-                let removed = try removalIDs.map { try vault.projectFiles($0) }
+                var removed = try removalIDs.map { try vault.projectFiles($0) }
                 for project in removed {
                     if importingProjects.contains(project.directory.key) { throw ProjectFiles.Failure.copying }
                     try project.validateRemoval(from:value)
                 }
+                removed += try vault.removingTodoFiles(data["removeTodos"] as? [String] ?? [],from:value,importing:importingProjects)
                 try saveLibrary(value)
                 var remaining:[String] = []
                 for project in removed {
@@ -733,7 +730,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     catch { remaining.append(project.folder.path) }
                 }
                 if !remaining.isEmpty {
-                    send("materialError",["message":"项目已移除，部分资料文件夹未能移到废纸篓，仍保留在 " + remaining.joined(separator:"、")])
+                    send("materialError",["message":"条目已移除，部分资料文件夹未能移到废纸篓，仍保留在 " + remaining.joined(separator:"、")])
                 }
             case "materialTarget":
                 if let rect = data["rect"] as? [CGFloat], rect.count == 4, current == nil {
@@ -800,11 +797,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     }
                 }
             case "external":
-                guard let url = secureURL(value) else { reply(nil,"无法打开此网址"); return }
+                guard let url = webURL(value) else { reply(nil,"无法打开此网址"); return }
                 let login = url == OutlookEntry.inbox && current?.canRetryOutlook == true
                 guard NSWorkspace.shared.open(login ? OutlookEntry.signIn : url) else { reply(nil,"无法打开此网址"); return }
             case "enterModule":
-                if let kind = PageKind(rawValue:value), kind != .preview { siteConnections.returned(to:kind) }
+                if let kind = PageKind(rawValue:value), kind.supportsEmbeddedTabs { siteConnections.returned(to:kind) }
             case "anticipate":
                 guard let id = UUID(uuidString:value), profiles[id] == nil,
                       let entry = environments.entries[id] else { break }
@@ -818,8 +815,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     return entry
                 })
             case "warmPage":
-                guard let kind = PageKind(rawValue:data["kind"] as? String ?? ""), kind != .preview,
-                      let id = UUID(uuidString:value), let url = secureURL(data["url"] as? String ?? "") else {
+                guard let kind = PageKind(rawValue:data["kind"] as? String ?? ""), kind.supportsEmbeddedTabs,
+                      let id = UUID(uuidString:value), (environments.entries[id]?.kind ?? kind) == kind,
+                      let url = webURL(data["url"] as? String ?? "") else {
                     reply(nil,"无效的网页入口"); return
                 }
                 guard pressure == .normal else { reply("stop",nil); return }
@@ -839,17 +837,19 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     _ = positionBrowser(active.view,data)
                 }
             case "browse":
-                guard let kind = PageKind(rawValue:data["kind"] as? String ?? ""), let id = UUID(uuidString:value), let url = secureURL(data["url"] as? String ?? "") else { reply(nil,"请检查网址"); return }
+                guard let kind = PageKind(rawValue:data["kind"] as? String ?? ""), kind.supportsEmbeddedTabs,
+                      let id = UUID(uuidString:value), (environments.entries[id]?.kind ?? kind) == kind,
+                      let url = webURL(data["url"] as? String ?? "") else { reply(nil,"此条目无法在内置浏览器中打开"); return }
                 let profile = profileFor(id,kind:kind,url:url)
                 guard profile.kind == kind else { reply(nil,"条目类型不匹配"); return }
                 let tab = data["tab"] as? String ?? ""
-                guard kind == .preview ? tab.isEmpty : UUID(uuidString:tab) != nil else {
+                guard UUID(uuidString:tab) != nil else {
                     reply(nil,"请重新选择条目")
                     return
                 }
-                let destination = (data["destination"] as? String).flatMap(secureURL)
+                let destination = (data["destination"] as? String).flatMap(webURL)
                 let blank = data["blank"] as? Bool == true
-                if (kind == .preview && blank) || (data["destination"] != nil && (kind == .preview || destination == nil || blank)) {
+                if data["destination"] != nil && (destination == nil || blank) {
                     reply(nil,"请检查网址"); return
                 }
                 let box = profile.open(url,remember:kind == .mail,tab:tab)
@@ -861,7 +861,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     return
                 }
                 let primary = tab == value.lowercased()
-                if primary, kind != .preview, environments.entries[id] != nil {
+                if primary, environments.entries[id] != nil {
                     siteConnections.recordVisit(id)
                 }
                 if kind == .mail {
@@ -870,11 +870,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                         recentMail = [value] + recentMail.filter { $0 != value }.prefix(10)
                     }
                     if primary || openSites[value] != nil { openSites[value] = true }
-                } else if kind != .preview {
-                    if kind == .account, lastAccount != value { lastAccount = value }
-                    if (primary || kind == .account && openSites[value] == false), openSites[value] != true {
-                        openSites[value] = true
-                    }
+                } else {
+                    if primary, openSites[value] != true { openSites[value] = true }
                     if primary, recentSites[kind.rawValue] != value { recentSites[kind.rawValue] = value }
                 }
                 finishInputRequest(false)
@@ -892,7 +889,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 if restoring { loginFocused(box) }
             case "navigate":
                 guard let box = current, box.kind != .preview, box.id == UUID(uuidString:value),
-                      box.tab == data["tab"] as? String, let url = (data["url"] as? String).flatMap(secureURL)
+                      box.tab == data["tab"] as? String, let url = (data["url"] as? String).flatMap(webURL)
                 else { reply(nil,"请检查网址"); return }
                 box.navigate(url)
             case "closeTab":

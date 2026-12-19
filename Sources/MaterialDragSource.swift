@@ -39,7 +39,7 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
                 self.press = nil
                 guard case .success(let value) = result, let ids = value as? [String], !ids.isEmpty else { return }
                 do {
-                    let files = try app.vault.projectFiles(project)
+                    let files = try app.vault.materialFiles(project)
                     var selected = try files.selected(ids)
                     // Keep the item under the pointer at the front of the stack.
                     if let index = selected.firstIndex(where:{ $0.id == ids.first }) { selected.swapAt(0,index) }

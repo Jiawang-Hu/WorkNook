@@ -6,9 +6,80 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const wait=async()=>{await pause(100);for(let i=0;i<30&&busy;i++)await pause(50)}
 const provider=async name=>{click('.provider[data-id="'+name+'"]');await wait()}
 const submitForm=async()=>{click('button[type=submit]');await wait()}
+const checkTodoFiles=async task=>{
+ assert(section==='todo'&&current().id===task.id&&!$('.materials,.addMaterials'),'todo only shows shortcuts to files')
+ const project=todoProject(current().projectKey)
+ act('openTodoMaterials')
+ const selected=$('.projectTodoName.selected')
+ assert(section==='project'&&current()===project&&selected?.dataset.id===task.id&&!selected.closest('[hidden]'),'reveal the task under its current project')
+ assert(!$('.todoFileActions,#dialog')&&$('.materials').dataset.owner==='todo:'+task.id,'view opens the task folder without a dialog')
+ await $('.materials').refresh()
+ assert($('.materialName bdi')?.textContent==='验收清单.md','jump preserves task files')
+ click('[data-act=projectTodo][data-id="'+task.id+'"]')
+ await wait()
+ assert(section==='todo'&&current().id===task.id&&!$('.materials'),'return to the same todo without a file panel')
+}
+const attachFile=async(label='待办资料')=>{
+ await $('.materials').refresh()
+ assert(!$('.materialRow')&&$('.materialBar h2').textContent===label,'independent empty folder')
+ if(!$('#dialog.materialDialog'))click('.addMaterials')
+ await $('.pickFiles').onclick()
+ await $('#dialog').onsubmit({preventDefault(){}})
+ await $('.materials').refresh()
+ assert($('.materialName bdi')?.textContent==='验收清单.md','attach file')
+}
 const navItems=$$('aside.sidebar nav [data-act=nav]')
 assert(navItems.length===4&&navItems[3].dataset.id==='todo'&&!$('header [data-act=nav]'),'all modules in sidebar')
 assert(navItems[0].getBoundingClientRect().bottom<navItems[1].getBoundingClientRect().top,'vertical navigation')
+if(stage==='duplicate-add'){
+ const origin=new URL(originURL).origin
+ const platform={id:'duplicate-site',name:'测试网站',url:origin+'/sign-in'}
+ const mail={type:'mail',id:uuid(),url:origin+'/mail',user:'duplicate@example.test',pass:'original-mail'}
+ const account={type:'account',id:uuid(),url:platform.url,user:'duplicate@example.test',pass:'original-account',
+  platformId:platform.id,platformName:platform.name}
+ db.items=[mail,account]
+ db.accountPlatforms=[platform]
+ await native('save',JSON.stringify(db))
+ await render()
+ for(const original of [mail,account]){
+  const type=original.type
+  await run(type)
+  act('new')
+  if(type==='mail')await provider('custom')
+  else click('[data-act=pickPlatform][data-id='+platform.id+']')
+  const form=$('#dialog'), login=$('#user'), password=$('#pass'), url=$('#url')
+  const loginValue='Duplicate@example.test', passwordValue='duplicate-'+type
+  login.value=loginValue
+  password.value=passwordValue
+  url.value=original.url
+  const before=await native('load')
+
+  await submitForm()
+  const popup=$('#duplicateDialog')
+  assert(popup?.open&&popup.querySelector('h2').textContent===names[type]+'已存在',type+' shows the duplicate confirmation')
+  assert(popup.querySelector('.hint').textContent.includes(loginValue),type+' confirmation identifies the duplicate login')
+  assert(document.activeElement===popup.querySelector('.cancel'),type+' focuses Cancel by default')
+  assert(await native('load')===before,type+' waits for confirmation before saving')
+
+  click('#duplicateDialog .cancel')
+  await wait()
+  assert(!$('#duplicateDialog')&&$('#dialog')===form&&document.activeElement===login,type+' cancel returns to the original form')
+  assert(login.value===loginValue&&password.value===passwordValue&&url.value===original.url,type+' cancel preserves the draft')
+  assert(await native('load')===before,type+' cancel leaves the library untouched')
+
+  await submitForm()
+  assert($('#duplicateDialog')?.open,type+' asks again on resubmit')
+  click('#duplicateDialog .primary')
+  await wait()
+  assert(!$('#duplicateDialog')&&!$('#dialog'),type+' continue closes both dialogs after saving')
+  const records=JSON.parse(await native('load')).items.filter(r=>r.type===type)
+  const saved=records.find(r=>r.id!==original.id), previous=records.find(r=>r.id===original.id)
+  assert(records.length===2&&saved?.id===current()?.id&&saved.user===loginValue&&saved.pass===passwordValue,
+   type+' continue saves and selects exactly one new record')
+  assert(previous?.user===original.user&&previous?.pass===original.pass&&previous?.url===original.url&&saved.url===original.url,
+   type+' both records and their own credentials persist')
+ }
+}
 if(stage==='search'){
  const record=(type,name,url,user,note='',extra={})=>({id:uuid(),type,name,url,user,note,...extra})
  const mail=record('mail','我的邮箱','https://mail-a.example.test/','first@example.test')
@@ -49,10 +120,14 @@ if(stage==='search'){
  act('clearFilter')
  assert(results()===detected.id,'clearing filter retains search')
  await run('account')
- search('的')
- assert(results()===account.id&&$('.accountAll .accountCount').textContent==='1','account search excludes group names and notes')
+ search('我的平台')
+ assert(results()===account.id+','+otherAccount.id,'account search matches the website name')
+ search('我的账号')
+ assert(!results(),'search excludes the old account alias')
+ search('测试的说明')
+ assert(!results(),'account search excludes notes')
  search('two@example.test')
- assert(results()===otherAccount.id&&$('.entries .item small').textContent==='two@example.test','matched login is visible')
+ assert(results()===otherAccount.id&&$('.entries .item').textContent.trim()==='two@example.test','matched login appears once')
  search('private')
  assert(!results(),'account excludes URL paths')
  search('login.example.test')
@@ -149,6 +224,8 @@ if(stage==='todos'){
  await wait()
  assert(current().status==='pending','quick reopen')
  await select(items().find(t=>t.name==='完善日志查询功能').id)
+ const card=$('main > .todoSheet.detail').getBoundingClientRect(),pane=$('main').getBoundingClientRect()
+ assert(Math.abs(card.left+card.right-pane.left-pane.right)<2&&Math.abs(card.top+card.bottom-pane.top-pane.bottom)<40,'centered todo card')
 }
 if(stage==='todo-group-menu'){
  click('#todoGrouping')
@@ -174,6 +251,9 @@ if(stage==='todo-filter'){
  await wait()
  click('.todoTabs [data-id=doing]')
  assert($('.todoGroupBy').hidden,'single state filter stays compact')
+ const actions=$('.todoFileActions'),buttons=actions.querySelectorAll('button')
+ assert(actions.scrollWidth===actions.clientWidth&&buttons[0].offsetTop===buttons[1].offsetTop&&
+  [...buttons].every(button=>button.scrollWidth===button.clientWidth),'both file actions fit on one row at compact width')
 }
 if(stage==='todo-edit'){
  click('.todoTabs button')
@@ -214,9 +294,15 @@ if(stage==='todo-finish'){
  $('#q').value='日志查询'
  $('#q').oninput()
  assert($$('.item').length===1&&current().projectKey===key,'search task name')
+ const completed=current()
+ const pending=projectTodos(key).find(t=>t.status==='pending')
  act('todoProject')
  await wait()
  assert(section==='project'&&current().id===key&&$('.materials'),'project details')
+ const count=()=>$('.selected ~ .projectTodoCount')
+ assert(count().textContent==='2'&&count().getAttribute('aria-expanded')==='false','count includes completed tasks, initially collapsed')
+ count().click()
+ assert($('.selected').closest('.projectBranch').querySelectorAll('.projectTodo').length===2,'project lists tasks of every status')
  act('edit')
  $('#name').value='日志查询'
  $('#url').value='https://example.test/'
@@ -226,9 +312,37 @@ if(stage==='todo-finish'){
  addTab(changed)
  nav('todo')
  assert($('.todoLink').textContent.includes(changed.name),'link follows rename')
+ click('.todoTabs [data-id=done]')
+ $('#filter').value=key
+ $('#filter').onchange()
+ $('#q').value='日志查询'
+ $('#q').oninput()
  act('todoProject')
  assert(current()===changed&&$('.projectDetail')&&!webID,'jump always shows details')
- nav('todo')
+ assert(count().textContent==='2'&&count().getAttribute('aria-expanded')==='false','stable count after address edit and reentry')
+ count().click()
+ click('[data-act=projectTodo][data-id="'+pending.id+'"]')
+ await wait()
+ assert(section==='todo'&&current()===pending&&$('.todoSheet h1').textContent===pending.name,'project task opens its exact todo detail')
+ assert(!todoStatus&&!$('#q').value&&!$('#filter').value&&$('.entries .selected').dataset.id===pending.id,'jump reveals task through previous status, search and project filters')
+ assert(document.activeElement===$('.entries .selected'),'focus follows the linked task')
+ act('todoProject')
+ count().click()
+ click('[data-act=todoMaterials][data-id="'+completed.id+'"]')
+ assert(section==='project'&&$('.todoSheet h1').textContent===completed.name,'task name opens files in project tree')
+ click('[data-act=projectTodo][data-id="'+completed.id+'"]')
+ await wait()
+ act('addTodoMaterials')
+ await wait()
+ assert(section==='project'&&$('.materials').dataset.owner==='todo:'+completed.id&&$('#dialog.materialDialog'),'add opens the selected task import dialog directly')
+ await attachFile()
+ let rejected=false
+ try{await native('save',JSON.stringify(db),{removeTodos:[completed.id]})}catch{rejected=true}
+ assert(rejected,'cannot retire files while their task is still saved')
+ act('todoProject')
+ assert(current()===changed&&$('.projectOverview')&&!$('.todoSheet')&&!webID,'preview links back to the project despite its open tab')
+ click('[data-act=projectTodo][data-id="'+completed.id+'"]')
+ await checkTodoFiles(completed)
  act('edit')
  const targetKey=projectKey(todoProjects().find(p=>p.name==='AI 工作台'))
  click('#todoPickerButton')
@@ -238,11 +352,16 @@ if(stage==='todo-finish'){
  click('#todoProject')
  click('#todoProjectMenu [data-key="'+targetKey+'"]')
  assert($('#todoProjectMenu').hidden&&$('#todoProject').value==='AI 工作台','pick project from menu')
+ $('#todoName').value='重命名并转移任务'
  await submitForm()
  assert($('.todoLink').textContent.includes('AI 工作台'),'reassign existing project')
+ await checkTodoFiles(completed)
  act('delete')
  await submitForm()
  assert(items().length===5&&todoProjects().length===3,'delete only todo')
+ rejected=false
+ try{await native('materials','todo:'+completed.id,{op:'list'})}catch{rejected=true}
+ assert(rejected,'removed task cannot read files')
  await init()
  assert(items().length===5&&items().filter(t=>t.status==='done').length===2,'reopen saved library')
 }
@@ -288,20 +407,22 @@ if(stage==='todo-project-tree'){
   assert(current().name===name&&current().parentKey===projectKey(parent)&&current().user==='公司','create '+name)
   return current()
  }
- const portal=await addChild('门户端','portal.example.test')
+ const portal=await addChild('门户端','http://portal.example.test:2076/')
+ assert(portal.url==='http://portal.example.test:2076/','child keeps its HTTP URL')
  const ops=await addChild('运营端','ops.example.test')
- const toggle=$('.projectBranchToggle')
- assert($('.projectChildren').contains($('.selected'))&&$('.ownerLabel').textContent.includes(parent.name),'nested detail and breadcrumb')
+ const toggle=()=>$('.projectBranchToggle[data-id="'+projectKey(parent)+'"]')
+ const branch=()=>toggle().closest('.projectBranch').querySelector(':scope > .projectChildren:not(.projectTasks)')
+ assert(branch().contains($('.selected'))&&$('.ownerLabel').textContent.includes(parent.name),'nested detail and breadcrumb')
  assert($$('.projectChildren .item').length===2&&$('.projectGroup:last-child .projectCount').textContent===String(todoProjects().filter(p=>!p.parentKey&&p.user==='公司').length),'count top-level projects')
- toggle.click()
- assert($('.projectChildren').hidden&&!listed().includes(portal)&&!listed().includes(ops),'collapse excludes children from keyboard navigation')
+ toggle().click()
+ assert(branch().hidden&&!listed().includes(portal)&&!listed().includes(ops),'collapse excludes children from keyboard navigation')
  $('#q').value='portal.example.test'
  $('#q').oninput()
- assert(current()===portal&&!$('.projectChildren').hidden,'search selects matching child')
+ assert(current()===portal&&!branch().hidden,'search selects matching child')
  $('#q').value=''
  $('#q').oninput()
- assert(current()===ops&&$('.projectChildren').hidden,'clear search restores collapsed branch')
- click('.projectBranchToggle')
+ assert(current()===ops&&branch().hidden,'clear search restores collapsed branch')
+ toggle().click()
  click('.projectChildren [data-act=rowMore][data-id="'+portal.id+'"]')
  assert(!$('#rowMenu [data-option=addChild]'),'limit to two levels')
  closeRowMenu()
@@ -317,7 +438,7 @@ if(stage==='todo-project-tree'){
  click('.projectChildren [data-act=select][data-id="'+portal.id+'"]')
  click('.projectBranch .actionRow [data-act=rowMore][data-id="'+updatedParent.id+'"]')
 }
-if(stage==='todo-bulk-menu'){
+if(stage==='todo-tree-materials'){
  closeRowMenu()
  nav('todo')
  click('.todoTabs button')
@@ -339,6 +460,184 @@ if(stage==='todo-bulk-menu'){
  await add('进行中的评测任务',parent,'doing')
  await add('门户端任务',portal,'pending')
  await add('运营端任务',ops,'pending')
+ act('todoProject')
+ const task=projectTodos(projectKey(portal))[0]
+ const leaf=$('.projectTodoName[data-id="'+task.id+'"]')
+ const toggle=$('.projectBranchToggle[data-id="'+projectKey(portal)+'"]')
+ assert(leaf.closest('.projectBranch')===toggle.closest('.projectBranch'),'task belongs under its own subproject')
+ const count=p=>$('.projectTodoCount[data-id="'+projectKey(p)+'"]')
+ assert($$('.projectTasks').every(el=>el.hidden)&&!toggle.closest('[hidden]'),'only tasks start collapsed')
+ assert(count(parent).textContent==='3'&&count(portal).textContent==='1'&&count(ops).textContent==='1','parent and children count direct tasks separately')
+ function checkTaskStatus(row,label){
+  const badge=row.querySelector('.todoBadge')
+  const bounds=badge.getBoundingClientRect()
+  const title=row.querySelector('bdi').getBoundingClientRect()
+  const jump=row.querySelector('[data-act=projectTodo]').getBoundingClientRect()
+  assert(badge.textContent===label&&bounds.width>20&&bounds.height>10&&getComputedStyle(badge).clipPath==='none','task status text is visible at compact width')
+  assert((title.right<=bounds.left||title.bottom<=bounds.top+.5)&&bounds.right<=jump.left,'status fits beside or below the title without overlapping the jump button')
+ }
+ for(const badge of $$('.projectTodoCount')){
+  const row=badge.closest('.actionRow')
+  assert(row.querySelector('.truncate').getBoundingClientRect().right<=badge.getBoundingClientRect().left&&
+   badge.getBoundingClientRect().right<=row.querySelector('[data-act=rowMore]').getBoundingClientRect().left,'badge fits between title and menu')
+ }
+ count(parent).click()
+ assert(!count(parent).closest('.projectBranch').querySelector(':scope > .projectTasks').hidden&&leaf.closest('[hidden]'),'direct tasks expand independently')
+ assert(count(parent).closest('.actionRow').nextElementSibling.matches('.projectTasks'),'direct tasks appear immediately below the project')
+ const directTasks=count(parent).closest('.projectBranch').querySelectorAll(':scope > .projectTasks > .projectTodo')
+ checkTaskStatus(directTasks[0],'进行中')
+ checkTaskStatus(directTasks[1],'已完成')
+ count(parent).click()
+ count(portal).click()
+ assert(!leaf.closest('[hidden]')&&toggle.getAttribute('aria-expanded')==='true','count reveals subproject tasks')
+ toggle.click()
+ assert(leaf.closest('[hidden]')&&count(portal).getAttribute('aria-expanded')==='false','arrow collapses same tasks')
+ toggle.click()
+ leaf.click()
+ assert(current()===portal&&leaf.classList.contains('selected')&&$('.materials').dataset.owner==='todo:'+task.id,'preview task on another branch')
+ await attachFile()
+ assert($('.entries').scrollWidth===$('.entries').clientWidth,'tree fits compact width')
+ assert(leaf.querySelector('bdi').scrollHeight<=leaf.clientHeight,'task title fits compact tree')
+ checkTaskStatus(leaf.closest('.projectTodo'),'待办')
+}
+if(stage==='todo-material-overview'){
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ const parent=projectParent(portal),task=projectTodos(projectKey(portal))[0]
+ const direct=projectTodos(projectKey(parent))[0]
+ const choose=p=>click('.entries .item[data-id="'+p.id+'"]')
+ addTab(parent)
+ addTab(portal)
+ choose(portal)
+ assert(!webID&&$('.tabName')&&$('.materials').dataset.owner===portal.id,'click shows project materials and retains open tab')
+ await attachFile('项目资料')
+ click('.ownerLabel button')
+ const panel=$('.materialTree')
+ await panel.refresh()
+ assert(current()===parent&&!webID&&$('.tabName')&&!$('.materials')&&!$('.addMaterials'),'parent is an overview, even with a tab')
+ const tree=await native('materials',parent.id,{op:'tree'})
+ assert(Object.keys(tree).length===8&&tree[portal.id].length===1&&tree['todo:'+task.id].length===1,'only the current parent, children and their tasks')
+ for(const [owner,op] of [[parent.id,'paste'],[portal.id,'tree'],['todo:'+task.id,'tree']]){
+  let denied=false
+  try{await native('materials',owner,{op})}catch{denied=true}
+  assert(denied,'invalid tree or parent target')
+ }
+ const branch=()=>$('.treeList [data-branch="'+portal.id+'"]')
+ const root=()=>$('.treeList > li:only-child')
+ const rootToggle=()=>root().querySelector(':scope > .treeHeading.treeToggle')
+ const rootChildren=()=>root().querySelector(':scope > ul')
+ const childToggle=()=>branch().querySelector(':scope > .treeHeading.treeToggle')
+ const taskBranch=()=>branch().querySelector('[data-branch="todo:'+task.id+'"]')
+ const taskToggle=()=>taskBranch().querySelector(':scope > .treeHeading.treeToggle')
+ const taskFiles=()=>taskBranch().querySelector(':scope > ul')
+ const directRow=()=>rootChildren().querySelector(':scope > [data-branch=direct] [data-branch="todo:'+direct.id+'"]')
+ assert(root()?.dataset.branch===parent.id&&root().querySelector(':scope > .treeHeading .treeName bdi').textContent===parent.name,'parent is the single named root')
+ assert(rootToggle().getAttribute('aria-expanded')==='true'&&branch().parentElement===rootChildren(),'root starts expanded with the child projects beneath it')
+ assert(!$('.treeList [data-branch=legacy]')&&$$('.treeList .treeFile').length===2,'two distinct files, no empty legacy group')
+ assert($('.materialCount').textContent==='2 个子项目 · 5 条待办 · 2 项资料','overview counts all levels')
+ const childFiles=()=>branch().querySelector(':scope > ul > .treeGroup > ul[aria-label="项目资料"]')
+ const childTasks=()=>branch().querySelector(':scope > ul > .treeGroup > ul[aria-label="待办事项"]')
+ const fileGroupToggle=()=>childFiles().previousElementSibling
+ const taskGroupToggle=()=>childTasks().previousElementSibling
+ assert(childFiles()?.querySelector(':scope > li > .treeFile')?.dataset.owner===portal.id&&
+  childTasks()?.contains(taskBranch())&&taskFiles().querySelector('.treeFile')?.dataset.owner==='todo:'+task.id,
+  'project files and tasks have separate groups, with attachments under their task')
+ assert(!childFiles().hidden&&!childTasks().hidden,'both groups start expanded')
+ assert(taskFiles().hidden&&taskToggle().getAttribute('aria-expanded')==='false'&&
+  taskToggle().querySelector('.treeStats').textContent==='1 项资料','task attachments start collapsed with the file count visible')
+ fileGroupToggle().click()
+ assert(childFiles().hidden&&!childTasks().hidden&&fileGroupToggle().getAttribute('aria-expanded')==='false',
+  'project files collapse independently')
+ taskGroupToggle().click()
+ fileGroupToggle().click()
+ await panel.refresh()
+ assert(!childFiles().hidden&&childTasks().hidden&&taskGroupToggle().getAttribute('aria-expanded')==='false',
+  'each group keeps its own state after refreshing')
+ taskGroupToggle().click()
+ assert(!childTasks().hidden&&taskFiles().hidden&&current()===parent,'opening the group keeps task attachments collapsed')
+ assert(directRow()?.querySelector('.treeStats').textContent==='暂无资料'&&!directRow().querySelector('button'),'empty direct task stays under the root without a toggle')
+ rootToggle().querySelector('bdi').click()
+ await panel.refresh()
+ assert(rootChildren().hidden&&rootToggle().getAttribute('aria-expanded')==='false'&&!branch().querySelector('ul').hidden,'collapsing the root persists without changing nested branches')
+ rootToggle().click()
+ assert(!rootChildren().hidden,'root toggle reveals its branches')
+ childToggle().querySelector('.treeStats').click()
+ await panel.refresh()
+ assert(panel.isConnected&&current()===parent&&branch().querySelector('ul').hidden&&
+  !$('.treeList [data-branch=direct] ul').hidden,'child count toggles its branch without leaving the overview')
+ click('.treeExpand')
+ click('.treeExpand')
+ assert($$('.treeList ul').every(ul=>ul.hidden),'collapse all includes both groups')
+ click('.treeExpand')
+ assert(!childFiles().hidden&&!childTasks().hidden&&!taskFiles().hidden,'expand all also opens task attachments')
+ await panel.refresh()
+ assert(!taskFiles().hidden,'refresh preserves explicitly expanded attachments')
+ taskToggle().querySelector('bdi').click()
+ await panel.refresh()
+ assert(panel.isConnected&&current()===parent&&taskFiles().hidden&&
+  taskToggle().getAttribute('aria-expanded')==='false'&&!branch().querySelector('ul').hidden,
+  'task name collapses its files within the overview and refresh preserves the state')
+ taskToggle().querySelector('.todoBadge').click()
+ assert(!taskFiles().hidden,'clicking the status expands the files')
+ taskToggle().querySelector('.treeStats').click()
+ assert(taskFiles().hidden,'clicking the count collapses the files')
+ taskToggle().click()
+ assert(!taskFiles().hidden&&current()===parent,'clicking the task row expands the files without leaving the overview')
+ childToggle().querySelector('bdi').click()
+ assert(current()===parent&&branch().querySelector('ul').hidden&&
+  childToggle().getAttribute('aria-expanded')==='false','child name collapses the branch')
+ childToggle().click()
+ assert(!branch().querySelector('ul').hidden,'clicking the row expands it again')
+ choose(portal)
+ assert($('.materials').dataset.owner===portal.id&&!webID,'open child materials from the project list')
+ $('#q').value='门户端'
+ $('#q').oninput()
+ choose(parent)
+ await $('.materialTree').refresh()
+ assert(projectChildren(parent).every(child=>Array.from(rootChildren().children).some(row=>row.dataset.branch===child.id)),
+  'parent shows full hierarchy during filtered search')
+ directRow().querySelector('bdi').click()
+ assert($('#q').value==='门户端'&&current()===parent&&$('.materialTree'),'clicking an empty task preserves the filtered overview')
+ $('#q').value=''
+ $('#q').oninput()
+ choose(parent)
+ click('.projectTodoCount[data-id="'+projectKey(parent)+'"]')
+ click('.projectTodoCount[data-id="'+projectKey(portal)+'"]')
+ await $('.materialTree').refresh()
+ assert(taskFiles().hidden,'returning to the overview starts with attachments collapsed again')
+ taskToggle().click()
+ click('.treeList [data-owner="todo:'+task.id+'"]')
+ await wait()
+ taskToggle().click()
+}
+if(stage==='todo-material-compact'){
+ const rootRow=$('.treeList > li > .treeHeading')
+ const originalHeight=parseFloat(getComputedStyle($('.projectDetail')).fontSize)*3.05
+ assert(Math.abs(rootRow.getBoundingClientRect().height/originalHeight-.8)<.02,'tree rows use the 80% scale')
+ const list=$('.treeList'),main=$('main')
+ assert(list.scrollWidth===list.clientWidth&&main.scrollWidth===main.clientWidth,
+  `tree fits compact window (tree ${list.scrollWidth}/${list.clientWidth}, main ${main.scrollWidth}/${main.clientWidth})`)
+ const collapsed=$$('.treeList ul[hidden]')
+ assert(collapsed.length&&collapsed.every(ul=>ul.parentElement.dataset.branch.startsWith('todo:'))&&
+  $('.materialTree').getBoundingClientRect().bottom<innerHeight,'only task attachments are collapsed and the tree scrolls inside the panel')
+ tabGroups.delete(current().id)
+ tabGroups.delete(todoProjects().find(p=>p.name==='门户端').id)
+}
+if(stage==='todo-bulk-menu'){
+ const parent=todoProjects().find(p=>p.name==='评测平台')
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ const task=projectTodos(projectKey(portal))[0]
+ const other=projectTodos(projectKey(parent))[0]
+ click('.projectTodoCount[data-id="'+projectKey(parent)+'"]')
+ click('[data-act=todoMaterials][data-id="'+other.id+'"]')
+ await $('.materials').refresh()
+ assert(!$('.materialRow'),'another task has its own materials')
+ await select(portal.id)
+ await $('.materials').refresh()
+ assert($('.materials').dataset.owner===portal.id&&$$('.materialRow').length===1,'child retains its own file')
+ click('.projectTodoCount[data-id="'+projectKey(portal)+'"]')
+ click('[data-act=projectTodo][data-id="'+task.id+'"]')
+ collapsedProjects.add(projectKey(parent))
+ await checkTodoFiles(task)
  $('#filter').value=projectKey(parent)
  $('#filter').onchange()
  click('.todoTabs [data-id=doing]')
@@ -385,6 +684,8 @@ if(stage==='todo-bulk-finish'){
  assert(!projectTodos(projectKey(target)).length&&todoProject(projectKey(target))&&projectTodos(projectKey(ops)).length===1,'bulk deletion preserves projects and unrelated tasks')
  nav('project')
  await wait()
+ assert(!$('.projectTodoCount[data-id="'+projectKey(parent)+'"]')&&!$('.projectTodoCount[data-id="'+projectKey(portal)+'"]')&&
+  $('.projectTodoCount[data-id="'+projectKey(ops)+'"]').textContent==='1','transfer and deletion update counts and remove zero badges')
  click('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
  click('#rowMenu [data-option=delete]')
  assert($('#removeChildren').checked&&$('#childRemovalNotice').textContent.includes('2 个子项目'),'parent removal defaults to cascade')
@@ -425,6 +726,10 @@ if(stage==='todo-unlinked-menu'){
   assert(current().projectKey==='','created unlinked todo')
  }
  await add('未关联的待办','pending')
+ assert(!$('.materials,.todoFileActions'),'unlinked task has no file panel or project destination')
+ click('.todoSheet .field [data-act=edit]')
+ assert($('#dialog.todoEditor')?.dataset.id===current().id&&!$('#todoProject').value,'link an unassigned task from the files row')
+ act('close')
  await add('未关联的完成事项','done')
  click('.todoTabs [data-id=pending]')
  click('.todoGroup [data-act=rowMore][data-id=""]')
@@ -488,6 +793,7 @@ if(stage==='todo-project-cascade'){
  $('#name').value='待移除父项目'
  await submitForm()
  const parent=current()
+ await attachFile('项目资料')
  const child=async(name)=>{
   click('.actionRow [data-act=rowMore][data-id="'+parent.id+'"]')
   click('#rowMenu [data-option=addChild]')
@@ -497,6 +803,11 @@ if(stage==='todo-project-cascade'){
  }
  const first=await child('待移除子项目甲')
  const second=await child('待移除子项目乙')
+ click('.entries .item[data-id="'+parent.id+'"]')
+ await $('.materialTree').refresh()
+ const root=$('.treeList > li:only-child')
+ assert(root?.dataset.branch===parent.id&&root.querySelector(':scope > ul > [data-branch=legacy] .treeFile')?.dataset.owner===parent.id&&!$('.addMaterials'),'previous files stay in a branch under the root')
+ click('.entries .item[data-id="'+second.id+'"]')
  const projects=todoProjects()
  assert(new Set(projects.map(p=>logo(p,32))).size===projects.length,'every project including child has a unique icon')
  db.todos.push(...[parent,first,second].map(project=>({id:uuid(),name:project.name+'待办',projectKey:projectKey(project),status:'pending',note:''})))
@@ -545,7 +856,7 @@ if(stage==='compact'){
  await provider('custom')
  assert($('#url').required&&$('#user').required&&!$('#pass').required,'custom account form')
  $('#user').value='demo@example.com'
- $('#url').value='http://mail.example.com'
+ $('#url').value='file:///local'
  await submitForm()
  assert($('#first')&&!items().length&&!webID,'invalid URL rejected')
  $('#pass').value='temporary'
@@ -657,92 +968,65 @@ if(stage==='mailEdit'){
  assert($('#pass').type==='password'&&$('#pass').getClientRects().length,'masked password')
 }
 if(stage==='account'){
- act('close')
+ if($('#dialog'))act('close')
  nav('account')
  assert(!current()&&!webID,'account empty')
  act('new')
- const toggle=$('[data-act=extras]')
- assert($('#accountExtras').hidden&&toggle.getAttribute('aria-expanded')==='false'&&toggle.innerText.includes('展开'),'optional fields collapsed')
- assert(toggle.getBoundingClientRect().top>$('#pass').getBoundingClientRect().bottom&&$('.accountOptions').offsetWidth===$('.accountFields').offsetWidth&&toggle.offsetWidth===$('.accountOptions [data-act=setupOTP]').offsetWidth,'paired optional settings after credentials')
- assert($('#pass').required&&$('#pass').type==='password'&&!$('[data-act=generate]'),'manual password entry')
- $('#name').value='Claude Pro'
- $('#user').value='one@gmail.com'
- $('#pass').value='test-manual'
- $('#url').value='claude.ai'
- const key='JBSWY3DPEHPK3PXP'
- const typeKey=async value=>{
-  $('#otpKey').value=value
-  $('#otpKey').dispatchEvent(new Event('input'))
-  await pause(450)
+ const address=db.items.find(r=>r.type==='mail'&&r.name==='工作邮箱')?.user||'one@example.test'
+ assert(!$('#name')&&!$('#usage')&&!$('#note')&&!$('[data-act=setupOTP]'),'creation shows login fields only')
+ assert(document.activeElement===$('#user'),'creation focuses the account field')
+ if(!db.items.some(r=>r.type==='mail')){
+  click('.accountPicker .pickerButton')
+  assert($('#accountMailMenu').textContent.includes('暂无可选邮箱'),'empty mailbox picker allows a manual login')
+  click('.accountPicker .pickerButton')
  }
- click('.accountOptions [data-act=setupOTP]')
- await typeKey(key)
- click('#otpDialog [type=submit]')
- assert($('#dialog').totp.secret===key&&!items().length&&$('#pass').value==='test-manual','draft and other inputs preserved')
+ click('[data-act=pickPlatform][data-id=claude]')
+ assert($('#url').value==='https://claude.ai/'&&document.activeElement===$('#user'),'platform fills the URL and refocuses the account field')
+ assert($('#pass').required&&$('#pass').type==='password'&&!$('[data-act=generate]'),'manual password entry')
+ $('#user').value=' '+address+' '
+ $('#pass').value='test-manual'
  act('formEye')
  assert($('#pass').type==='text'&&$('#pass').value==='test-manual','reveal typed password')
  act('formEye')
- act('extras')
- assert(!$('#accountExtras').hidden&&toggle.getAttribute('aria-expanded')==='true'&&document.activeElement===$('#usage'),'open optional fields')
- $('#usage').value='工作'
- $('#note').value='日常写作和代码辅助'
- act('extras')
- assert($('#accountExtras').hidden&&toggle.innerText.includes('已填写')&&$('#pass').type==='password','collapse without clearing')
+ const previousMail=selection.mail
  await submitForm()
- assert(current().pass==='test-manual'&&current().usage==='工作'&&current().note==='日常写作和代码辅助','save manual password and collapsed fields')
- assert(current().totp.secret===key&&/^\d{3} \d{3}$/.test($('.otpDigits').innerText),'optional 2FA saved at creation')
+ assert(section==='account'&&$('.accountDetail')&&selection.mail===previousMail&&!webID&&
+  !$('#dialog')&&!$('#duplicateDialog')&&!$('#toast.show'),'mail creation stays silent and keeps the current mailbox selection')
+ assert(current().name===address&&current().user===address&&current().pass==='test-manual'&&current().platformId==='claude','use the saved login as the account name')
+ assert(!current().usage&&!current().note&&!current().totp,'create without optional details')
+ const legacy={usage:'旧版用途',note:'旧版内部备注',totp:{secret:'JBSWY3DPEHPK3PXP',digits:6,period:30,algorithm:'SHA1'}}
+ const account=current()
+ Object.assign(account,legacy)
+ account.name=address+'（个人）'
+ await native('save',JSON.stringify(db))
+ await show()
+ const labels=$$('.accountDetail .field .label').map(el=>el.textContent.trim())
+ assert(labels.join(',')==='账号,密码,登录网址','detail shows only account, password and URL')
+ const detail=$('.accountDetail')
+ assert(detail.querySelector('h1').textContent==='Claude'&&detail.textContent.split(address).length===2,'website title and one login in the detail')
+ assert(!/个人|旧版用途|旧版内部备注|添加 2FA/.test(detail.textContent),'legacy metadata stays out of the detail')
+ assert($('.accountChildren .item').textContent.trim()===address,'legacy alias is replaced by the login in the list')
  act('edit')
- click('.accountOptions [data-act=setupOTP]')
- assert(!$('#otpCurrent').hidden&&$('#otpSetup').hidden&&!$('#otpDialog').innerHTML.includes(key),'manual key masked on reopen')
- click('#otpReveal')
- assert($('#otpSecret').textContent===key,'reveal saved key')
- receive('conceal')
- assert(!$('#otpDialog').innerHTML.includes(key),'key hidden on deactivate')
- click('#otpReplace')
- await typeKey('GEZDGNBVGY3TQOJQ')
- click('#otpDialog .cancel')
- assert(!$('#otpCurrent').hidden&&!$('#otpKey').value&&$('#dialog').totp.secret===key,'cancel replacement returns to saved configuration')
- click('#otpRemove')
- click('#otpDialog [type=submit]')
- assert(!$('#dialog').totp&&current().totp,'only staged for removal')
+ assert($$('.accountFields input').map(el=>el.id).join(',')==='user,pass,url','editor has the same fields as creation')
+ assert(document.activeElement===$('#user')&&$('#user').value===address&&$('#pass').value==='test-manual','edit focuses the login field and preserves credentials')
+ assert($('#url').value==='https://claude.ai/'&&$('[data-act=openDraftURL]'),'edit keeps the login URL')
+ $('#pass').value='new-test-password'
  await submitForm()
- assert(!current().totp&&$('.otpAdd'),'removed on outer save')
- click('.otpAdd')
- await typeKey('123456')
- assert(!$('#otpError').hidden&&$('#otpDialog .primary').disabled,'reject a code used as a secret')
- click('.otpMethods button:nth-child(2)')
- const file=new File([Uint8Array.from(atob(otpImage),c=>c.charCodeAt(0))],'test.png',{type:'image/png'})
- $('#otpDrop').ondrop({preventDefault(){},dataTransfer:{files:[file]}})
- for(let i=0;i<100&&$('#otpDialog .primary').disabled&&$('#otpError').hidden;i++)await pause(50)
- assert(!$('#otpDialog .primary').disabled,'native QR import '+$('#otpError').textContent)
- await submitForm()
- const config=JSON.parse(await native('load')).items.find(x=>x.id===current().id).totp
- assert(config.secret===key&&config.period===60&&config.digits===8&&config.algorithm==='SHA256','saved QR parameters')
- assert(/^\d{4} \d{4}$/.test($('.otpDigits').innerText)&&!document.body.innerHTML.includes(key),'live code without exposing key')
- act('edit')
- click('.accountOptions [data-act=setupOTP]')
- click('#otpReveal')
- assert($('#otpSecret').textContent===key,'show key from imported QR')
- click('#otpViewQR')
- for(let i=0;i<100&&$('#otpQRPanel').hidden;i++)await pause(50)
- const png=$('#otpQRPanel img').src.split(',')[1]
- assert(png&&!$('#otpDialog').innerHTML.includes(key)&&/^\d{4} \d{4}$/.test($('#otpCurrent .otpDigits').innerText),'QR view hides raw secret and shows current code')
- const restored=parseTOTP(await native('authenticatorQR',png,{source:'drop'}),true)
- assert(Object.keys(restored).length===Object.keys(config).length&&Object.keys(config).every(key=>restored[key]===config[key]),'generated QR decodes to original key and parameters')
- receive('conceal')
- assert($('#otpQRPanel').hidden&&!$('#otpQRPanel img').hasAttribute('src'),'clear QR on deactivate')
- click('#otpDialog [type=submit]')
- click('#dialog .cancel')
+ const saved=JSON.parse(await native('load')).items.find(x=>x.id===account.id)
+ assert(saved.name===address&&saved.pass==='new-test-password','saving uses the login as the account name')
+ assert(saved.usage===legacy.usage&&saved.note===legacy.note&&saved.totp.secret===legacy.totp.secret,'legacy metadata survives save')
  act('reveal')
  assert($('#secret').textContent===current().pass,'reveal')
  act('reveal')
- assert(!document.body.innerText.includes('关联')&&!current().projects,'no links')
+ const inbox=db.items.find(r=>r.id===current().mailId&&r.type==='mail')
+ assert(inbox?.user===address&&$('.accountDetail [data-act=openAccountMail]').dataset.id===inbox.id&&!current().projects,'account links to the matching mailbox')
+ if(address==='one@example.test')assert(inbox.pass===''&&inbox.url===''&&!tabsFor(inbox.id).length,'new mailbox contains only the address')
  act('settings')
  assert(!$('#samples')&&!$('#accountAutofill'),'retired settings are hidden')
  await submitForm()
  assert(!$('#dialog'),'settings closes with Done')
  const first=current()
- const other={...first,id:uuid(),user:'two@example.com'}
+ let other={...first,id:uuid(),user:'two@example.com'}
  db.items.push(other)
  render()
  const more=()=>click(`.accountChildren [data-act=rowMore][data-id="${other.id}"]`)
@@ -750,22 +1034,202 @@ if(stage==='account'){
  more()
  assert($$('#rowMenu button').map(b=>b.textContent).join(',')==='编辑账号,移除账号','account actions')
  click('#rowMenu [data-option=edit]')
- assert($('#user').value===other.user&&current().id===first.id,'edit by row even with duplicate names')
- assert($('#accountExtras').hidden&&$('.extrasStatus').textContent==='已填写'&&!$('[data-act=generate]'),'editing keeps optional info collapsed')
- act('extras')
- assert($('#usage').value===other.usage&&$('#note').value===other.note,'preserve optional info')
- $('#name').value='Claude Team'
+ assert($('#user').value===other.user&&current().id===first.id,'open the editor for the chosen row')
+ assert(!$('#name')&&!$('#usage')&&!$('#note')&&!$('[data-act=setupOTP]'),'row editor shows the same fields')
+ const otherAddress='updated-login'
+ $('#user').value=otherAddress
  await submitForm()
- assert(items().find(x=>x.id===other.id).name==='Claude Team'&&current().name==='Claude Pro','save just the target account')
+ other=items().find(x=>x.user===otherAddress)
+ assert(items().length===2&&other?.name===otherAddress&&current().id===first.id&&current().user===address,'save just the target account')
  more()
  click('#rowMenu [data-option=delete]')
- assert($('#dialog .hint').textContent.includes(other.user)&&items().length===2,'confirm before removing')
+ assert($('#dialog .hint').textContent.split(otherAddress).length===2&&items().length===2,'confirm once with the updated login before removing')
  act('close')
  assert(items().length===2&&current().id===first.id,'cancel leaves accounts untouched')
  more()
  click('#rowMenu [data-option=delete]')
  await submitForm()
  assert(items().length===1&&current().id===first.id,'remove only the target account')
+ act('new')
+ act('newPlatform')
+ const url='http://intranet:2076/login?next='+('a'.repeat(300))+'#form'
+ $('#siteName').value='内网'
+ $('#siteURL').value=url
+ click('#siteDialog [type=submit]')
+ await wait()
+ assert(!$('#siteDialog')&&$('#url').value===url,'custom website keeps its full HTTP login URL')
+ $('#user').value='sample'
+ $('#pass').value='test-only'
+ await submitForm()
+ const library=JSON.parse(await native('load'))
+ const savedAccount=library.items.find(x=>x.id===current().id)
+ assert(savedAccount?.url===url&&library.accountPlatforms.find(x=>x.id===savedAccount.platformId)?.url===url,
+  'account and custom website keep the same HTTP URL after saving')
+ act('edit')
+ act('delete')
+ await submitForm()
+ await select(first.id)
+}
+if(stage==='account-mail-edit'){
+ const id=current().mailId
+ assert($('[data-act=openAccountMail]').textContent.trim()==='打开邮箱','unconfigured mailbox uses the same shortcut label')
+ act('openAccountMail')
+ await wait()
+ assert(current().id===id&&!webID&&$('.mailDetail')&&!$('[data-act=reveal]'),'unconfigured mailbox opens details without browser or password')
+ act('setMailURL')
+ assert(document.activeElement===$('#url')&&!$('#pass').value&&!$('[data-act=confirmMailReset]'),'first setup needs no reset')
+ $('#url').value='https://mail.example.test/'
+ $('#name').value='工作邮箱'
+ $('#pass').value='mail-only'
+ await submitForm()
+ const mail=current()
+ assert(mail.id===id&&!webID&&mail.pass==='mail-only'&&linkedAccounts(mail).length===1,'configuring the mailbox preserves its ID and link')
+ act('mailAccount')
+ await wait()
+ const home={...mail,id:uuid(),name:'个人邮箱',user:'home@example.test',pass:'other-mail'}
+ db.items.push(home,{...home,id:uuid(),name:'备用邮箱'})
+ await native('save',JSON.stringify(db))
+ await render()
+ assert($('[data-act=openAccountMail]').dataset.id===mail.id&&current().mailId===id,'website still points to the configured mailbox')
+ act('new')
+ click('[data-act=pickPlatform][data-id=github]')
+ const input=$('#user'),menu=$('#accountMailMenu')
+ const type=value=>{input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}))}
+ const key=key=>input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+ assert(input.getAttribute('role')==='combobox'&&!$('#accountMail')&&!$('#useMailAddress'),'login and mailbox share one field')
+ input.click()
+ assert(!menu.hidden&&menu.children.length===3,'click shows saved mailboxes')
+ key('Escape')
+ assert(menu.hidden&&$('#dialog'),'Escape closes only the picker')
+ type('工作')
+ assert(menu.children.length===1&&menu.firstElementChild.dataset.key===mail.id,'partial alias search')
+ key('ArrowDown')
+ key('Enter')
+ assert(menu.hidden&&input.value===mail.user&&!$('#pass').value,'keyboard choice fills only the login')
+ type('team-member')
+ assert(menu.hidden&&input.readMailId()===undefined,'unmatched username stays independent')
+ type('HOME@')
+ assert(menu.children.length===2&&menu.textContent.includes('home@example.test'),'case insensitive partial address')
+ type(home.user)
+ assert(input.readMailId()===home.id,'typed duplicate defaults to the first matching mailbox')
+ $('#pass').value='site-only'
+ click('#accountMailMenu [data-key="'+home.id+'"]')
+ assert(input.value===home.user&&input.readMailId()===home.id&&$('#pass').value==='site-only','click selects the exact mailbox and keeps the website password')
+ type('mail.example')
+ assert(menu.children.length===3,'search by mail service')
+ click('#accountMailMenu [data-key="'+mail.id+'"]')
+ assert(input.value===mail.user&&input.readMailId()===mail.id,'select a different mailbox')
+ assert($('#dialog').scrollWidth===$('#dialog').clientWidth,'mailbox control fits the compact editor')
+ click('.accountPicker .pickerButton')
+ const rect=menu.getBoundingClientRect()
+ assert(!menu.hidden&&rect.bottom<=innerHeight&&rect.top>=input.getBoundingClientRect().bottom,'dropdown fits the compact window')
+}
+if(stage==='account-mail-detail'){
+ $('#user').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+ await submitForm()
+ const account=current(),id=account.mailId
+ const shortcut=$('.accountDetail .value [data-act=openAccountMail]')
+ assert(id&&account.pass==='site-only'&&shortcut?.dataset.id===id&&shortcut.previousElementSibling.textContent===account.user,
+  'saved link has an inbox shortcut next to the login')
+ assert(shortcut.textContent.trim()==='打开邮箱'&&shortcut.querySelector('.logo')&&
+  shortcut.getBoundingClientRect().right<=shortcut.closest('.value').getBoundingClientRect().right,'shortcut fits with a mailbox icon and visible action')
+ assert($$('.accountDetail .field .label').map(el=>el.textContent.trim()).join(',')==='账号,密码,登录网址','linked accounts show the same three fields')
+ assert(!$('.accountDetail').innerHTML.includes('mail-only')&&!loginSummary(),'no mailbox password or suggestions in account details')
+ act('edit')
+ assert($('#user').readMailId()===id&&$('#pass').value==='site-only','edit restores mailbox and website password')
+ click('.accountPicker .pickerButton')
+ const options=$$('#accountMailMenu [role=option]')
+ assert(options.length===3&&options.every(o=>o.dataset.key)&&$('#accountMailMenu [aria-selected=true]').dataset.key===id,'only mailbox choices, with current login selected')
+ click('#accountMailMenu [aria-selected=false]')
+ const input=$('#user'),menu=$('#accountMailMenu')
+ const type=()=>input.dispatchEvent(new Event('input',{bubbles:true}))
+ input.value='@example.test'
+ input.setSelectionRange(0,0)
+ type()
+ assert(!menu.hidden&&menu.textContent.includes('home@example.test'),'domain-only search shows matching mailboxes')
+ for(const char of 'hom'){
+  const caret=input.selectionStart
+  input.setRangeText(char,caret,caret,'end')
+  type()
+  assert(!menu.hidden&&menu.children.length===2&&menu.textContent.includes('home@example.test'),'search keeps matching when typing before the domain')
+ }
+ assert(input.value==='hom@example.test'&&input.readMailId()===undefined&&$('#pass').value==='site-only','partial results leave the edit and its password intact')
+ act('close')
+ assert(current().mailId===id,'cancel keeps the saved link')
+}
+if(stage==='mail-accounts'){
+ const id=current().mailId
+ act('openAccountMail')
+ await wait()
+ assert(current().id===id&&current().pass==='mail-only'&&webID===id&&lastTab(id)?.primary,'open the exact mailbox in its home tab')
+ await run('details')
+ assert($$('[data-act=mailAccount]').length===2&&!$('.mailDetail').innerHTML.includes('site-only'),'one mailbox shows both websites without passwords')
+ const previous=current().user,next='renamed@example.test'
+ const accounts=linkedAccounts(current()).map(({id,pass})=>({id,pass}))
+ const before=await native('load')
+ act('edit')
+ const form=$('#dialog'),input=$('#user')
+ input.value=next
+ await submitForm()
+ const popup=$('#mailLinkDialog')
+ assert(popup?.open&&popup.textContent.includes(previous)&&popup.textContent.includes(next)&&
+  popup.textContent.includes('2 个网站登录账号'),'mail edit confirms the addresses and linked account count')
+ assert(document.activeElement===popup.querySelector('.cancel')&&await native('load')===before,'mail edit waits for confirmation')
+ click('#mailLinkDialog .cancel')
+ await wait()
+ assert(!$('#mailLinkDialog')&&$('#dialog')===form&&document.activeElement===input&&input.value===next&&
+  await native('load')===before,'cancel returns to the draft without changes')
+ await submitForm()
+ click('#mailLinkDialog .primary')
+ await wait()
+ const saved=JSON.parse(await native('load')).items
+ assert(!$('#dialog')&&!$('#mailLinkDialog')&&current().id===id&&current().user===next&&current().pass==='mail-only',
+  'synchronizing a mailbox edit preserves the inbox and its password')
+ assert(accounts.every(account=>saved.some(row=>row.id===account.id&&row.mailId===id&&row.user===next&&row.pass===account.pass))&&
+  $$('[data-act=mailAccount]').length===2,'both linked website logins update with their own passwords')
+}
+if(stage==='account-mail-login'){
+ const mail=current()
+ const github=db.items.find(r=>r.platformId==='github')
+ click('[data-act=mailAccount][data-id="'+github.id+'"]')
+ await wait()
+ assert(current()===github&&!webID,'reverse link opens the selected website details')
+ const changeLogin=async user=>{
+  act('edit')
+  $('#user').value=user
+  $('#user').dispatchEvent(new Event('input',{bubbles:true}))
+  await submitForm()
+  assert(section==='account'&&!webID&&!$('#dialog,#duplicateDialog,#toast.show')&&current().user===user&&current().pass==='site-only','changing the login is silent and preserves the password')
+ }
+ await changeLogin('team-member')
+ assert(!$('.accountDetail [data-act=openAccountMail]')&&current().mailId===undefined,'a plain username has no mailbox')
+ await changeLogin(mail.user.toUpperCase())
+ assert(current().mailId===mail.id&&linkedAccounts(mail).length===2,'typing the address restores the link')
+ await changeLogin('new-login\u200B＠company。test')
+ const changed=current()
+ const inbox=db.items.find(r=>r.id===changed.mailId)
+ assert(inbox?.user==='new-login@company.test'&&inbox.pass===''&&mail.pass==='mail-only'&&linkedAccounts(mail).length===1,'changing the login moves only that website to a new blank mailbox')
+ assert($('.accountMailShortcut')?.dataset.id===inbox.id,'pasted login shows the inbox shortcut')
+ await select(items().find(r=>r.platformId==='claude').id)
+ await run('openAccountMail',$('[data-act=openAccountMail]'))
+ await run('details')
+ act('delete')
+ assert($('#dialog .hint').textContent.includes('1 个网站账号'),'mail removal shows remaining link count')
+ await submitForm()
+ const saved=JSON.parse(await native('load')).items
+ assert(saved.find(r=>r.id===changed.id)?.mailId===inbox.id&&saved.find(r=>r.id===changed.id)?.pass==='site-only','other addresses and passwords stay intact')
+ assert(!saved.some(r=>r.id===mail.id)&&saved.filter(r=>r.type==='account').length===2,'deleting mail keeps both websites')
+ changed.mailId=''
+ db.items.push({id:uuid(),type:'account',user:'old@company.test',pass:'old-site',url:'https://company.test/'})
+ await native('save',JSON.stringify(db))
+ await init()
+ await wait()
+ const restored=JSON.parse(await native('load')).items
+ const added=restored.filter(r=>r.type==='mail'&&r.user==='old@company.test')
+ assert(!$('#dialog')&&!$('#duplicateDialog')&&!$('#toast.show')&&!tabsFor(added[0]?.id).length,'startup backfill stays silent and opens no mailbox')
+ assert(added.length===1&&!added[0].url&&added[0].pass===''&&restored.some(r=>r.type==='account'&&r.mailId===added[0].id),'startup creates and persists a missing mailbox for an older login')
+ assert(!restored.some(r=>r.type==='mail'&&r.user===mail.user),'removed mail stays removed on restart')
+ assert(linkedAccounts(inbox)[0]?.id===changed.id,'legacy empty link resolves by login on restart')
 }
 if(stage==='project'){
  nav('project')
@@ -844,7 +1308,7 @@ if(stage==='tests'){
  await wait()
  assert(current()?.name==='工作邮箱'&&current().pass==='test-only'&&!('restore' in current()),'reload last mail')
  nav('account')
- assert(items().length===1&&current().name==='Claude Pro','account retained')
+ assert(items().length===1&&current().name==='office@example.com','account retained')
 }
 if(stage==='google'){
  nav('mail')

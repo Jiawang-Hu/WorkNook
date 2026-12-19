@@ -133,6 +133,7 @@ final class Vault {
         try bytes.write(to:file, options:.atomic)
     }
     private var materialRoot:URL { file.appendingPathExtension("materials") }
+    private var todoRoot:URL { file.appendingPathExtension("todo-materials") }
     // Prepare new/renamed directories before acknowledging a project save.
     // A failed vault write must not remove any material added outside the app.
     func saveLibrary(_ json:String, importing:Set<UUID>) throws {
@@ -157,7 +158,31 @@ final class Vault {
 
     func projectFiles(_ id:String) throws -> ProjectFiles {
         guard canSave, let json = try read() else { throw VaultFailure.notReady }
-        return try ProjectFiles(library:json,project:id,root:materialRoot)
+        return try ProjectFiles(library:json,project:id,root:materialRoot,todoRoot:todoRoot)
+    }
+    func materialTree(_ id:String) throws -> [String:ProjectFiles] {
+        guard canSave, let json = try read() else { throw VaultFailure.notReady }
+        return try ProjectFiles.tree(library:json,project:id,root:materialRoot,todoRoot:todoRoot)
+    }
+    func materialFiles(_ owner:String) throws -> ProjectFiles {
+        guard owner.hasPrefix("todo:") else { return try projectFiles(owner) }
+        guard canSave, let json = try read(), let id = UUID(uuidString:String(owner.dropFirst(5))),
+              try ProjectFiles.todoIDs(in:json).contains(id) else { throw ProjectFiles.Failure.unavailable }
+        return ProjectFiles(todo:id,root:todoRoot,projectRoot:materialRoot)
+    }
+    func removingTodoFiles(_ ids:[String],from next:String,importing:Set<UUID>) throws -> [ProjectFiles] {
+        guard !ids.isEmpty else { return [] }
+        guard canSave, let json = try read() else { throw VaultFailure.notReady }
+        let removed = Set(ids.compactMap(UUID.init(uuidString:)))
+        guard removed.count == ids.count, try removed.isSubset(of:ProjectFiles.todoIDs(in:json)),
+              try removed.isDisjoint(with:ProjectFiles.todoIDs(in:next)) else { throw ProjectFiles.Failure.unavailable }
+        guard removed.isDisjoint(with:importing) else { throw ProjectFiles.Failure.copying }
+        return try removed.compactMap { id in
+            let files = ProjectFiles(todo:id,root:todoRoot,projectRoot:materialRoot)
+            guard FileManager.default.fileExists(atPath:files.folder.path) else { return nil }
+            try files.directory.validate(files.folder)
+            return files
+        }
     }
     private var locationsFile:URL { file.appendingPathExtension("locations") }
     private let locationHeader = Data("Nook-mail-locations-v1".utf8)
@@ -182,6 +207,7 @@ final class Vault {
         try? FileManager.default.removeItem(at:file)
         try? FileManager.default.removeItem(at:locationsFile)
         try? FileManager.default.removeItem(at:materialRoot)
+        try? FileManager.default.removeItem(at:todoRoot)
         var result = errSecNotAvailable
         try? withKeys { proxy in proxy.removeTestKey(scope) { result = $0 } }
         if result != errSecSuccess && result != errSecItemNotFound {

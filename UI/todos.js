@@ -180,21 +180,40 @@ function todoChoices(status,name='status'){
   <span>${icon(todoStateIcons[id],17)}${label}</span></label>`).join('')
  return `<div class="todoChoices" role="radiogroup" aria-label="状态">${choices}</div>`
 }
+function todoDetail(r){
+ const project=todoProject(r.projectKey)
+ const link=project?`<button class="todoLink" data-act="todoProject" title="前往项目详情">${todoProjectMark(project,24)}<span>${esc(projectPath(project))}</span>${icon('open',17)}</button>`:'<span class="dim">未关联项目</span>'
+ const projectField=detailField('project','关联项目',link)
+ const note=detailField('note','任务描述',r.note?`<div class="note">${esc(r.note)}</div>`:'')
+ const title=`${icon('todo',30)}<h1 title="${esc(r.name)}">${esc(r.name)}</h1>`
+ if(section==='project')return `<div class="projectDetail">
+  <section class="sheet projectOverview todoSheet">
+   <div class="heading">${title}${todoBadge(r.status)}</div>
+   <div class="projectFields">${projectField}${r.note?note:''}</div>
+  </section>
+  ${materialPanel('todo:'+r.id)}
+ </div>`
+ const materials=project?`<div class="todoFileActions">
+   <button data-act="openTodoMaterials" title="在项目管理中查看待办资料">${icon('eye',18)}查看资料</button>
+   <button data-act="addTodoMaterials" title="在项目管理中添加待办资料">${icon('plus',18)}添加资料</button>
+  </div>`:'<button class="link" data-act="edit">关联项目</button>后可查看或添加资料'
+ return `<section class="sheet detail todoSheet">
+  <div class="heading">${title}<div class="tools">${button('delete','trash','删除待办')}</div></div>
+  ${projectField}
+  ${detailField('activity','状态',todoChoices(r.status,'todoDetailStatus'))}
+  ${detailField('folder','待办资料',materials)}
+  ${note}
+  <div class="actions"><button class="primary" data-act="edit">${icon('edit',18)}编辑待办</button></div>
+ </section>`
+}
 function showTodo(r){
  const hiding=hideBrowser()
- const project=todoProject(r?.projectKey)
- const link=project?`<button class="todoLink" data-act="todoProject" title="前往项目详情">${todoProjectMark(project,24)}<span>${esc(projectPath(project))}</span>${icon('open',17)}</button>`:'<span class="dim">未关联项目</span>'
- $('main').innerHTML=r?`<section class="sheet detail todoSheet">
-  <div class="heading">${icon('todo',30)}<h1>${esc(r.name)}</h1><div class="tools">${button('delete','trash','删除待办')}</div></div>
-  ${detailField('project','关联项目',link)}
-  ${detailField('activity','状态',todoChoices(r.status,'todoDetailStatus'))}
-  ${detailField('note','任务描述',r.note?`<div class="note">${esc(r.note)}</div>`:'')}
-  <div class="actions"><button class="primary" data-act="edit">${icon('edit',18)}编辑待办</button></div>
- </section>`:`<div class="sheet welcome"><div class="emptyIcon">${icon('todo',34)}</div>
+ $('main').innerHTML=r?todoDetail(r):`<div class="sheet welcome"><div class="emptyIcon">${icon('todo',34)}</div>
   <h1>${items().length?'暂无匹配的待办':'还没有待办事项'}</h1>
   <p>${items().length?'试试调整搜索或筛选条件。':'创建待办并关联项目，随时跟进任务进度。'}</p>
   <button class="primary" data-act="new">${icon('plus')}新建待办</button></div>`
- if(r){
+ if(r&&section==='project')mountMaterials()
+ else if(r){
   const choices=$('.todoSheet .todoChoices')
   choices.onchange=e=>changeTodoStatus(r.id,e.target.value,choices)
  }
@@ -205,8 +224,8 @@ function todoAssignment(project,label='关联项目',required=false){
   <div class="value"><div class="todoPicker">
    <input id="todoProject" maxlength="240" placeholder="选择或输入项目名称" value="${esc(project?.name)}" ${required?'required':''}
     role="combobox" aria-expanded="false" aria-controls="todoProjectMenu" aria-describedby="todoHint" autocomplete="off">
-   <button type="button" id="todoPickerButton" aria-haspopup="listbox" aria-expanded="false" aria-controls="todoProjectMenu">选择已有项目${icon('down',18)}</button>
-   <div id="todoProjectMenu" role="listbox" aria-label="已有项目" hidden></div>
+   <button type="button" class="pickerButton" id="todoPickerButton" aria-haspopup="listbox" aria-expanded="false" aria-controls="todoProjectMenu">选择已有项目${icon('down',18)}</button>
+   <div class="pickerMenu" id="todoProjectMenu" role="listbox" aria-label="已有项目" hidden></div>
   </div>
   <div class="todoOwner" hidden><span id="todoOwnerLabel">项目归属</span>
    <div class="ownerChoices" role="radiogroup" aria-labelledby="todoOwnerLabel">${projectOwnerChoices(projectOwners[0])}</div>
@@ -217,16 +236,14 @@ function todoPickerMatches(rows,labels,query){
  return rows.filter(p=>p&&[p.name,labels.get(projectKey(p)),projectHost(p)].some(value=>value&&todoNameKey(value).includes(query)))
 }
 function mountTodoPicker(form,project,sourceKey=null){
- const picker=form.querySelector('.todoPicker'),input=$('#todoProject'),trigger=$('#todoPickerButton')
- const menu=$('#todoProjectMenu'),hint=$('#todoHint'),owner=form.querySelector('.todoOwner')
+ const picker=form.querySelector('.todoPicker'),input=$('#todoProject')
+ const hint=$('#todoHint'),owner=form.querySelector('.todoOwner')
  const projects=todoProjects(),labels=todoProjectLabels(projects)
  const rows=sourceKey!==null?projects.filter(p=>projectKey(p)!==sourceKey):[null,...projects]
- let selected=project||null,active=-1
- let visibleRows=[],options=[]
+ let selected=project||null
  const keyOf=p=>p?projectKey(p):''
  function sync(){
   input.dataset.key=keyOf(selected)
-  options.forEach((option,i)=>option.setAttribute('aria-selected',String(visibleRows[i]===selected)))
   const name=todoNameKey(input.value)
   const matches=name?projects.filter(p=>todoNameKey(p.name)===name):[]
   owner.hidden=!name||!!matches.length
@@ -235,75 +252,26 @@ function mountTodoPicker(form,project,sourceKey=null){
    label!==input.value?label:projectOwner(selected)+'项目'):
    matches.length>1?'有多个同名项目，请点「选择已有项目」指定一个。':'直接输入新项目名称，保存时自动创建。'
  }
- function highlight(index){
-  options[active]?.classList.remove('active')
-  active=index
-  const option=options[index]
-  if(!option){input.removeAttribute('aria-activedescendant');return}
-  option.classList.add('active')
-  input.setAttribute('aria-activedescendant',option.id)
-  option.scrollIntoView({block:'nearest'})
- }
- function expand(open,query=''){
-  highlight(-1)
-  if(open){
-   visibleRows=todoPickerMatches(rows,labels,query)
-   open=!query||visibleRows.length>0
-   menu.innerHTML=visibleRows.map((p,i)=>{
-    const label=p?labels.get(projectKey(p)):'未关联项目'
-    return `<div role="option" id="todoOption${i}" data-key="${esc(keyOf(p))}" title="${esc(label)}" aria-selected="${p===selected}">
-     ${todoProjectMark(p,22)}<span>${esc(label)}</span>${icon('check',18,'choiceCheck')}</div>`
-   }).join('')+(!query&&!rows.some(Boolean)?'<p>暂无可选项目，输入名称即可新建</p>':'')
-   options=Array.from(menu.querySelectorAll('[role=option]'))
+ mountSearchPicker(picker,{
+  selected:()=>selected,
+  search:query=>todoPickerMatches(rows,labels,todoNameKey(query)),
+  option:p=>{
+   const title=p?labels.get(projectKey(p)):'未关联项目'
+   return {key:keyOf(p),title,content:todoProjectMark(p,22)+`<span>${esc(title)}</span>`}
+  },
+  empty:rows.some(Boolean)?'':'暂无可选项目，输入名称即可新建',
+  onInput(){
+   const name=todoNameKey(input.value)
+   const matches=projects.filter(p=>todoNameKey(p.name)===name)
+   selected=!name?null:matches.length===1?matches[0]:undefined
+   sync()
+  },
+  onChoose(p){
+   selected=p
+   input.value=p?.name||''
+   sync()
   }
-  menu.hidden=!open
-  for(const el of [input,trigger])el.setAttribute('aria-expanded',String(open))
-  if(open){
-   menu.scrollTop=0
-   options[visibleRows.indexOf(selected)]?.scrollIntoView({block:'nearest'})
-  }
- }
- function choose(index){
-  selected=visibleRows[index]
-  input.value=selected?.name||''
-  sync()
-  expand(false)
-  input.focus()
- }
- trigger.onmousedown=e=>e.preventDefault()
- trigger.onclick=()=>{input.focus();expand(menu.hidden)}
- input.onclick=()=>expand(true,selected?'':todoNameKey(input.value))
- input.oninput=()=>{
-  const name=todoNameKey(input.value)
-  const matches=projects.filter(p=>todoNameKey(p.name)===name)
-  selected=!name?null:matches.length===1?matches[0]:undefined
-  sync()
-  expand(true,name)
- }
- menu.onmousedown=e=>{if(e.target.closest('[role=option]'))e.preventDefault()}
- menu.onclick=e=>{
-  const option=e.target.closest('[role=option]')
-  if(option)choose(options.indexOf(option))
- }
- menu.onpointermove=()=>{if(active!==-1)highlight(-1)}
- picker.onfocusout=e=>{if(!picker.contains(e.relatedTarget))expand(false)}
- form.onpointerdown=e=>{if(!picker.contains(e.target))expand(false)}
- picker.onkeydown=e=>{
-  if(e.isComposing)return
-  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-   const down=e.key==='ArrowDown'
-   input.focus()
-   if(menu.hidden)expand(true)
-   if(!visibleRows.length)return
-   const start=active<0?visibleRows.indexOf(selected):active
-   highlight(start<0?(down?0:visibleRows.length-1):(start+(down?1:-1)+visibleRows.length)%visibleRows.length)
-  }else if(e.key==='Escape'&&!menu.hidden)expand(false)
-  else if(e.key==='Enter'&&!menu.hidden&&active>=0)choose(active)
-  else if(e.key==='Tab'){expand(false);return}
-  else return
-  e.preventDefault()
-  e.stopPropagation()
- }
+ })
  sync()
 }
 function editTodo(r,group){
@@ -380,7 +348,7 @@ function todoGroupAction(key,action){
   form.dataset.sourceKey=key
   mountTodoPicker(form,null,key)
  }else if(action==='delete'){
-  dialog('删除全部待办',`<p class="hint">确认删除「${name}」${key?'关联的':'中的'}全部 ${count} 条待办（包含所有状态）？此操作无法撤销。${key?'项目和资料会保留。':''}</p>`,
+  dialog('删除全部待办',`<p class="hint">确认删除「${name}」${key?'关联的':'中的'}全部 ${count} 条待办（包含所有状态）？这些待办的资料文件夹将移到废纸篓，包括拖入的原件。${key?'项目和项目资料会保留。':''}</p>`,
    'deleteProjectTodos','删除全部待办')
   $('#dialog').dataset.sourceKey=key
  }
@@ -407,7 +375,7 @@ async function removeProjectTodos(){
  const key=$('#dialog').dataset.sourceKey
  if(key&&!todoProject(key))return notify('原项目已不存在',true)
  const ids=new Set(projectTodos(key).map(t=>t.id))
- if(await commit(()=>{db.todos=db.todos.filter(t=>!ids.has(t.id))})){
+ if(await commit(()=>{db.todos=db.todos.filter(t=>!ids.has(t.id))},{removeTodos:[...ids]})){
   if(!db.todos.length)todoStatus=''
   list({refresh:true})
   notify('已删除 '+ids.size+' 条待办')
@@ -435,7 +403,7 @@ async function changeTodoStatus(id,status,choices){
 }
 function confirmTodoRemoval(r){
  const editor=$('#dialog.todoEditor')
- dialog('删除待办',`<p class="hint">确认删除「${esc(r.name)}」？关联的项目和资料会保留。</p>`,'deleteTodo','删除')
+ dialog('删除待办',`<p class="hint">确认删除「${esc(r.name)}」？该待办的资料文件夹将移到废纸篓，包括拖入的原件。关联的项目和项目资料会保留。</p>`,'deleteTodo','删除')
  formItem=r
  if(editor)$('#dialog').onDismiss=()=>{
   $('#dialog').replaceWith(editor)
@@ -443,7 +411,7 @@ function confirmTodoRemoval(r){
  }
 }
 async function removeTodo(r){
- if(await commit(()=>{db.todos=db.todos.filter(t=>t.id!==r.id)})){
+ if(await commit(()=>{db.todos=db.todos.filter(t=>t.id!==r.id)},{removeTodos:[r.id]})){
   if(!db.todos.length)todoStatus=''
   list({refresh:true})
  }

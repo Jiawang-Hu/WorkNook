@@ -41,12 +41,21 @@
 .todoBadge.done:before{background:#0aa559}
 
 .todoSheet .heading>.icon{color:var(--accent);width:1.95em;height:1.95em;filter:drop-shadow(0 3px 4px #453dff25)}
-.todoSheet .heading h1{-webkit-line-clamp:unset;overflow-wrap:anywhere}
-.todoSheet .field:has(.note){align-items:flex-start;min-height:5em}
+.todoSheet.detail .heading h1{-webkit-line-clamp:unset;overflow-wrap:anywhere}
+.todoSheet.detail .field:has(.note){align-items:flex-start;min-height:5em}
+.todoSheet.projectOverview .heading h1{-webkit-line-clamp:2;overflow-wrap:anywhere;font-size:clamp(20px,1.8vw,30px)}
+.todoSheet .projectFields{margin-top:1em}
 .todoLink{justify-content:flex-start;gap:.5em;text-align:left;max-width:100%;font-weight:550;padding:.28em .4em;margin-left:-.4em;border-radius:.6em}
 .todoLink span:not(.logo){min-width:0;overflow-wrap:anywhere}
 .todoLink>.icon{color:var(--accent)}
-.todoSheet .todoChoices{max-width:21em}
+.todoSheet .todoChoices,.todoFileActions{max-width:21em;font-size:.94em}
+.todoFileActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7em}
+.todoFileActions button{
+ height:2.7em;border-radius:99px;gap:.42em;font-weight:560;white-space:nowrap;
+ color:#3945bc;background:#ffffffb8;border:1px solid #cdd5fb;box-shadow:0 2px 4px #3348b20d
+}
+.todoFileActions [data-act=addTodoMaterials]{color:#3837db;background:#e8eaff;border-color:#dbe0ff}
+.todoFileActions button:hover:not(:disabled){background:#dfe4ff;border-color:#aab5ff;color:#292ccc}
 .dialog.todoEditor{width:588px;font-size:15px;padding:26px 30px}
 .todoEditor h2{display:flex;align-items:center;gap:.55em;margin-bottom:18px}
 .todoEditor h2 svg{color:var(--accent)}
@@ -63,25 +72,11 @@
 #todoNote{margin:0;min-height:6em}
 .todoPicker{position:relative}
 .todoPicker input{flex:1;padding-right:.35em}
-#todoPickerButton{flex:none;gap:.24em;margin-right:4px;padding:.38em .55em .38em .8em;border-radius:.55em;color:#373be0;background:#e9ebff;font-size:.88em;font-weight:600}
-#todoPickerButton:hover,#todoPickerButton[aria-expanded=true]{background:#dfe2ff}
-#todoPickerButton[aria-expanded=true] svg{transform:rotate(180deg)}
 .todoOwner{display:flex;align-items:center;gap:.65em;margin-top:.5em;font-size:.9em}
 .todoOwner>span{color:var(--sub);white-space:nowrap}
 .todoOwner .ownerChoices{flex:1;min-width:0;height:2.35em;margin:0;padding:2px;border-radius:99px}
 .todoOwner .ownerChoices span{border-radius:99px}
 .todoOwner .ownerChoices input:checked+span{background:#dfe2ff;color:var(--accent);box-shadow:none}
-#todoProjectMenu{position:absolute;top:calc(100% + 7px);left:-1px;right:-1px;z-index:2;padding:5px;max-height:192px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid #d1d7f7;border-radius:15px;background:linear-gradient(130deg,#fff,#f8f8ff);box-shadow:0 8px 24px #24369624,0 2px 5px #38479812;-webkit-user-select:none;user-select:none}
-#todoProjectMenu [role=option]{display:flex;align-items:center;gap:.85em;padding:.34em 1em;min-height:34px;cursor:pointer;border-radius:10px;font-weight:510}
-#todoProjectMenu [data-key=""]{position:relative;margin-bottom:6px}
-#todoProjectMenu [data-key=""]:after{content:"";position:absolute;inset:auto 10px -3px;height:1px;background:var(--line)}
-#todoProjectMenu span:not(.logo){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#todoProjectMenu [role=option]>.icon{color:#52639a}
-#todoProjectMenu .choiceCheck{margin-left:auto;visibility:hidden;color:var(--accent)}
-#todoProjectMenu [aria-selected=true] .choiceCheck{visibility:visible}
-#todoProjectMenu [role=option]:is(:hover,.active){color:var(--accent);background:#e8e9ff}
-#todoProjectMenu [role=option]:is(:hover,.active)>.icon{color:inherit}
-#todoProjectMenu p{padding:.65em 1em;color:var(--sub);font-size:.9em}
 #todoName:focus,.todoPicker:focus-within,#todoNote:focus{border-color:#777fff;box-shadow:0 0 0 3px #787aff17}
 #todoHint{display:block;color:var(--sub);font-size:.84em;font-weight:420;margin-top:.32em}
 /* The same moving selection capsule is used in the form and details. */
@@ -99,6 +94,8 @@
 .todoChoices[aria-busy=true]{pointer-events:none}
 @container (max-width:420px){
  .todoSheet .todoChoices span{gap:.22em;font-size:.92em}
+ .todoFileActions{gap:.45em}
+ .todoFileActions button{gap:.26em;font-size:.94em}
 }
 @media(prefers-reduced-motion:reduce){
  .todoChoices:before,.todoChoices span,#todoGrouping .icon{transition:none}

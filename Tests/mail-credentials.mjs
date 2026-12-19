@@ -30,7 +30,7 @@ function fixture({failSave=false,provider}={}){
     return {valid:!this.value||/^[^@\s]+@[^@\s]+$/.test(this.value)}
    }}
   }},setTimeout:()=>0})
- for(const file of ['icons','login','tabs','app']){
+ for(const file of ['icons','accounts','login','tabs','app']){
   vm.runInContext(readFileSync(new URL('../UI/'+file+'.js',import.meta.url),'utf8'),ctx)
  }
  const model=vm.runInContext(`(()=>{
@@ -46,6 +46,106 @@ function fixture({failSave=false,provider}={}){
  })()`,ctx)
  return {model,events,fields,document:ctx.document,ctx}
 }
+
+test('older email logins create one passwordless mailbox per missing address, without guessing a web host',async()=>{
+ const {ctx,events}=fixture()
+ const rows=vm.runInContext(`(()=>{
+  const accounts=['  Team@GMAIL.com  ','team@gmail.com','Old@example.com','other@example.com',
+   'owner@private.example','a@hotmail.com','hello@icloud.com','123456@qq.com','plain','user@host',
+   'a@@example.com','no space@example.org'].map((user,i)=>({
+    type:'account',id:'site-'+i,user,pass:'website-only',url:'https://login.website.test/'
+   }))
+  db.items.push(...accounts,{type:'account',user:'unlinked@example.com',mailId:''},
+   {type:'account',user:'example@example.com',sample:true},{type:'project',user:'project@example.com'})
+  const additions=missingAccountMailboxes(db.items)
+  addAccountMailboxes(additions)
+  return {accounts,mail:db.items.filter(r=>r.type==='mail'),again:missingAccountMailboxes(db.items)}
+ })()`,ctx)
+ assert.equal(rows.again.length,0)
+ assert.equal(rows.mail.length,7)
+ assert.equal(rows.mail[1].pass,'other')
+ const created=rows.mail.slice(2)
+ assert.deepEqual(Array.from(created,m=>m.url),['https://mail.google.com/','','https://outlook.live.com/mail/','https://www.icloud.com/mail/','https://mail.qq.com/'])
+ assert.ok(created.every(m=>m.pass===''&&m.name===''))
+ assert.equal(created[0].user,'Team@GMAIL.com')
+ assert.equal(rows.accounts[0].mailId,created[0].id)
+ assert.equal(rows.accounts[1].mailId,created[0].id)
+ assert.equal(ctx.linkedAccounts(created[0]).length,2)
+ assert.equal(ctx.linkedAccounts(created[1]).length,1)
+ assert.match(ctx.mailDetail(created[1]),/setMailURL/)
+ assert.doesNotMatch(ctx.mailDetail(created[1]),/website-only|data-act="open"|data-act="reveal"/)
+ assert.equal(events.length,0)
+})
+
+test('pasted addresses link to the provider by default, preserving explicit choices and website credentials',()=>{
+ const {ctx,events}=fixture()
+ const state=vm.runInContext(String.raw`(()=>{
+  const first=mailboxRecord('https://custom.example.test/','me@gmail.com','first')
+  const gmail=mailboxRecord(providers.Gmail,'Me@Gmail.com','second')
+  const site={type:'account',id:'a',user:'me\u200b＠gmail。com',pass:'website'}
+  const qq={type:'account',id:'b',user:'\u200e12345678@qq.com\u200b',pass:'other'}
+  const outlook={type:'account',id:'c',user:'team+work @ outlook.com',pass:'site'}
+  db.items=[first,gmail,site,qq,outlook]
+  addAccountMailboxes(missingAccountMailboxes(db.items))
+  const {resolve}=accountMailboxes()
+  return {site,first,gmail,defaultId:resolve(site).id,choice:resolve({...site,mailId:first.id}).id,
+   created:db.items.slice(5),again:missingAccountMailboxes(db.items)}
+ })()`,ctx)
+ assert.equal(state.site.user,'me\u200b＠gmail。com')
+ assert.equal(state.site.pass,'website')
+ assert.equal(state.defaultId,state.gmail.id)
+ assert.equal(state.choice,state.first.id)
+ assert.equal(state.first.pass,'first')
+ assert.equal(state.gmail.pass,'second')
+ assert.deepEqual(Array.from(state.created,r=>[r.user,r.url,r.pass]),[
+  ['12345678@qq.com','https://mail.qq.com/',''],
+  ['team+work@outlook.com','https://outlook.live.com/mail/','']
+ ])
+ assert.equal(state.again.length,0)
+ assert.equal(events.length,0)
+})
+
+test('account save creates and links mail in the same write, rolls back on failure and never opens the inbox',async()=>{
+ for(const failSave of [false,true]){
+  const {ctx,events,fields}=fixture({failSave})
+  fields['#dialog'].dataset={}
+  fields['#user'].value='first@unknown.test'
+  fields['#user'].readMailId=()=>undefined
+  fields['#url']={value:'https://some-site.test/'}
+  await vm.runInContext("section='account';submit(null)",ctx)
+  assert.deepEqual(events.map(msg=>msg.action),['save'])
+  const items=JSON.parse(events[0].value).items
+  const account=items[0],mail=items.find(item=>item.id===account.mailId)
+  assert.equal(account.pass,'test secret')
+  assert.equal(mail.user,account.user)
+  assert.equal(mail.pass,'')
+  assert.equal(mail.url,'')
+  assert.equal(vm.runInContext('db.items.length',ctx),failSave?2:4)
+  if(failSave)continue
+  fields['#user'].value='new@gmail.com'
+  await vm.runInContext('submit(current())',ctx)
+  const edited=JSON.parse(events[1].value).items
+  assert.equal(edited.find(item=>item.id===edited[0].mailId).user,'new@gmail.com')
+  assert.ok(edited.some(item=>item.id===mail.id&&item.user===mail.user))
+ }
+})
+
+test('adding a custom mailbox completes the matching address-only entry and keeps its links',async()=>{
+ const {ctx,model,events}=fixture({provider:'custom'})
+ vm.runInContext(`db.items=[{type:'account',id:'website',user:'Unit@Example.com',pass:'website-only'}]
+  addAccountMailboxes(missingAccountMailboxes(db.items))
+  db.items[1].name='团队'`,ctx)
+ await model.saveMailbox()
+ const {items}=JSON.parse(events[0].value)
+ assert.equal(items.length,2)
+ const [account,mail]=items
+ assert.equal(account.mailId,mail.id)
+ assert.equal(account.pass,'website-only')
+ assert.equal(mail.pass,'test secret')
+ assert.equal(mail.name,'团队')
+ assert.equal(mail.url,'https://mail.example.com/')
+ assert.equal(model.current().id,mail.id)
+})
 
 test('mail search matches aliases, saved and detected addresses without matching notes or provider URLs',()=>{
  const {ctx,fields}=fixture()
@@ -100,12 +200,11 @@ test('startup dispatches every eligible page without timers or waiting for the f
                 {id:'empty',type:'project'},{id:'site',type:'project',url:'https://site.test'})
   warmPages(recent)
  `,ctx)
- assert.deepEqual(events,['legacy','work','site','latest','personal','older','first'])
+ assert.deepEqual(events,['legacy','site','latest','older','first'])
  release(true)
  await started
  assert.equal(events.at(-1),'preconnect')
- assert.equal(vm.runInContext("lastTab('work').id",ctx),'work')
- assert.equal(vm.runInContext("tabsFor('personal')[0].selected",ctx),false)
+ assert.equal(vm.runInContext("tabsFor('work').length + tabsFor('personal').length",ctx),0)
  assert.equal(vm.runInContext("tabsFor('older')[0].selected",ctx),false)
  assert.equal(vm.runInContext("lastTab('legacy').selected",ctx),true)
  for(const id of ['closed','unvisited']){
@@ -129,7 +228,7 @@ test('startup sends only candidate IDs without opening unvisited, recent-only or
  `,ctx)
  assert.equal(events.length,1)
  assert.equal(events[0].action,'preconnect')
- assert.deepEqual(Array.from(events[0].ids),['link','unused','extra','same','remove','last','inbox','legacy'])
+ assert.deepEqual(Array.from(events[0].ids),['link','extra','remove','inbox','legacy'])
  assert.deepEqual(Object.keys(events[0]).sort(),['action','ids','value'])
  assert.equal(vm.runInContext("tabsFor('unused').length",ctx),0)
  assert.equal(vm.runInContext("tabsFor('last').length + tabsFor('remove').length",ctx),0)
@@ -169,7 +268,7 @@ test('startup dispatches restored pages while hidden and stops under memory pres
   return 'stop'
  }
  await vm.runInContext(`
-  db.items.push({id:'work',type:'account',url:'https://work.test'})
+  db.items.push({id:'work',type:'project',url:'https://work.test'})
   warmPages({mail:[],open:{b:true,work:true}})
  `,ctx)
  assert.deepEqual(events,['b','work'])
@@ -304,6 +403,96 @@ function signInFixture(options){
  f.finish=(data={})=>f.model.updateMailIdentity({id:'a',tab:'a',signedIn:true,account:'after@gmail.com',...data})
  return f
 }
+
+test('switching inboxes detaches only that mailbox and rolls the link back on save failure',async()=>{
+ for(const failSave of [true,false]){
+  const {ctx,finish,model}=signInFixture({failSave})
+  vm.runInContext(`db.items.push(
+   {type:'account',id:'site-a',user:'before@gmail.com',pass:'site-only',mailId:'a'},
+   {type:'account',id:'site-b',user:'other@example.com',pass:'second',mailId:'b'}
+  )`,ctx)
+  await finish()
+  const [first,second]=vm.runInContext("db.items.filter(r=>r.type==='account')",ctx)
+  assert.equal(first.mailId,failSave?'a':'')
+  assert.equal(first.user,'before@gmail.com')
+  assert.equal(first.pass,'site-only')
+  assert.equal(second.mailId,'b')
+  assert.equal(second.pass,'second')
+  assert.equal(model.loginSummary().saved,failSave)
+  assert.equal(ctx.linkedAccounts(model.current()).length,failSave?1:0)
+ }
+})
+
+test('changing a label keeps the link, and saving only a new mailbox address detaches it',async()=>{
+ const {model,ctx,fields,events}=signInFixture()
+ const prompts=[]
+ ctx.confirmationDialog=async (...args)=>{prompts.push(args);return 'skip'}
+ vm.runInContext(`db.items.push({type:'account',id:'site',mailId:'a',user:'before@gmail.com',pass:'site-only'})`,ctx)
+ fields['#dialog'].dataset={}
+ fields['#user'].value='BEFORE@gmail.com'
+ fields['#name'].value='工作邮箱'
+ await model.submit()
+ assert.equal(ctx.linkedAccounts(model.current())[0].id,'site')
+ await vm.runInContext("formItem=current();run('resetMailLogin')",ctx)
+ assert.notEqual(model.current().id,'a')
+ const website=()=>JSON.parse(events.filter(e=>e.action==='save').at(-1).value).items.find(r=>r.id==='site')
+ assert.equal(website().mailId,model.current().id)
+ assert.equal(prompts.length,0)
+ fields['#user'].value='another@gmail.com'
+ await model.submit()
+ assert.equal(prompts.length,1)
+ assert.match(prompts[0][2],/BEFORE@gmail\.com.+another@gmail\.com.+1 个网站登录账号/)
+ assert.equal(model.current().user,'another@gmail.com')
+ assert.equal(website().mailId,'')
+ assert.equal(website().pass,'site-only')
+ assert.equal(website().user,'before@gmail.com')
+ assert.equal(ctx.linkedAccounts(model.current()).length,0)
+ fields['#user'].value='before@gmail.com'
+ await model.submit()
+ assert.equal(prompts.length,1)
+ assert.equal(ctx.linkedAccounts(model.current())[0].id,'site')
+})
+
+test('synchronizing a mailbox edit saves only the linked website logins and rolls back together',async()=>{
+ for(const failSave of [false,true]){
+  const {model,ctx,fields,events}=signInFixture({failSave})
+  ctx.confirmationDialog=async ()=> 'confirm'
+  vm.runInContext(`current().url='https://mail.example.test/'
+   db.items.push({type:'mail',id:'duplicate',url:'https://other.example.test/',user:'before@gmail.com'},
+    {type:'account',id:'selected',mailId:'a',user:'before@gmail.com',name:'before@gmail.com',url:'https://site.example.test/',pass:'site-only'},
+    {type:'account',id:'legacy',user:' Before＠gmail。com ',name:'个人',pass:'legacy-only'},
+    {type:'account',id:'elsewhere',mailId:'duplicate',user:'before@gmail.com',pass:'other-site'})`,ctx)
+  fields['#dialog'].dataset={}
+  fields['#user'].value='renamed@gmail.com'
+  fields['#url']={value:'https://new.example.test/'}
+  fields['#confirmBox']={checked:true}
+  const before=vm.runInContext('JSON.stringify(db)',ctx)
+  await model.submit()
+  assert.deepEqual(events.map(e=>e.action),failSave?['save']:['save','remove'])
+  const {items}=JSON.parse(events[0].value)
+  const [mail, , , selected,legacy,elsewhere]=items
+  const previous=JSON.parse(before).items
+  assert.notEqual(mail.id,'a')
+  assert.equal(mail.user,'renamed@gmail.com')
+  assert.deepEqual(selected,{...previous[3],user:mail.user,name:mail.user,mailId:mail.id})
+  assert.deepEqual(legacy,{...previous[4],user:mail.user,mailId:mail.id})
+  assert.deepEqual(elsewhere,previous[5])
+  assert.equal(vm.runInContext('JSON.stringify(db)',ctx),failSave?before:events[0].value)
+  if(!failSave)assert.deepEqual(Array.from(ctx.linkedAccounts(model.current()),r=>r.id),['selected','legacy'])
+ }
+})
+
+test('a changed detected address cannot carry a selected link or website password into mail login',async()=>{
+ const {ctx,events,fields,model}=fixture()
+ Object.assign(fields,{'#filter':{value:''},'.applied':{},'.applied span':{},'.entries':{}})
+ vm.runInContext(`webID='a';db.items.push({type:'account',id:'site',mailId:'a',user:'old@example.com',pass:'site-only'})`,ctx)
+ await model.updateMailIdentity({id:'a',account:'changed@example.com'})
+ assert.equal(JSON.parse(events[0].value).items[2].mailId,'')
+ await ctx.fillLogin(model.current(),'https://accounts.google.com')
+ assert.equal(events[1].user,'changed@example.com')
+ assert.equal(events[1].password,'')
+ assert.equal(events[1].value,'a')
+})
 
 test('a confirmed login silently switches the address, ignores any password and refreshes both views',async()=>{
  const {model,fields,events,finish,ctx}=signInFixture()
@@ -447,6 +636,50 @@ test('adds the selected provider suffix before saving a short mailbox address',a
  }
 })
 
+test('adding a mailbox asks before saving an existing address in the same service',async()=>{
+ const gmail='https://mail.google.com/'
+ for(const [provider,input,saved,duplicate] of [
+  ['Gmail',' Repeat ',{url:gmail,user:'repeat@GMAIL.COM',name:'工作'},true],
+  ['Gmail','Repeat',{url:gmail,name:'repeat@gmail.com'},true],
+  ['Gmail','Repeat',{url:gmail,detectedAccount:'repeat@gmail.com'},true],
+  ['Gmail','Repeat',{url:gmail,user:'repeat@example.com'},false],
+  ['Gmail','Repeat',{url:gmail,user:'repeat@gmail.com',type:'account'},false],
+  ['Outlook','Repeat@gmail.com',{url:gmail,user:'repeat@gmail.com'},false],
+  ['custom','repeat@example.com',{url:'https://mail.example.com/inbox',user:'repeat@example.com'},true],
+  ['custom','repeat@example.com',{url:'https://webmail.example.com/',user:'repeat@example.com'},false]
+ ]){
+  const {ctx,events,fields}=fixture({provider})
+  ctx.saved={type:'mail',id:'existing',pass:'existing password',...saved}
+  vm.runInContext('db.items=[saved];selection.mail=saved.id',ctx)
+  const prompts=[]
+  let continueAdding=false
+  ctx.confirmDuplicate=async (...args)=>{prompts.push(args);return continueAdding}
+  fields['#user'].value=input
+  await ctx.run('saveMailbox')
+  if(duplicate){
+   const service=provider==='custom'?'mail.example.com':provider
+   const address=provider==='custom'?'repeat@example.com':'Repeat@gmail.com'
+   assert.deepEqual(prompts,[['mail',service,address]])
+   assert.deepEqual(events,[])
+   assert.equal(vm.runInContext('current()===saved&&db.items.length===1&&tabGroups.size===0',ctx),true)
+   assert.equal(fields['#user'].value,input)
+   assert.equal(fields['#pass'].value,'test secret')
+   continueAdding=true
+   await ctx.run('saveMailbox')
+   assert.deepEqual(events.map(e=>e.action),['save'])
+   const [created,existing]=JSON.parse(events[0].value).items
+   assert.notEqual(created.id,existing.id)
+   assert.equal(created.user,address)
+   assert.equal(created.pass,'test secret')
+   assert.deepEqual(existing,ctx.saved)
+   assert.equal(vm.runInContext('lastTab(current().id).selected',ctx),true)
+  }else{
+   assert.deepEqual(prompts,[])
+   assert.equal(JSON.parse(events[0].value).items.length,2)
+  }
+ }
+})
+
 test('suffix follows the provider and hides while typing an explicit address',()=>{
  const {model,fields}=fixture({provider:'Gmail'})
  for(const [provider,user,suffix] of [
@@ -482,6 +715,17 @@ test('accepts explicit domains and requires a full address where a suffix cannot
   if(expected)assert.equal(JSON.parse(events[0].value).items[0].user,expected)
   else assert.equal(events.length,0,provider+' '+account)
  }
+})
+
+test('custom mailboxes save an HTTP login URL on a single-label host',async()=>{
+ const {model,events,fields}=fixture({provider:'custom'})
+ const url='http://webmail:2076/login?next=/inbox#top'
+ fields['#url'].value=url
+ await model.saveMailbox()
+ const saved=JSON.parse(events[0].value).items[0]
+ assert.equal(saved.url,url)
+ assert.equal(saved.user,'unit@example.com')
+ assert.equal(saved.pass,'test secret')
 })
 
 test('QQ number form requires a numeric QQ mailbox and keeps aliases out of the frame',async()=>{

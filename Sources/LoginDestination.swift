@@ -3,8 +3,16 @@ import Foundation
 // A field suggestion is only a hint. Recheck the actual visible browser
 // and its destination on every user-initiated fill.
 enum LoginDestination {
+    private static func allowsCredentials(_ url:URL) -> Bool {
+        guard webURL(url.absoluteString) != nil else { return false }
+        #if TESTING
+        if profileRun != nil, url.absoluteString.hasPrefix(testOrigin + "/") { return true }
+        #endif
+        return url.scheme?.lowercased() == "https"
+    }
+
     static func accountOrigin(home:URL,page:URL?)->String? {
-        guard let page, secureURL(home.absoluteString) != nil, secureURL(page.absoluteString) != nil,
+        guard let page, allowsCredentials(home), allowsCredentials(page),
               home.scheme == page.scheme, let host = home.host?.lowercased(), host == page.host?.lowercased(),
               (home.port ?? 443) == (page.port ?? 443) else { return nil }
         let port = home.port.flatMap { $0 == 443 ? nil : ":"+String($0) } ?? ""
@@ -61,7 +69,7 @@ struct LoginTarget: Equatable {
     init?(url:URL?,frame:String?) {
         guard let url, let page = LoginDestination.accountOrigin(home:url,page:url) else { return nil }
         if let frame {
-            guard let child = secureURL(frame+"/"), child.scheme == "https",
+            guard let child = webURL(frame+"/"), child.scheme == "https",
                   LoginDestination.accountOrigin(home:child,page:child) == frame else { return nil }
         }
         self.page = page

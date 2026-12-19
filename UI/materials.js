@@ -24,6 +24,154 @@ function sortMaterials(files,column,ascending){
  return [...files].sort((a,b)=>(byColumn(a,b)||compare(a.name,b.name))*(ascending?1:-1))
 }
 
+function materialTreePanel(){
+ return `<section class="sheet materialTree" aria-label="项目资料总览">
+  <div class="materialBar">
+   ${icon('folder',28)}<h2>项目资料</h2>
+   <span class="materialCount" role="status">正在读取…</span><div class="spacer"></div>
+   <button class="treeExpand link" hidden>全部收起</button>
+  </div>
+  <ul class="treeList"></ul>
+ </section>`
+}
+
+function materialTreeContents(parent,files,branchStates){
+ const children=projectChildren(parent),tasks=tasksByProject()
+ const tasksFor=r=>tasks.get(projectKey(r))||[]
+ let count=0,taskCount=0,failed=false
+ function attachments(owner){
+  const rows=files[owner]
+  if(!rows){
+   failed=true
+   return '<li><span class="treeError">无法读取资料</span></li>'
+  }
+  count+=rows.length
+  return sortMaterials(rows,0,true).map(file=>{
+   const kind=file.missing?'资料不可用':file.kind
+   return `<li><button class="treeFile" data-owner="${esc(owner)}" data-file="${esc(file.id)}"
+     title="${esc(file.path||file.name)}" ${file.missing?'disabled':''}>
+     ${icon(kind==='文件夹'?'folder':'note',18)}<bdi>${esc(file.name)}</bdi>
+     <span>${esc(kind)}</span>${icon('open',14)}
+    </button></li>`
+  }).join('')
+ }
+ function branch(key,mark,name,content,info='',badge='',defaultOpen=true){
+  const open=branchStates.get(key)??defaultOpen
+  const toggleLabel=esc('展开或收起 '+name)
+  const arrow=icon('down',16,'treeChevron')
+  const gap='<span class="treeGap"></span>'
+  const stats=info?`<span class="treeStats">${info}</span>`:''
+  const label=`${mark}<bdi>${esc(name)}</bdi>${badge}${stats}`
+  const heading=content?`<button type="button" class="treeHeading treeToggle" title="${toggleLabel}" aria-expanded="${open}">
+   <span class="treeChevronSlot">${arrow}</span><span class="treeName">${label}</span></button>`:
+   `<div class="treeHeading">${gap}<span class="treeName" title="${esc(name)}">${label}</span></div>`
+  return `<li data-branch="${esc(key)}">${heading}
+   ${content?`<ul ${open?'':'hidden'}>${content}</ul>`:''}</li>`
+ }
+ function taskBranch(task){
+  taskCount++
+  const key='todo:'+task.id,rows=files[key]
+  const info=!rows?'读取失败':rows.length?rows.length+' 项资料':'暂无资料'
+  return branch(key,icon('todo',18),task.name,attachments(key),info,todoBadge(task.status),false)
+ }
+ function group(project,label,mark,content){
+  const key='group:'+projectKey(project)+':'+mark
+  const open=branchStates.get(key)??true
+  return `<li class="treeGroup treeGroup-${mark}" data-branch="${esc(key)}">
+   <button type="button" class="treeGroupHeading treeToggle" aria-expanded="${open}">
+    ${icon('down',16,'treeChevron')}${icon(mark,16)}${label}</button>
+   <ul aria-label="${label}"${open?'':' hidden'}>${content}</ul>
+  </li>`
+ }
+ let html=children.map(child=>{
+  const before=count,rows=tasksFor(child)
+  const materials=attachments(child.id),todos=rows.map(taskBranch).join('')
+  const content=materials&&todos?
+   group(child,'项目资料','folder',materials)+group(child,'待办事项','todo',todos):materials||todos
+  const total=count-before
+  const info=(rows.length?rows.length+' 条待办 · ':'')+(total?total+' 项资料':content?'0 项资料':'暂无资料')
+  return branch(child.id,logo(child,24),child.name,content,info)
+ }).join('')
+ const direct=tasksFor(parent)
+ if(direct.length){
+  const before=count,content=direct.map(taskBranch).join('')
+  html+=branch('direct',icon('todo',21),'直属待办',content,`${direct.length} 条待办 · ${count-before} 项资料`)
+ }
+ // A project might already have files when its first child is created.
+ // Keep them accessible without offering the parent as an import target.
+ const legacy=attachments(parent.id)
+ if(legacy)html+=branch('legacy',icon('folder',21),'原有资料',legacy,files[parent.id]?files[parent.id].length+' 项资料':'')
+ const summary=`${children.length} 个子项目 · ${taskCount} 条待办 · ${count} 项资料`+(failed?'（部分读取失败）':'')
+ return {html:branch(parent.id,logo(parent,28),parent.name,html),summary}
+}
+
+function mountMaterialTree(panel,parent){
+ const list=panel.querySelector('.treeList'),expand=panel.querySelector('.treeExpand')
+ const branchStates=new Map()
+ const closedToggle='.treeToggle[aria-expanded="false"]'
+ let generation=0
+ function updateExpand(){
+  expand.hidden=!list.querySelector('.treeToggle')
+  expand.textContent=list.querySelector(closedToggle)?'全部展开':'全部收起'
+ }
+ function toggle(button,open){
+  const branch=button.closest('[data-branch]')
+  button.setAttribute('aria-expanded',open)
+  branch.querySelector(':scope > ul').hidden=!open
+  branchStates.set(branch.dataset.branch,open)
+ }
+ expand.onclick=()=>{
+  const open=!!list.querySelector(closedToggle)
+  for(const button of list.querySelectorAll('.treeToggle'))toggle(button,open)
+  updateExpand()
+ }
+ list.onclick=e=>{
+  const button=e.target.closest('.treeToggle')
+  if(button){
+   toggle(button,button.getAttribute('aria-expanded')!=='true')
+   updateExpand()
+  }
+  const file=e.target.closest('.treeFile')
+  if(file&&!busy&&e.detail<2)native('materials',file.dataset.owner,{op:'open',ids:[file.dataset.file]}).catch(report)
+ }
+ panel.refresh=async()=>{
+  const token=++generation
+  try{
+   const files=await native('materials',parent.id,{op:'tree'})
+   if(!panel.isConnected||token!==generation)return
+   const {html,summary}=materialTreeContents(parent,files,branchStates)
+   const scroll=list.scrollTop
+   list.innerHTML=html
+   list.scrollTop=scroll
+   panel.querySelector('.materialCount').textContent=summary
+   updateExpand()
+  }catch(error){
+   if(!panel.isConnected||token!==generation)return
+   panel.querySelector('.materialCount').textContent='无法读取资料'
+   report(error)
+  }
+ }
+ panel.refresh()
+}
+
+function materialPanel(owner,count=0){
+ const label=owner.startsWith('todo:')?'待办资料':'项目资料'
+ return `<section class="sheet materials" data-owner="${esc(owner)}" aria-label="${label}" tabindex="0">
+   <div class="materialBar">
+    ${icon('folder',28)}<h2>${label}</h2><span class="materialCount">${count} 项资料</span>
+    <div class="spacer"></div>
+    <button class="batchMaterials" hidden>${icon('trash',16)}批量删除</button>
+    <button class="cancelBatch" hidden>取消</button>
+    <button class="danger deleteSelected" hidden disabled>删除</button>
+    <button class="outline addMaterials">${icon('plus',18)}添加资料</button>
+   </div>
+   <div class="materialGrid materialHeader">
+    <input type="checkbox" class="selectAllMaterials" aria-label="全选资料" title="全选资料" hidden>
+    ${['名称','种类','修改日期'].map((label,i)=>
+    `<button type="button" data-sort="${i}">${label}${icon('down',14)}</button>`).join('')}</div>
+   <div class="materialList" role="listbox" aria-label="文件和文件夹" aria-multiselectable="true"></div>
+  </section>`
+}
 function materialTarget(){
  return $('#dialog')?$('#dialog.materialDialog'):$('.materials')
 }
@@ -32,7 +180,7 @@ function materialKeysEnabled(){
 }
 function syncMaterialTarget(){
  const target=materialTarget(),rect=target?.getBoundingClientRect()
- native('materialTarget',selection.project,{batch:target?.dataset.batch||'',keys:!!rect&&materialKeysEnabled(),rect:rect?[rect.x,rect.y,rect.width,rect.height]:null}).catch(report)
+ native('materialTarget',$('.materials')?.dataset.owner,{batch:target?.dataset.batch||'',keys:!!rect&&materialKeysEnabled(),rect:rect?[rect.x,rect.y,rect.width,rect.height]:null}).catch(report)
 }
 for(const type of ['focusin','focusout','selectionchange']){
  document.addEventListener(type,()=>{if($('.materials'))syncMaterialTarget()})
@@ -47,10 +195,12 @@ function materialDrag(state){
 
 window.addEventListener?.('resize',()=>{if($('.materials'))syncMaterialTarget()})
 
-function mountMaterials(project){
+function mountMaterials(){
  const panel=$('.materials'),list=panel.querySelector('.materialList')
- const request=(op,data={})=>native('materials',project,{op,...data})
- const active=()=>panel.isConnected&&current()?.id===project
+ const owner=panel.dataset.owner
+ const label=owner.startsWith('todo:')?'待办':'项目'
+ const request=(op,data={})=>native('materials',owner,{op,...data})
+ const active=()=>panel.isConnected
  let rows=[],selected=new Set(),anchor,column=0,ascending=true,generation=0,importing=false
  let batchMode=false,menuOpen=false
  const batchButton=panel.querySelector('.batchMaterials'),cancelBatch=panel.querySelector('.cancelBatch')
@@ -123,7 +273,7 @@ function mountMaterials(project){
   const scroll=list.scrollTop
   list.innerHTML=rows.length?rows.map(file=>materialRow(file,selected.has(file.id),batchMode)).join(''):
    `<div class="materialEmpty">${icon('folder',42)}<strong>将文件或文件夹拖到这里</strong>
-    <span>拖入会移动到项目，⌘V 粘贴或从磁盘导入会创建副本</span></div>`
+    <span>拖入会移动到${label}，⌘V 粘贴或从磁盘导入会创建副本</span></div>`
   list.scrollTop=scroll
   if(pointer)panel.hoverAt(pointer.x,pointer.y)
  }
@@ -153,13 +303,13 @@ function mountMaterials(project){
   updateBar()
   try{
    await request(source)
-   if(active())notify(source==='drop'?'已移动到项目':'已复制到项目')
+   if(active())notify((source==='drop'?'已移动到':'已复制到')+label)
   }finally{
    importing=false
    if(active())await refresh()
   }
  }
- add.onclick=()=>{
+ panel.openAddDialog=add.onclick=()=>{
   if(importing)return
   dialog('添加资料',`<div class="materialDrop">
     <button type="button" class="outline pickFiles">${icon('plus',18)}从磁盘选择导入</button>
@@ -252,10 +402,9 @@ function mountMaterials(project){
   if(!files.length)return
   const links=files.filter(f=>f.linked)
   const managed=files.filter(f=>!f.linked)
-  const label=files.length===1?'「'+files[0].name+'」':files.length+' 项资料'
-  const detail=(links.length?`将解除 ${links.length} 项关联，磁盘原件会保留。`:'')+
-   (managed.length?`项目文件夹中的 ${managed.length} 项资料将移到废纸篓。`:'')
-  dialog('删除资料',`<p class="hint">确认删除${esc(label)}？${detail}</p>`,'deleteMaterials','删除')
+  const targetName=files.length===1?'「'+files[0].name+'」':files.length+' 项资料'
+  const detail=managed.length?`${label}资料文件夹中的 ${managed.length} 项资料将移到废纸篓。`:''
+  dialog('删除资料',`<p class="hint">确认删除${esc(targetName)}？${detail}</p>`,'deleteMaterials','删除')
   $('#dialog').onsubmit=async event=>{
    event.preventDefault()
    if(!active()||busy)return
@@ -397,4 +546,4 @@ function materialKey(event,key,cmd){
 for(const [type,key] of [['copy','c'],['paste','v']]){
  document.addEventListener(type,e=>{if(!busy&&e.isTrusted)materialKey(e,key,true)})
 }
-window.addEventListener?.('focus',()=>$('.materials')?.refresh().catch(report))
+window.addEventListener?.('focus',()=>$('.materials,.materialTree')?.refresh().catch(report))

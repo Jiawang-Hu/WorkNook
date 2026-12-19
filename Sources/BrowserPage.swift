@@ -1,11 +1,11 @@
 import WebKit
 
-func secureURL(_ raw:String) -> URL? {
-    #if TESTING
-    if profileRun != nil, raw.hasPrefix(testOrigin + "/") { return URL(string:raw) }
-    #endif
-    guard let u = URL(string:raw), u.scheme?.lowercased()=="https", u.host?.isEmpty==false, u.user == nil, u.password == nil else { return nil }
-    return u
+func webURL(_ raw:String) -> URL? {
+    guard let url = URL(string:raw), let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https", url.host?.isEmpty == false,
+          url.user == nil, url.password == nil else { return nil }
+    if let port = url.port, !(0...65535).contains(port) { return nil }
+    return url
 }
 
 // Keep the record's normal inbox URL. The account picker is only for an
@@ -151,7 +151,7 @@ final class BrowserPage {
         mailSignIn = kind == .mail && MailIdentity.supportsSignIn(url) ? MailSignIn() : nil
         view = BrowserView(id:id,kind:kind,home:url,store:store)
         view.allow = { [weak self] url,automatic in
-            guard let self, secureURL(url.absoluteString) != nil else { return false }
+            guard let self, webURL(url.absoluteString) != nil else { return false }
             if self.kind == .mail, self.home == OutlookEntry.inbox, self.outlook.replaceLandingPage(url,automatic:automatic) {
                 DispatchQueue.main.async { [weak self] in self?.view.navigate(OutlookEntry.signIn,entry:true) }
                 return false

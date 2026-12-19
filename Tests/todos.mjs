@@ -103,6 +103,57 @@ test('duplicate projects stay separate across status filters and project removal
  assert.equal(ctx.todoGroups(rows,labels,'','','','status').groups.length,2)
 })
 
+test('project branches use stable keys and separate the file and jump actions',()=>{
+ const {ctx,projects,library}=fixture()
+ const child={type:'project',id:'portal',name:'门户端',parentKey:'work',user:'公司'}
+ library.items.push(child)
+ library.todos=[
+  {id:'task-"',projectKey:'work',name:'<任务>',status:'pending'},
+  {id:'done',projectKey:'work',name:'归档',status:'done'},
+  {id:'personal',projectKey:'personal',name:'个人任务',status:'pending'},
+  {id:'child',projectKey:'portal',name:'子项目任务',status:'doing'},
+  {id:'legacy',name:'旧待办',status:'pending'}
+ ]
+ const tree=(rows,query='')=>ctx.projectList(ctx.projectGroups(rows,query),'',!!query)
+ const html=tree([projects[1]])
+ const counts=html=>Array.from(html.matchAll(/class="projectTodoCount"[^>]*data-id="([^"]+)"[^>]*>(\d+)<\/button>/g),m=>[m[1],Number(m[2])])
+ assert.deepEqual(counts(html),[['work',2]])
+ assert.match(html,/projectBranchToggle[^>]*aria-expanded="false"/)
+ assert.match(html,/class="projectChildren projectTasks" hidden/)
+ assert.deepEqual(counts(tree([projects[1],child])),[['work',2],['portal',1]])
+ vm.runInContext('expandedProjectTodos.add("work")',ctx)
+ assert.doesNotMatch(tree([projects[1]]),/class="projectChildren projectTasks" hidden/)
+ assert.match(html,/data-act="todoMaterials" data-id="task-&quot;"/)
+ assert.match(html,/data-act="projectTodo"[^>]*data-id="task-&quot;"/)
+ assert.match(html,/<bdi>&lt;任务&gt;<\/bdi>.*todoBadge pending">待办/)
+ assert.match(html,/<bdi>归档<\/bdi>.*todoBadge done">已完成/)
+ assert.doesNotMatch(html,/个人任务|子项目任务|旧待办/)
+ const subtree=tree([...projects,child],'门户端')
+ assert.match(subtree,/class="projectChildren projectTasks" hidden/)
+ assert.match(subtree,/<bdi>子项目任务<\/bdi>.*todoBadge doing">进行中/)
+ assert.doesNotMatch(subtree,/个人任务|归档|旧待办/)
+ assert.doesNotMatch(tree([projects[2]]),/toggleProject|projectTodo/)
+ library.todos[0].projectKey='api'
+ assert.deepEqual(counts(tree([projects[1],projects[2]])),[['work',1],['api',1]])
+ assert.doesNotMatch(tree([projects[1]]),/task-&quot;/)
+ assert.match(tree([projects[2]]),/task-&quot;/)
+})
+
+test('todo details guide users to project files or to linking a missing project',()=>{
+ const {ctx,fields}=fixture()
+ fields.main={}
+ fields['.todoSheet .todoChoices']={}
+ const task={id:'task',name:'整理',projectKey:'work',status:'doing'}
+ ctx.showTodo(task)
+ assert.match(fields.main.innerHTML,/data-act="todoProject"/)
+ assert.match(fields.main.innerHTML,/状态[\s\S]*待办资料[\s\S]*data-act="openTodoMaterials"[\s\S]*查看资料[\s\S]*data-act="addTodoMaterials"[\s\S]*添加资料[\s\S]*任务描述/)
+ for(const projectKey of ['',undefined,'missing']){
+  ctx.showTodo({...task,projectKey})
+  assert.doesNotMatch(fields.main.innerHTML,/data-act="(todoProject|openTodoMaterials|addTodoMaterials)"/)
+  assert.match(fields.main.innerHTML,/待办资料[\s\S]*data-act="edit">关联项目/)
+ }
+})
+
 test('search matches task names and counts without matching notes or project labels',()=>{
  const {ctx}=fixture()
  const labels=new Map([['test','我的测试GPT'],['codex','Codex'],['other','1']])

@@ -1,6 +1,5 @@
 import AppKit
 import WebKit
-import CoreImage
 let profileRun = ProcessInfo.processInfo.environment["NOOK_PROFILE_RUN"].flatMap(UUID.init(uuidString:))
 let qqFocusTest = profileRun != nil && ["qq-form","qq-menu"].contains(ProcessInfo.processInfo.environment["NOOK_PHASE"] ?? "")
 let foregroundTest = profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "focus"
@@ -8,14 +7,6 @@ let mailSyncTest = profileRun != nil && ProcessInfo.processInfo.environment["NOO
 let testOrigin = "http://127.0.0.1:" + (ProcessInfo.processInfo.environment["NOOK_TEST_PORT"] ?? "")
 
 extension App {
-    private func testAuthenticatorImage() -> String {
-        let filter = CIFilter(name:"CIQRCodeGenerator")!
-        let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&digits=8&algorithm=SHA256&period=60"
-        filter.setValue(Data(uri.utf8),forKey:"inputMessage")
-        let image = filter.outputImage!.transformed(by:CGAffineTransform(scaleX:8,y:8))
-        return CIContext().pngRepresentation(of:image,format:.RGBA8,colorSpace:CGColorSpaceCreateDeviceRGB())!.base64EncodedString()
-    }
-
     func smoke() {
         Task { @MainActor in
             do {
@@ -72,9 +63,7 @@ extension App {
                     if stage == "browse" || stage == "create" { window.setContentSize(NSSize(width:1290,height:836)); window.center() }
                     try await Task.sleep(for:.milliseconds(150))
                     let result: Any? = try await withCheckedThrowingContinuation { continuation in
-                        var args = ["stage":stage]
-                        if stage == "account" { args["otpImage"] = testAuthenticatorImage() }
-                        ui.callAsyncJavaScript(code,arguments:args,in:nil,in:.page) { continuation.resume(with:$0) }
+                        ui.callAsyncJavaScript(code,arguments:["stage":stage],in:nil,in:.page) { continuation.resume(with:$0) }
                     }
                     print(stage,result ?? "nil")
                     if stage == "start" || stage == "legacy" {
@@ -172,19 +161,24 @@ extension App {
         // Inspect scheduling without allowing any external network activity.
         let scheduler = SiteConnections()
         scheduler.suspend()
-        let entries = ids.map { plan.entries[$0]! }
+        let account = plan.entries[ids[12]]!
+        let entries = ids.dropLast().map { id -> BrowserEnvironments.Entry in
+            let entry = plan.entries[id]!
+            if entry.kind == .mail { return entry }
+            return BrowserEnvironments.Entry(["id":id.uuidString,"type":"project","url":entry.home.absoluteString])!
+        }
         for i in [0,1,6,7,8] {
             scheduler.recordDelay(0.2,entry:entries[i])
             scheduler.recordVisit(ids[i])
         }
-        scheduler.recordDelay(9,entry:entries[2]) // single account
+        scheduler.recordDelay(9,entry:entries[2]) // single project
         scheduler.recordDelay(8,entry:entries[9]) // mailbox
         scheduler.recordDelay(12,entry:entries[10]) // mailbox with a retired setting
         scheduler.recordDelay(2,entry:entries[3])
         scheduler.recordDelay(2,entry:entries[4])
         scheduler.recordVisit(ids[4])
-        scheduler.schedule(entries + entries)
-        guard scheduler.pendingIDs == [10,2,9,4,3,5,11,12].map({ids[$0]}) else { throw VaultFailure.invalid }
+        scheduler.schedule(entries + [account] + entries)
+        guard scheduler.pendingIDs == [10,2,9,4,3,5,11].map({ids[$0]}) else { throw VaultFailure.invalid }
         let trials = SiteConnections()
         trials.suspend()
         let duplicate = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"project",
@@ -458,7 +452,9 @@ extension App {
                 }
                 try await Task.sleep(for:.milliseconds(80))
             }
-            print("Expected", title, "got", current?.view.pageTitle ?? "empty")
+            print("Expected", title, "got", current?.view.pageTitle ?? "empty",
+                  "loading", current?.view.loading ?? false, "kind", current?.kind.rawValue ?? "none",
+                  "matches last mailbox", current?.id == UserDefaults.standard.string(forKey:"lastMail").flatMap(UUID.init(uuidString:)))
             throw VaultFailure.invalid
         }
         func mouseEvent(_ type:NSEvent.EventType,_ pt:NSPoint) -> NSEvent {
@@ -507,6 +503,24 @@ extension App {
             try png.write(to:URL(fileURLWithPath:".build/\(name).png"))
         }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "duplicate-add":
+            let file = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:file,encoding:.utf8)
+            try await runUI("const stage='duplicate-add'\n" + code)
+            print("PASS: duplicate mailbox and account cancellation preserves the form; continuing saves a separate record")
+            return false
+        case "account":
+            let file = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:file,encoding:.utf8)
+            for (stage,width,height) in [("account",940,620),("account-mail-edit",940,620),("account-mail-detail",940,620),
+                                         ("mail-accounts",1280,778),("account-mail-login",940,620)] {
+                window.setContentSize(NSSize(width:width,height:height))
+                try await Task.sleep(for:.milliseconds(150))
+                try await runUI("const stage='\(stage)'\n" + code)
+                try await workspaceSnapshot(stage)
+            }
+            print("PASS: account fields, mailbox links, isolated credentials and preserved legacy data")
+            return false
         case "search":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
@@ -519,9 +533,17 @@ extension App {
             print("PASS: scoped search, matched identities and shared filter menu across four modules")
             return false
         case "todos":
+            let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:fixture,withIntermediateDirectories:false)
+            defer { try? FileManager.default.removeItem(at:fixture) }
+            let attachment = fixture.appendingPathComponent("验收清单.md")
+            try Data("test".utf8).write(to:attachment)
+            testMaterialSelection = [attachment]
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
-            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778),("todo-project-owner",940,620),("todo-project-tree",1280,778),("todo-bulk-menu",1280,778),("todo-bulk-transfer",940,620),("todo-bulk-finish",1280,778),("todo-picker-match",940,620),("todo-unlinked-menu",940,620),("todo-status-row-menu",1280,778),("todo-unlinked-delete",940,620),("todo-project-cascade",940,620),("todo-project-cascade-finish",1280,778)] {
+            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778),("todo-project-owner",940,620),("todo-project-tree",1280,778),("todo-tree-materials",940,620),
+                ("todo-material-overview",1280,778),("todo-material-compact",940,620),
+                ("todo-bulk-menu",1280,778),("todo-bulk-transfer",940,620),("todo-bulk-finish",1280,778),("todo-picker-match",940,620),("todo-unlinked-menu",940,620),("todo-status-row-menu",1280,778),("todo-unlinked-delete",940,620),("todo-project-cascade",940,620),("todo-project-cascade-finish",1280,778)] {
                 window.setContentSize(NSSize(width:width,height:height))
                 try await Task.sleep(for:.milliseconds(150))
                 try await runUI("const stage='\(stage)'\n" + code)
@@ -531,7 +553,17 @@ extension App {
                     let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
                     guard Set(names) == ["日志管理助手","AI 工作台","网上留言簿"] else { throw VaultFailure.invalid }
                 }
+                if stage == "todo-material-overview" {
+                    guard ui.materialTarget == nil, !ui.materialKeys, testMaterialOp?.0 == "open",
+                          let file = testMaterialOp?.1.first, file.lastPathComponent == attachment.lastPathComponent,
+                          file.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent.hasSuffix(".todo-materials")
+                    else { throw VaultFailure.invalid }
+                }
                 if stage == "todo-project-cascade-finish" {
+                    let tasks = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".todo-materials")
+                    let taskTrash = try FileManager.default.contentsOfDirectory(atPath:tasks.appendingPathComponent("test-trash").path)
+                    guard taskTrash.count == 2, FileManager.default.fileExists(atPath:attachment.path) else { throw VaultFailure.invalid }
+
                     let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
                     let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
                     let trashed = try FileManager.default.contentsOfDirectory(atPath:root.appendingPathComponent("test-trash").path)
@@ -859,7 +891,7 @@ extension App {
             return false
         case "connections":
             try await checkEnvironments()
-            // Start with one project, then add accounts and mailboxes on
+            // Start with one project, then add projects and mailboxes on
             // the same origin. Hinting must not request a page or open tabs.
             try await runUI("""
                 db.items=[{id:uuid(),type:'project',name:'Fixture 0',user:'个人',
@@ -867,14 +899,17 @@ extension App {
                 await native('save',JSON.stringify(db))
                 """)
             guard let first = environments.order.first.flatMap({environments.entries[$0]}),
-                  siteConnections.count == 1, siteConnections.isPrepared(first.id) else { throw VaultFailure.invalid }
+                  siteConnections.count == 1, siteConnections.isPrepared(first.id) else {
+                print("Expected the first project hint, found",siteConnections.count,"offline",NetworkChanges.shared.offline)
+                throw VaultFailure.invalid
+            }
             siteConnections.recordDelay(3,entry:first)
             window.miniaturize(nil)
             if !window.isMiniaturized { window.orderOut(nil) }
             guard window.isMiniaturized || !window.isVisible else { throw VaultFailure.invalid }
             try await runUI("""
                 for(let i=1;i<=9;i++)db.items.push({
-                    id:uuid(),type:i<4?'account':'mail',name:'Fixture '+i,user:'fixture'+i,restore:i!==9,
+                    id:uuid(),type:i<4?'project':'mail',name:'Fixture '+i,user:'fixture'+i,restore:i!==9,
                     url:originURL+'/connection-'+i+'?fixture=1#fragment'
                 })
                 await native('save',JSON.stringify(db))
@@ -886,7 +921,11 @@ extension App {
             for _ in 0..<40 where siteConnections.pool.standbyIDs.count < 5 { try await Task.sleep(for:.milliseconds(50)) }
             guard siteConnections.pool.standbyIDs.count >= 5,
                   profiles.isEmpty, siteConnections.count == 10,
-                  siteConnections.isPrepared(environments.order[9]) else { throw VaultFailure.invalid }
+                  siteConnections.isPrepared(environments.order[9]) else {
+                print("Unexpected connection setup, hints",siteConnections.count,
+                      "standby views",siteConnections.pool.standbyIDs.count,"open profiles",profiles.count)
+                throw VaultFailure.invalid
+            }
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.orderBack(nil)
             try await runUI("db.items[8].restore=false;await native('save',JSON.stringify(db))")
@@ -944,7 +983,7 @@ extension App {
             handleMemoryPressure(.critical)
             guard siteConnections.pool.standbyIDs.isEmpty else { throw VaultFailure.invalid }
             print("PASS: spare views and preconnects prepared while minimized, renewed after closing the window and retained through memory warning")
-            print("PASS: single project, shared timing, mailbox learning, no extra tabs, legacy settings, removal and memory pressure")
+            print("PASS: project and mailbox timing, no extra tabs, legacy settings, removal and memory pressure")
             return false
         case "site-timing":
             // Opt-in public timing test. No saved user data, accounts or form input.
@@ -1056,49 +1095,6 @@ extension App {
                 print("PASS: QQ Mail showed native menu automatically and on password focus, preloaded",warm)
             }
             return false
-        case "public-menus":
-            // Optional network check. Use a new ephemeral store per public page.
-            // Only move focus, never choose a suggestion or submit a form.
-            let list = ["github.com/login","claude.ai/login","www.namecheap.com/myaccount/login/",
-                        "www.binance.com/en/login","kyfw.12306.cn/otn/resources/login.html",
-                        "www.luogu.com.cn/auth/login","www.processon.com/login","www.shopify.com/login",
-                        "www.npmjs.com/login","www.zhihu.com/signin","chat.deepseek.com/sign_in",
-                        "www.todoist.com/auth/login","www.figma.com/login","accounts.google.com/"]
-            for site in list {
-                try await runUI("""
-                    const r={id:uuid(),name:'Test',type:'account',user:'demo@example.test',pass:'fixture',url:'https://\(site)'}
-                    db.items.push(r)
-                    await run('account')
-                    await select(r.id)
-                    await openEntry(r)
-                    """)
-                guard let page = current?.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
-                for _ in 0..<28 {
-                    try await Task.sleep(for:.milliseconds(500))
-                    let ready = try? await page.evaluateJavaScript("Array.from(document.querySelectorAll('input')).some(el=>['text','email','tel','password'].includes(el.type)&&el.getClientRects().length)")
-                    if ready as? Bool == true { break }
-                }
-                try await Task.sleep(for:.milliseconds(1300))
-                let initial = suggestions?.firstAction ?? "-"
-                let control = try? await page.evaluateJavaScript("""
-                    (()=>{
-                      const field=Array.from(document.querySelectorAll('input')).find(el=>
-                        ['text','email','tel','password'].includes(el.type)&&el.getClientRects().length&&
-                        el.checkVisibility?.({checkOpacity:true,checkVisibilityCSS:true})!==false&&!el.disabled&&
-                        !/search|keyword|搜索/i.test([el.id,el.name,el.placeholder].join(' ')))
-                      if(!field)return 'no field'
-                      if(document.activeElement===field)return 'autofocus'
-                      field.focus()
-                      return document.activeElement===field?'focus':'unfocused'
-                    })()
-                    """)
-                try await Task.sleep(for:.milliseconds(600))
-                let visible = try? await page.evaluateJavaScript("document.visibilityState")
-                let shown = suggestions?.firstAction ?? "-"
-                print("MENU",site,initial,control ?? "unknown",shown,visible ?? "-")
-                try await runUI("await run('closeActiveTab')")
-            }
-            return false
         case "startup-setup":
             try await runUI("""
                 for(const [type,count] of [['mail',8],['account',4],['project',3]]){
@@ -1116,27 +1112,23 @@ extension App {
                     if(row.name==='mail6')await run('closeActiveTab')
                 }
                 await select(items()[0].id)
-                for(const type of ['account','project']){
-                    await run(type)
-                    for(const row of items()){
-                        await select(row.id)
-                        await run('open')
-                        if(row.name==='account1'){
-                            await run('details')
-                            await run('newTab')
-                        }
-                        if(row.name==='account2'){
-                            await hideBrowser()
-                            await run('details')
-                        }
-                        if(row.name==='account3')await run('closeActiveTab')
-                    }
+                await run('project')
+                for(const row of items()){
+                    await select(row.id)
+                    await run('open')
                 }
                 await run('account')
                 await select(items().find(r=>r.name==='account2').id)
-                if(webID||!$('.accountDetail')||!$('.tabName'))throw Error('details lost on account switch')
+                if(webID||!$('.accountDetail')||$('.tabName'))throw Error('expected account details')
                 await run('mail')
                 """)
+            // Emulate saved tabs from the version with an embedded account browser.
+            var savedTabs = UserDefaults.standard.dictionary(forKey:"openSites") as? [String:Bool] ?? [:]
+            let accounts = environments.order.filter { environments.entries[$0]?.kind == .account }
+            for (index,id) in accounts.enumerated() {
+                savedTabs[id.uuidString.lowercased()] = index != 2
+            }
+            UserDefaults.standard.set(savedTabs,forKey:"openSites")
             try await expect("startup-mail0")
             return true
         case "startup-timing":
@@ -1144,7 +1136,7 @@ extension App {
             // load events across web processes without delaying the first page.
             try await expect("startup-mail0")
             let pages = profiles.values.compactMap(\.browser)
-            guard pages.count == 12 else { throw VaultFailure.invalid }
+            guard pages.count == 9 else { throw VaultFailure.invalid }
             for _ in 0..<100 {
                 if pages.allSatisfy({ !$0.view.loading }) { break }
                 try await Task.sleep(for:.milliseconds(50))
@@ -1155,7 +1147,7 @@ extension App {
                       let ready = try await web.evaluateJavaScript("window.readyAt") as? Double else { throw VaultFailure.invalid }
                 times.append(ready)
             }
-            print("12 pages with 1s response delay, first to last load event (ms):", times.max()! - times.min()!)
+            print("9 pages with 1s response delay, first to last load event (ms):", times.max()! - times.min()!)
             return true
         case "startup-restore":
             // Keep the foreground and the first background mailbox waiting
@@ -1165,13 +1157,13 @@ extension App {
                 let ready = profiles.values.compactMap(\.browser).filter {
                     !$0.view.loading && $0.view.pageTitle == $0.home.lastPathComponent
                 }
-                if ready.count == 10 { break }
+                if ready.count == 7 { break }
                 try await Task.sleep(for:.milliseconds(100))
             }
             let pages = profiles.values.compactMap(\.browser)
             let waiting = pages.filter { $0.view.loading }.map { $0.home.lastPathComponent }.sorted()
             print("Startup pages",pages.count,"waiting",waiting,"after",Date().timeIntervalSince(started),"seconds from check")
-            guard pages.count == 12, waiting == ["startup-mail0","startup-mail1"],
+            guard pages.count == 9, waiting == ["startup-mail0","startup-mail1"],
                   current?.home.lastPathComponent == "startup-mail0" else { throw VaultFailure.invalid }
             _ = try await URLSession.shared.data(from:URL(string:testOrigin+"/release-startup")!)
             try await expect("startup-mail0")
@@ -1181,8 +1173,9 @@ extension App {
             }
             try await runUI("""
                 await run('account')
-                if(current()?.name!=='account2'||webID||!$('.accountDetail')||!$('.tabName'))
-                    throw Error('last account and its details were not restored')
+                if(current()?.name!=='account2'||webID||!$('.accountDetail')||$('.tabName')||
+                   items().some(row=>tabsFor(row.id).length))
+                    throw Error('expected last account details without restored tabs')
                 """)
             for page in pages {
                 guard let web = page.view.subviews.first as? WKWebView, web.title == page.home.lastPathComponent,
@@ -1191,7 +1184,7 @@ extension App {
                 try await runUI("""
                     await run('\(page.kind.rawValue)')
                     await select('\(page.id.uuidString.lowercased())')
-                    if(['account2','mail2'].includes(current().name)){
+                    if(section==='project'||current().name==='mail2'){
                         if(webID||!$('.'+section+'Detail')||!$('.tabName'))throw Error('details lost')
                         await run('open')
                     }
@@ -1210,8 +1203,8 @@ extension App {
                     if(webID||!$('.mailDetail')||$('.tabStrip'))throw Error('unexpected mailbox reopen')
                 }
                 """)
-            guard current == nil, profiles.count == 12 else { throw VaultFailure.invalid }
-            print("PASS: 12 documents ready before selection, legacy mailbox restored, details preserved, closed and unvisited pages excluded")
+            guard current == nil, profiles.count == 9 else { throw VaultFailure.invalid }
+            print("PASS: 9 documents loaded, legacy mailbox and last account detail restored, legacy account tabs excluded")
             return false
         case "memory":
             let accountID = UUID().uuidString.lowercased()
@@ -1222,6 +1215,7 @@ extension App {
                 for(const [type,id] of [['account','\(accountID)'],['project','\(projectID)']]){
                     db.items.push({id,type,name:type,user:'个人',url:originURL+'/'})
                 }
+                await native('save',JSON.stringify(db))
                 await render()
                 for(const row of items().slice(0,4)){
                     await select(row.id)
@@ -1237,9 +1231,9 @@ extension App {
                 try await Task.sleep(for:.milliseconds(50))
             }
             guard let first = current, let draft = first.view.subviews.first as? WKWebView,
-                  let account = profiles[UUID(uuidString:accountID)!]?.browser,
+                  profiles[UUID(uuidString:accountID)!] == nil,
                   let project = profiles[UUID(uuidString:projectID)!]?.browser,
-                  account.view.pageTitle == "signed out", project.view.pageTitle == "signed out"
+                  project.view.pageTitle == "signed out"
             else { throw VaultFailure.invalid }
             _ = try await draft.evaluateJavaScript("""
                 const field=document.createElement('textarea')
@@ -1256,30 +1250,26 @@ extension App {
             visit("signin-password")
             try await expect("password")
             let released = { [weak web = current?.view.subviews.first] in web == nil }
-            for (section,preloaded) in [("account",account),("project",project)] {
-                try await runUI("""
-                    await run('\(section)')
-                    if(section==='account'){
-                        if(webID||!$('.accountDetail')||!$('.tabName'))throw Error('expected details with a restored account tab')
-                        await run('open')
-                    }
-                    """)
-                guard current === preloaded, current?.view.loading == false else { throw VaultFailure.invalid }
-                pages.append(preloaded)
-                for _ in 0..<2 {
-                    try await runUI("await openBrowser(current(),true,originURL+'/')")
-                    try await expect("signed out")
-                    pages.append(current!)
-                }
+            try await runUI("""
+                await run('account')
+                if(webID||!$('.accountDetail')||$('.tabName'))throw Error('expected account details')
+                await run('project')
+                """)
+            guard current === project, current?.view.loading == false else { throw VaultFailure.invalid }
+            pages.append(project)
+            for _ in 0..<2 {
+                try await runUI("await openBrowser(current(),true,originURL+'/')")
+                try await expect("signed out")
+                pages.append(current!)
             }
-            guard pages.count == 11, pages.allSatisfy({ $0.view.subviews.first is WKWebView }) else { throw VaultFailure.invalid }
+            guard pages.count == 8, pages.allSatisfy({ $0.view.subviews.first is WKWebView }) else { throw VaultFailure.invalid }
             let old = ProcessInfo.processInfo.systemUptime - 3600
             first.hiddenSince = old-1
             pages[4].hiddenSince = old
             handleMemoryPressure(.warning)
             try await Task.sleep(for:.milliseconds(200))
             guard pages.allSatisfy({ $0.view.subviews.first is WKWebView }) else { throw VaultFailure.invalid }
-            print("PASS: 5 mail, 3 account, 3 project pages retained at warning pressure. Both preloads reused")
+            print("PASS: 5 mail and 3 project pages retained at warning pressure. Project preload reused")
             handleMemoryPressure(.critical)
             for _ in 0..<100 {
                 if released() { break }
@@ -1325,73 +1315,73 @@ extension App {
             probe.close()
             print("PASS: pending navigation replaced, no intermediate page in history")
             try await runUI("""
-                const url=originURL+'/signin-both'
-                db.items=[{id:uuid(),type:'account',name:'个人',platformName:'Demo',user:'demo@example.com',pass:'demo-test',url},
-                          {id:uuid(),type:'account',name:'工作',platformName:'Demo',user:'other@example.com',pass:'other-test',url},
-                          {id:uuid(),type:'project',name:'Project',user:'个人',url}]
+                const account={id:uuid(),type:'account',name:'测试账号',user:'demo@example.test',
+                               pass:'test-only',url:originURL+'/account-should-not-load'}
+                db.items=[account]
                 await native('save',JSON.stringify(db))
                 await run('account')
-                await run('loginAccount')
-                if(!webID||!$('.webbar')||$('.engine')||$('#dialog')||!loginSummary()?.saved)throw Error('account page')
+                await run('newTab')
+                if(webID||!$('.accountDetail')||$('.tabStrip')||loginSummary())
+                    throw Error('account must remain on details')
+                for(const kind of ['account','project','preview']){
+                    for(const action of ['browse','warmPage']){
+                        let rejected=false
+                        try{await native(action,account.id,{kind,url:account.url,tab:account.id})}
+                        catch{rejected=true}
+                        if(!rejected)throw Error('native account navigation was accepted')
+                    }
+                }
+                """)
+            guard current == nil, profiles.isEmpty,
+                  environments.entries.values.filter({ $0.kind == .account }).allSatisfy({
+                      !siteConnections.isPrepared($0.id) && siteConnections.pool.standby($0.store) == nil
+                  }) else { throw VaultFailure.invalid }
+            try await runUI("""
+                await run('project')
+                const url=originURL.replace('127.0.0.1','localhost')+'/signin-both'
+                for(const name of ['Project B','Project A']){
+                    await run('new')
+                    $('#name').value=name
+                    $('#url').value=url
+                    await submit(formItem)
+                    if(current()?.url!==url)throw Error('HTTP project URL was not saved')
+                }
+                await select(items()[0].id)
+                await run('open')
                 """)
             try await expect("combined")
-            guard let account = current, account.kind == .account,
-                  account.view.subviews.first is WKWebView else { throw VaultFailure.invalid }
-            try await Task.sleep(for:.milliseconds(200))
-            try await checkMenu("fillLogin",click:true)
-            guard let popup = suggestions else { throw VaultFailure.invalid }
-            clickWindow(popup.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("both filled")
-            guard let original = account.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
-            _ = try await original.evaluateJavaScript("localStorage.tabFixture='first'; document.title='草稿';")
-            try await runUI("""
-                if($('.webbar [data-act=copy],.webbar [data-act=browserOTP]'))throw Error('unexpected shortcuts')
-                await select(items()[1].id)
-                if(webID||!$('.accountDetail')||$('.tabName'))throw Error('new account detail')
-                await select(items()[0].id)
-                if(webID!==items()[0].id||$('.accountDetail'))throw Error('did not resume first account')
-                """)
-            try await expect("草稿")
-            guard current === account else { throw VaultFailure.invalid }
+            guard let project = current, project.kind == .project, project.loginOrigin == nil,
+                  let original = project.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
+            _ = try await original.evaluateJavaScript("localStorage.tabFixture='first'; document.title='草稿'")
             try await runUI("await select(items()[1].id); await run('open')")
             try await expect("combined")
-            guard let other = current, other.id != account.id,
+            guard let other = current, other.id != project.id,
                   let otherWeb = other.view.subviews.first as? WKWebView,
                   try await otherWeb.evaluateJavaScript("localStorage.tabFixture || 'empty'") as? String == "empty"
             else { throw VaultFailure.invalid }
             try await runUI("""
                 if($$('.tabName').length!==1||$('.tabStrip').textContent.includes('草稿'))throw Error('other tabs leaked')
                 await select(items()[0].id)
-                if(current().id!==items()[0].id||$('.selected').dataset.id!==webID)throw Error('selection mismatch')
                 await run('newTab')
                 if($$('.accountTab').length!==2||$$('.accountTab.active').length!==1)throw Error('tab count')
-                if($('.tabURL').value||document.activeElement!==$('.tabURL')||$('.accountTab.active').textContent.trim()!=='新标签页')throw Error('expected empty address')
+                if($('.tabURL').value||document.activeElement!==$('.tabURL')||$('.accountTab.active').textContent.trim()!=='新标签页')
+                    throw Error('expected empty address')
                 """)
-            guard current?.blank == true, current?.view.address == nil, current?.view.subviews.isEmpty == true, current?.view.loading == false else { throw VaultFailure.invalid }
+            guard current?.blank == true, current?.view.address == nil, current?.view.subviews.isEmpty == true,
+                  current?.view.loading == false else { throw VaultFailure.invalid }
             try await runUI("await run('home')")
             try await expect("combined")
-            guard let second = current, second !== account, second.id == account.id, second.tab != account.tab,
+            guard let second = current, second !== project, second.id == project.id, second.tab != project.tab,
                   let secondWeb = second.view.subviews.first as? WKWebView,
                   try await secondWeb.evaluateJavaScript("localStorage.tabFixture") as? String == "first"
             else { throw VaultFailure.invalid }
             _ = try await secondWeb.evaluateJavaScript("document.title='收件箱'")
-            try await runUI("await select(items()[1].id); await select(items()[0].id)")
-            try await expect("收件箱")
-            guard current === second else { throw VaultFailure.invalid }
             try await runUI("""
-                await run('details')
                 await select(items()[1].id)
-                if(webID!==items()[1].id||!$('.webbar'))throw Error('other account lost its page')
                 await select(items()[0].id)
-                if(webID||!$('.accountDetail')||$('.accountTab.active')||$$('.tabName').length!==2)
-                    throw Error('account did not stay on details with both tabs open')
-                await run('project')
-                await run('account')
-                if(current().id!==items()[0].id||webID||!$('.accountDetail')||$$('.tabName').length!==2)
-                    throw Error('account details lost on module switch')
+                if(webID||!$('.materials')||$$('.tabName').length!==2)throw Error('expected materials with both tabs retained')
+                await run('switchTab',$$('.tabName')[1])
                 """)
-            guard current == nil else { throw VaultFailure.invalid }
-            try await runUI("await run('switchTab',$$('.tabName')[1]); await select(items()[1].id); await select(items()[0].id)")
             try await expect("收件箱")
             guard current === second else { throw VaultFailure.invalid }
             for width in [1290,940] {
@@ -1403,7 +1393,7 @@ extension App {
                     if(Math.abs(top-rect('.tabStrip').top)>1||rect('.webPage').top-top>80||rect('.webPage').top-rect('.webbar').bottom<5||
                        rect('.accountTab').bottom>rect('.webbar').top-4||
                        rect('.webbar').right>rect('main').right||rect('.webbar').scrollWidth>rect('.webbar').clientWidth+1)
-                        throw Error('account controls misaligned')
+                        throw Error('project controls misaligned')
                     """)
                 let cfg = WKSnapshotConfiguration()
                 cfg.rect = CGRect(x:0,y:0,width:width,height:110)
@@ -1421,9 +1411,7 @@ extension App {
                 if($$('.accountTab').length!==1)throw Error('close inactive')
                 """)
             try await expect("草稿")
-            guard current === account, second.view.superview == nil,
-                  try await original.evaluateJavaScript("document.querySelector('input[type=email]').value") as? String == "demo@example.com"
-            else { throw VaultFailure.invalid }
+            guard current === project, second.view.superview == nil else { throw VaultFailure.invalid }
             _ = try await original.evaluateJavaScript("""
                 const link=document.createElement('a')
                 link.href='/signin-password'
@@ -1432,170 +1420,9 @@ extension App {
                 link.click()
                 """)
             try await expect("password")
-            guard current !== account, current?.id == account.id else { throw VaultFailure.invalid }
+            guard current !== project, current?.id == project.id else { throw VaultFailure.invalid }
             try await runUI("await run('closeActiveTab')")
             try await expect("草稿")
-            visit("signin-auto")
-            try await expect("autofocus")
-            try await checkMenu("fillLogin",automatic:true)
-            guard let autoMenu = suggestions,
-                  try await original.evaluateJavaScript("Array.from(document.querySelectorAll('input')).every(el=>!el.value)") as? Bool == true
-            else { throw VaultFailure.invalid }
-            clickWindow(autoMenu.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("automatic suggestion chosen")
-            visit("login/conflict")
-            try await expect("autofocus")
-            try await checkMenu("reviewPassword",automatic:true)
-            guard let conflictMenu = suggestions else { throw VaultFailure.invalid }
-            clickWindow(conflictMenu.convert(NSPoint(x:70,y:25),to:nil))
-            try await Task.sleep(for:.milliseconds(300))
-            guard let warning = window.attachedSheet,
-                  try await original.evaluateJavaScript("Array.from(document.querySelectorAll('input')).every(el=>!el.value)") as? Bool == true
-            else { throw VaultFailure.invalid }
-            window.endSheet(warning,returnCode:.alertSecondButtonReturn)
-            try await expect("automatic suggestion chosen")
-            print("PASS: conflicting password hint requires separate one-time confirmation")
-            visit("signin-frame")
-            try await expect("framed")
-            try await checkMenu("fillLogin",automatic:true)
-            guard let frameMenu = suggestions else { throw VaultFailure.invalid }
-            clickWindow(frameMenu.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("frame chosen")
-            visit("signin-late")
-            try await expect("late component")
-            try await checkMenu("fillLogin",automatic:true)
-            account.view.focusPage()
-            let esc = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
-                                      windowNumber:window.windowNumber,context:nil,characters:"\u{1b}",charactersIgnoringModifiers:"\u{1b}",isARepeat:false,keyCode:53)!
-            NSApp.sendEvent(esc)
-            _ = try await original.evaluateJavaScript("document.querySelector('input').placeholder='Email'")
-            try await Task.sleep(for:.milliseconds(1100))
-            guard suggestions == nil else { throw VaultFailure.invalid }
-            _ = try await original.evaluateJavaScript("document.activeElement.blur(); document.querySelector('input').focus()")
-            try await checkMenu("fillLogin",automatic:true)
-            _ = try await original.evaluateJavaScript("document.activeElement.blur()")
-            try await Task.sleep(for:.milliseconds(130))
-            guard suggestions == nil else { throw VaultFailure.invalid }
-            print("PASS: automatic focus, delayed field, dismissal and blur")
-            _ = try await original.evaluateJavaScript("""
-                document.body.innerHTML='<form class="login-form"><input name="username"><button>登录</button></form>'
-                const who=document.querySelector('input')
-                who.focus()
-                """)
-            try await checkMenu("fillLogin",automatic:true)
-            let beforeRoute = suggestionGeneration
-            _ = try await original.evaluateJavaScript("history.replaceState(null,'','/signin-late?step=next')")
-            try await Task.sleep(for:.milliseconds(150))
-            try await checkMenu("fillLogin",automatic:true)
-            guard suggestionGeneration > beforeRoute else { throw VaultFailure.invalid }
-            _ = try await original.evaluateJavaScript("who.value='x';who.dispatchEvent(new Event('input',{bubbles:true}))")
-            try await Task.sleep(for:.milliseconds(100))
-            guard suggestions == nil else { throw VaultFailure.invalid }
-            _ = try await original.evaluateJavaScript("who.value='';who.dispatchEvent(new Event('input',{bubbles:true}))")
-            try await checkMenu("fillLogin",automatic:true)
-            _ = try await original.evaluateJavaScript("""
-                document.body.innerHTML='<div class="login-panel" style="opacity:0"><input type="email"><button>登录</button></div>'
-                document.querySelector('input').focus()
-                """)
-            try await Task.sleep(for:.milliseconds(1800))
-            guard suggestions == nil else { throw VaultFailure.invalid }
-            _ = try await original.evaluateJavaScript("document.querySelector('.login-panel').style.opacity='1'")
-            try await checkMenu("fillLogin",automatic:true)
-            print("PASS: route, cleared input and delayed animated dialog")
-            visit("signin-email-first")
-            try await expect("continue")
-            try await checkMenu("fillLogin",click:true)
-            guard let emailPopup = suggestions else { throw VaultFailure.invalid }
-            clickWindow(emailPopup.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("email only filled")
-            visit("signin-both")
-            try await expect("combined")
-            print("PASS: tab navigation, account selection, draft, shared and isolated storage, compact and wide layouts")
-            try await runUI("""
-                const r={id:uuid(),type:'account',name:'SSO',user:'demo@example.com',pass:'demo-test',url:'https://saved.example/login'}
-                db.items.push(r)
-                await native('save',JSON.stringify(db))
-                await select(r.id)
-                await openBrowser(r,true,originURL+'/signin-auto')
-                """)
-            try await expect("autofocus")
-            try await checkMenu("reviewLogin",automatic:true)
-            guard let redirect = current, let target = redirect.loginTarget, redirect.loginOrigin == nil,
-                  let redirectWeb = redirect.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
-            try await runUI("""
-                let blocked=false
-                try{await native('fillLogin',webID,{origin:originURL,tab:lastTab(webID).id})}catch{blocked=true}
-                if(!blocked)throw Error('unreviewed destination')
-                """)
-            guard let review = suggestions else { throw VaultFailure.invalid }
-            clickWindow(review.convert(NSPoint(x:70,y:25),to:nil))
-            try await Task.sleep(for:.milliseconds(300))
-            guard let sheet = window.attachedSheet else { throw VaultFailure.invalid }
-            window.endSheet(sheet,returnCode:.alertSecondButtonReturn)
-            try await checkMenu("fillLogin",automatic:true)
-            guard redirect.loginOrigin == target.recipient, let approved = suggestions,
-                  try await redirectWeb.evaluateJavaScript("Array.from(document.querySelectorAll('input')).every(el=>!el.value)") as? Bool == true
-            else { throw VaultFailure.invalid }
-            clickWindow(approved.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("automatic suggestion chosen")
-            try await runUI("await openBrowser(current(),true,originURL+'/signin-auto')")
-            try await expect("autofocus")
-            try await checkMenu("reviewLogin",automatic:true)
-            guard current !== redirect, current?.loginOrigin == nil else { throw VaultFailure.invalid }
-            try await runUI("""
-                await run('closeActiveTab')
-                await run('closeActiveTab')
-                db.items.pop()
-                await select(items()[0].id)
-                """)
-            guard current === account else { throw VaultFailure.invalid }
-            print("PASS: other login host requires review and explicit choice, authorization scoped to one tab")
-            try await runUI("""
-                db.accountAutofill=false
-                await native('save',JSON.stringify(db))
-                if(!loginSummary()?.saved)throw Error('legacy preference disabled suggestions')
-                await run('details')
-                if(webID||!$('.accountDetail'))throw Error('return to details')
-                await run('open')
-                """)
-            guard current === account else { throw VaultFailure.invalid }
-            visit("signin-auto")
-            try await expect("autofocus")
-            try await checkMenu("fillLogin",automatic:true)
-            guard let legacyMenu = suggestions else { throw VaultFailure.invalid }
-            clickWindow(legacyMenu.convert(NSPoint(x:70,y:25),to:nil))
-            try await expect("automatic suggestion chosen")
-            print("PASS: legacy disabled preference no longer blocks login suggestions or filling")
-            visit("signin-both")
-            try await expect("combined")
-            try await runUI("""
-                await run('project')
-                await run('open')
-                if(!webID||loginSummary()||$('.tabDetails').textContent!=='项目详情'||$$('.tabName').length!==1)throw Error('project isolation')
-                await run('newTab')
-                if(!lastTab(webID).blank||$('.tabURL').value||$$('.tabName').length!==2)throw Error('project blank tab')
-                await run('closeActiveTab')
-                """)
-            try await expect("combined")
-            guard current?.kind == .project, current?.loginOrigin == nil,
-                  current?.view.subviews.first is WKWebView else { throw VaultFailure.invalid }
-            try await runUI("""
-                await run('details')
-                await run('account')
-                await run('edit')
-                $('#name').value='Unsaved draft'
-                await previewWebsite(originURL+'/')
-                """)
-            try await expect("signed out")
-            guard current?.kind == .preview, current?.loginOrigin == nil,
-                  current?.view.subviews.first is WKWebView else { throw VaultFailure.invalid }
-            try await runUI("""
-                await run('details')
-                if(webID||$('#name').value!=='Unsaved draft')throw Error('draft lost')
-                await run('close')
-                await run('open')
-                """)
-            guard current === account, account.view.subviews.count == 1 else { throw VaultFailure.invalid }
             try await runUI("await openBrowser(current(),true,originURL+'/retry')")
             guard let retryPage = current, retryPage.view.subviews.count == 1,
                   retryPage.view.subviews.first is WKWebView,
@@ -1624,11 +1451,11 @@ extension App {
             try await expect("retry succeeded")
             guard current === retryPage, retryPage.view.subviews.count == 1 else { throw VaultFailure.invalid }
             try await runUI("await run('closeActiveTab')")
-            guard current === account, account.view.subviews.count == 1 else { throw VaultFailure.invalid }
+            guard current === project, project.view.subviews.count == 1 else { throw VaultFailure.invalid }
             print("PASS: opening, concurrent preload, connection failure, same-tab retry and warm return")
             try await runUI("""
                 await run('closeActiveTab')
-                if(webID||!$('.accountDetail')||$('.tabStrip'))throw Error('last tab')
+                if(webID||!$('.projectDetail')||$('.tabStrip'))throw Error('last tab')
                 """)
             guard current == nil else { throw VaultFailure.invalid }
             try await runUI("""
@@ -1642,16 +1469,19 @@ extension App {
                 if(input.hidden||input.value)throw Error('address field')
                 input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
                 if(!input.hidden)throw Error('address escape')
-                await native('navigate',webID,{tab:lastTab(webID).id,url:originURL+'/signin-password'})
+                await run('editAddress')
+                input.value=originURL+'/signin-password'
+                input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))
                 """)
             try await expect("password")
             try await runUI("""
                 await run('details')
                 while($('.tabStrip'))await run('closeTab',$('[data-act=closeTab]'))
-                if(webID||$('.detailBody')||!$('.accountDetail'))throw Error('close from details')
+                if(webID||$('.detailBody')||!$('.projectDetail'))throw Error('close from details')
                 """)
-            guard profiles[account.id] == nil else { throw VaultFailure.invalid }
+            guard profiles[project.id] == nil else { throw VaultFailure.invalid }
             try await runUI("""
+                await run('open')
                 db.items.unshift({id:uuid(),type:'mail',name:'Mail',url:originURL+'/'})
                 await run('mail')
                 if(webID||!$('.mailDetail'))throw Error('unvisited mailbox should show details')
@@ -1670,7 +1500,54 @@ extension App {
                 await run('closeActiveTab')
                 """)
             guard current === inbox else { throw VaultFailure.invalid }
-            print("PASS: account tab overflow, address editing, detail view, project and preview")
+            print("PASS: account browser blocked, project tab overflow and address editing, mailbox tab preservation")
+            try await runUI("""
+                const origin=originURL.replace('127.0.0.1','localhost')
+                await run('new')
+                await run('provider',$('.provider.custom'))
+                $('#user').value='fixture@example.test'
+                $('#pass').value='fixture-only'
+                $('#url').value=origin+'/signin-both'
+                await saveMailbox()
+                """)
+            try await expect("combined")
+            guard current?.kind == .mail, current?.home.host == "localhost", current?.loginTarget == nil else {
+                throw VaultFailure.invalid
+            }
+            let linkedInbox = current
+            try await runUI("""
+                const mail=current()
+                await run('account')
+                await run('edit')
+                $('.accountPicker .pickerButton').click()
+                $('#accountMailMenu [data-key="'+mail.id+'"]').click()
+                await submit(formItem)
+                if(current().user!==mail.user||current().mailId!==mail.id)throw Error('mailbox as login')
+                await run('openAccountMail',$('[data-act=openAccountMail]'))
+                if(webID!==mail.id||tabsFor(mail.id).length!==1)throw Error('expected existing inbox tab')
+                await run('details')
+                if(webID||current()!==mail||!$('.mailDetail')||!$('.tabStrip'))throw Error('expected details with existing tab')
+                await run('mailAccount',$('[data-act=mailAccount]'))
+                await run('openAccountMail',$('[data-act=openAccountMail]'))
+                if(webID!==mail.id||loginSummary().user!==mail.user||tabsFor(mail.id).length!==1)
+                    throw Error('expected linked inbox and its own login')
+                """)
+            guard current === linkedInbox else { throw VaultFailure.invalid }
+            try await runUI("""
+                const previous=current()
+                await run('edit')
+                const url=new URL('/signin-password',previous.url).href
+                $('#url').value=url
+                await submit(formItem)
+                $('#confirmBox').checked=true
+                await submit(formItem)
+                if(current().url!==url||current().id===previous.id||current().pass)throw Error('HTTP mailbox URL edit')
+                if(linkedAccounts(current())[0]?.pass!=='test-only')throw Error('link lost on profile replacement')
+                await run('open')
+                """)
+            try await expect("password")
+            guard current?.loginTarget == nil else { throw VaultFailure.invalid }
+            print("PASS: custom HTTP mailbox creation and address changes, credentials stayed out of the page")
             return false
         case "scroll":
             try await runUI("await addMailbox(originURL+'/scroll')")
@@ -2099,6 +1976,11 @@ extension App {
 
     private func checkMailIdentity() {
         let site = URL(string:"https://example.org/login")!
+        let http = webURL("http://webmail:2076/login")!
+        precondition(LoginDestination.origin(home:http,page:http) == nil)
+        precondition(LoginTarget(url:http,frame:nil) == nil)
+        precondition(webURL("http://[2001:db8::1]:2076/login") != nil)
+        precondition(webURL("http://example.org:65536/") == nil && webURL("ftp://example.org/") == nil)
         precondition(LoginDestination.origin(home:site,page:URL(string:"https://example.org/signin")) == "https://example.org")
         precondition(LoginDestination.accountOrigin(home:site,page:URL(string:"https://example.org:443/signin")) == "https://example.org")
         for destination in ["http://example.org/","https://other.example.org/","https://example.org:8443/","https://example.org@other.org/"] {

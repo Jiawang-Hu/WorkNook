@@ -15,7 +15,7 @@ struct BrowserEnvironments {
             guard row["sample"] as? Bool != true,
                   let raw = row["id"] as? String, let id = UUID(uuidString:raw),
                   let kind = PageKind(rawValue:row["type"] as? String ?? ""), kind != .preview,
-                  let url = secureURL(row["url"] as? String ?? ""), let host = url.host else { return nil }
+                  let url = webURL(row["url"] as? String ?? ""), let host = url.host else { return nil }
             dedicated = kind == .project || row["dedicated"] as? Bool == true
             self.id = id
             self.kind = kind

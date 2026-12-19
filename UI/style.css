@@ -121,6 +121,8 @@ header p{font-size:clamp(12.5px,.99vw,15.5px);font-weight:480;color:#495982;marg
 .none{display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--muted);padding:3em 0;font-size:.95em}
 .item{width:100%;justify-content:flex-start;gap:.84em;min-height:var(--row);padding:.42em .88em;border-radius:clamp(14px,1.24vw,22px)}
 .item.selected,.item.selected:hover:not(:disabled){background:linear-gradient(112deg,#e8ebff,#dfe2ff);color:#131c48}
+:is(.accountChildren,.todoRows) .item::before{content:"";width:7px;height:7px;background:#bec8e8;border-radius:50%;flex:none}
+:is(.accountChildren,.todoRows) .item.selected::before{background:#5051ff;box-shadow:0 0 0 4px #cdd4ff}
 .truncate{display:block;text-align:left;flex:1;min-width:0}
 .truncate b,.truncate small,.applied span,.groupToggle strong,.host,.retryOutlook{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .truncate b{font-size:1.06em;font-weight:590;line-height:1.48}
@@ -254,6 +256,8 @@ main:has(>.detail){padding-bottom:clamp(32px,7.5vh,104px)}
 .dialog,.first{width:528px;max-width:90vw;padding:27px 30px;background:linear-gradient(134deg,#fff,#f7f9ff 95%);font-size:14px}
 .dialog{max-height:calc(100vh - 52px);box-shadow:0 24px 72px #10286b33,0 4px 14px #1c3d7a15}
 .dialog h2{font-size:22px}
+.confirmationDialog{width:420px;color:var(--ink)}
+.confirmationDialog::backdrop{background:#1226574a}
 .first{width:clamp(534px,40vw,608px);padding:clamp(30px,2.34vw,40px);background:var(--sheet)}
 .intro{gap:16px}
 .intro p{margin-top:3px}
@@ -269,6 +273,20 @@ main:has(>.detail){padding-bottom:clamp(32px,7.5vh,104px)}
 .control :is(.password,.fieldInput) input:is(#pass,#url,#user){margin:0;padding-right:3px;flex:1;border:0;background:none;box-shadow:none;min-height:40px}
 :is(.password,.fieldInput) .ib{color:#52658d}
 .pair{align-items:flex-start;gap:15px}
+.pickerButton{flex:none;gap:.24em;margin-right:4px;padding:.38em .55em .38em .8em;border-radius:.55em;color:#373be0;background:#e9ebff;font-size:.88em;font-weight:600}
+.pickerButton:hover,.pickerButton[aria-expanded=true]{background:#dfe2ff}
+.pickerButton[aria-expanded=true] svg{transform:rotate(180deg)}
+.pickerMenu{position:absolute;top:calc(100% + 7px);left:-1px;right:-1px;z-index:2;padding:5px;max-height:192px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;border:1px solid #d1d7f7;border-radius:15px;background:linear-gradient(130deg,#fff,#f8f8ff);box-shadow:0 8px 24px #24369624,0 2px 5px #38479812;-webkit-user-select:none;user-select:none}
+.pickerMenu [role=option]{display:flex;align-items:center;gap:.85em;padding:.34em 1em;min-height:34px;cursor:pointer;border-radius:10px;font-weight:510}
+.pickerMenu [data-key=""]{position:relative;margin-bottom:6px}
+.pickerMenu [data-key=""]:after{content:"";position:absolute;inset:auto 10px -3px;height:1px;background:var(--line)}
+.pickerMenu span:not(.logo){overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.pickerMenu [role=option]>.icon{color:#52639a}
+.pickerMenu .choiceCheck{margin-left:auto;visibility:hidden;color:var(--accent)}
+.pickerMenu [aria-selected=true] .choiceCheck{visibility:visible}
+.pickerMenu [role=option]:is(:hover,.active){color:var(--accent);background:#e8e9ff}
+.pickerMenu [role=option]:is(:hover,.active)>.icon{color:inherit}
+.pickerMenu p{padding:.65em 1em;color:var(--sub);font-size:.9em}
 select{cursor:pointer;height:43px}
 .control select{
  appearance:none;-webkit-appearance:none;padding-right:34px;
@@ -323,7 +341,6 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .mailboxSuffix:empty{display:none}
 .first .foot{justify-content:flex-end}
 .first .primary{height:45px;font-size:15px;gap:10px}
-.environmentOption{font-size:13px}
 #toast{position:fixed;z-index:10;left:50%;bottom:30px;transform:translate(-50%,12px);display:flex;align-items:center;gap:9px;opacity:0;pointer-events:none;background:#13285b;color:white;padding:12px 18px;font-size:14px;font-weight:500;border-radius:16px;box-shadow:0 8px 24px #19276b35;transition:.18s}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast svg{color:#62f0e8}
@@ -347,6 +364,4 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
-#preview{position:fixed;inset:var(--gap) var(--gap) var(--gap) max(300px,30vw);z-index:8}
-body:has(#preview) #root{pointer-events:none;filter:brightness(.82)}
 .webbar [data-act=details]{background:#eef1ff;color:var(--accent)}

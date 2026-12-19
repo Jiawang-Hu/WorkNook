@@ -23,7 +23,7 @@ function tabLabel(tab){
 }
 function tabIcon(r,tab){
  if(!tab.host||tab.host!==new URL(r.url).hostname)return icon('globe',15)
- return r.type==='account'?accountLogo(accountLabel(r)):logo(r,15)
+ return logo(r,15)
 }
 function tabStrip(r,active){
  const tabs=tabsFor(r.id)
@@ -51,6 +51,10 @@ function activateTab(tab){
  return openBrowser(current())
 }
 function openEntry(r){
+ if(r.type==='account'){
+  conceal()
+  return native('external',r.url)
+ }
  const primary=tabsFor(r.id).find(t=>t.primary)
  if(primary)return activateTab(primary)
  addTab(r)
@@ -97,8 +101,8 @@ function bindTabAddress(r){
   if(e.key==='Escape')input.blur()
   if(e.key==='Enter'){
    let url
-   try{url=checkedURL(input.value.trim())}catch{}
-   if(!url){notify('请输入有效的 HTTPS 网址',true);return}
+   try{url=checkedURL(input.value)}catch{}
+   if(!url){notify('请输入有效的网址',true);return}
    input.blur()
    native('navigate',r.id,{tab:tab.id,url}).catch(report)
   }

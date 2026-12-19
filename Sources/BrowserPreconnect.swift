@@ -20,10 +20,11 @@ final class BrowserPreconnect:NSObject, WKNavigationDelegate {
     }
 
     static func origin(for url:URL) -> URL? {
-        guard secureURL(url.absoluteString) != nil,
+        guard webURL(url.absoluteString) != nil,
               var parts = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return nil }
+        parts.scheme = parts.scheme?.lowercased()
         parts.host = parts.host?.lowercased()
-        if parts.scheme == "https" && parts.port == 443 { parts.port = nil }
+        if parts.port == (parts.scheme == "http" ? 80 : 443) { parts.port = nil }
         parts.path = "/"
         parts.query = nil
         parts.fragment = nil
@@ -195,7 +196,7 @@ final class SiteConnections {
     func schedule(_ entries:[Entry]) {
         var existing = Set(hints.keys).union(queued.map(\.id)).union(deferred.map(\.id))
         if let preferred { existing.insert(preferred.id) }
-        let new = entries.filter { existing.insert($0.id).inserted }
+        let new = entries.filter { $0.kind.supportsEmbeddedTabs && existing.insert($0.id).inserted }
         guard !new.isEmpty else { return }
         for entry in new { expired[entry.id] = nil }
         queued += new
@@ -215,7 +216,7 @@ final class SiteConnections {
     // A deliberate hover or a details selection beats a historical estimate.
     // Reuse a recent hint even if the same row emits both events.
     func prioritize(_ entry:Entry) {
-        guard !suspended else { return }
+        guard !suspended, entry.kind.supportsEmbeddedTabs else { return }
         if let hint = hints[entry.id], hint.connection.current, hint.connection.age < 15 { return }
         if let previous = preferred, previous.id != entry.id { queued.append(previous) }
         remove(entry.id)
@@ -380,15 +381,15 @@ final class SiteConnections {
         if freed && !queued.isEmpty { wake(after:0.25) }
     }
     func reconcile(_ plan:BrowserEnvironments) {
+        let valid = plan.entries.filter { $0.value.kind.supportsEmbeddedTabs }
         siteDelay.removeAll(keepingCapacity:true)
-        for entry in plan.entries.values {
+        for entry in valid.values {
             guard let delay = usage[entry.id]?.delay, let origin = BrowserPreconnect.origin(for:entry.home) else { continue }
             siteDelay[origin] = max(siteDelay[origin,default:0],delay)
         }
-        let valid = plan.entries
-        pool.reconcile(plan)
+        pool.reconcile(valid)
         stores = plan.order.compactMap { valid[$0]?.store }
-        hintedOpens.formIntersection(plan.entries.keys)
+        hintedOpens.formIntersection(valid.keys)
         for id in hints.keys where valid[id] == nil { remove(id) }
         queued.removeAll { valid[$0.id] == nil }
         deferred.removeAll { valid[$0.id] == nil }
@@ -398,7 +399,7 @@ final class SiteConnections {
         if !deferred.isEmpty { rank() }
         if !queued.isEmpty { wake(after:0.25) }
         let oldCount = usage.count
-        usage = usage.filter { plan.entries[$0.key] != nil }
+        usage = usage.filter { valid[$0.key] != nil }
         if usage.count != oldCount { persist() }
     }
     func clear() {

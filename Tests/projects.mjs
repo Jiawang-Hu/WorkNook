@@ -6,9 +6,10 @@ import vm from 'node:vm'
 const ctx=vm.createContext({URL,document:{addEventListener(){}},window:{webkit:{messageHandlers:{
  desktop:{postMessage:()=>new Promise(()=>{})}
 }}}})
-for(const file of ['icons','projects','materials','tabs','app']){
+for(const file of ['icons','projects','todos','materials','tabs','app']){
  vm.runInContext(readFileSync(new URL('../UI/'+file+'.js',import.meta.url),'utf8'),ctx)
 }
+vm.runInContext('db={items:[]}',ctx)
 const {projectGroups,projectList,projectDetail,projectInputs}=ctx
 const rows=[
  {type:'project',id:'a',name:'博客',user:'公司',url:'https://team.example.com/posts?id=3&lang=en'},
@@ -66,6 +67,36 @@ test('subprojects stay beneath a stable parent key and search reveals their bran
  vm.runInContext('collapsedProjects.clear()',ctx)
  assert.match(projectInputs(portal,'公司',parent),/公司项目 \/ 博客/)
  assert.doesNotMatch(projectInputs(portal,'公司',parent),/name="owner"/)
+})
+
+test('project removal describes the trash and retained tasks without a legacy file notice',t=>{
+ const parent={...rows[0]}
+ const child={...rows[2],parentKey:parent.id,materials:[{id:'legacy',name:'资料.pdf'}]}
+ const checkbox={checked:true},childNotice={}
+ const fields={'#removeChildren':checkbox,'#childRemovalNotice':childNotice}
+ const originalDialog=ctx.dialog,originalQuery=ctx.document.querySelector
+ let content
+ ctx.dialog=(_,html)=>{content=html}
+ ctx.document.querySelector=selector=>fields[selector]
+ ctx.fixture={items:[parent,child,rows[1]],todos:[{projectKey:rows[1].id}]}
+ vm.runInContext('db=fixture;section="project"',ctx)
+ t.after(()=>{
+  ctx.dialog=originalDialog
+  ctx.document.querySelector=originalQuery
+  vm.runInContext('db={items:[]};section="mail";formItem=null',ctx)
+  delete ctx.fixture
+ })
+ const trash='项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。'
+ ctx.confirmRemoval(rows[1])
+ assert.ok(content.endsWith(trash+'关联的 1 条待办将保留在「未关联项目」中。</p>'))
+ ctx.confirmRemoval(parent)
+ assert.ok(content.includes(trash+'</p>'))
+ assert.equal(childNotice.textContent,'所属的 1 个子项目及其资料文件夹也将移除。')
+ checkbox.checked=false
+ checkbox.onchange()
+ assert.equal(childNotice.textContent,'所属的 1 个子项目将提升为独立项目，保留其资料和待办。')
+ ctx.confirmRemoval(child)
+ assert.ok(content.endsWith(trash+'</p>'))
 })
 
 test('project icons migrate old duplicates and stay unique when projects are added, edited or removed',()=>{
@@ -127,4 +158,46 @@ test('material sort uses numeric filename order, kind and timestamps without cha
  assert.deepEqual(sorted(1,false),['a10','a2','b'])
  assert.deepEqual(sorted(2,false),['a2','a10','b'])
  assert.deepEqual(files.map(f=>f.name),['a10','a2','b'])
+})
+
+test('only projects with children show a read-only tree, with tasks scoped by stable keys',t=>{
+ const parent={...rows[0],id:'new-parent',materialFolder:'a'}
+ const child={...rows[2],id:'new-child',materialFolder:'c',parentKey:'a'}
+ const direct={id:'direct',name:'直属任务',projectKey:'a',status:'done'}
+ const task={id:'nested',name:'子任务 <1>',projectKey:'c',status:'pending'}
+ ctx.fixture={items:[parent,child,rows[1]],todos:[direct,task,{...task,id:'other',name:'无关任务',projectKey:'b'}]}
+ vm.runInContext('db=fixture',ctx)
+ t.after(()=>{vm.runInContext('db={items:[]}',ctx);delete ctx.fixture})
+ const overview=projectDetail(parent)
+ assert.match(overview,/materialTree/)
+ assert.doesNotMatch(overview,/addMaterials|batchMaterials|data-owner/)
+ for(const project of [child,rows[1]]){
+  assert.match(projectDetail(project),new RegExp('data-owner="'+project.id+'"'))
+  assert.doesNotMatch(projectDetail(project),/materialTree/)
+ }
+ const file={name:'<文档>.md',id:'copy-"',kind:'Markdown 文档'}
+ const files={[parent.id]:[],[child.id]:[file],'todo:nested':[file],'todo:direct':[],b:[file]}
+ const branchStates=new Map([[child.id,false]])
+ const render=()=>ctx.materialTreeContents(parent,files,branchStates)
+ const {html,summary}=render()
+ assert.equal(summary,'1 个子项目 · 2 条待办 · 2 项资料')
+ assert.match(html,/data-branch="new-child"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="false"[\s\S]*data-owner="new-child"[\s\S]*data-branch="todo:nested"[\s\S]*data-owner="todo:nested"/)
+ assert.match(html,/data-branch="todo:nested"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="false"/)
+ branchStates.set('todo:nested',true)
+ assert.match(render().html,/data-branch="todo:nested"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="true"/)
+ assert.match(html,/aria-label="项目资料"[\s\S]*data-owner="new-child"[\s\S]*aria-label="待办事项"[\s\S]*data-branch="todo:nested"/)
+ assert.doesNotMatch(html,/data-act="(?:select|todoMaterials)"/)
+ assert.match(html,/直属待办[\s\S]*直属任务[\s\S]*已完成/)
+ assert.match(html,/子任务 &lt;1&gt;/)
+ assert.match(html,/&lt;文档&gt;.md/)
+ assert.doesNotMatch(html,/无关任务|原有资料|<文档>|data-file="copy-""/)
+ files[parent.id]=[{...file,missing:true}]
+ delete files['todo:nested']
+ assert.match(render().html,/原有资料[\s\S]*资料不可用/)
+ assert.match(render().summary,/部分读取失败/)
+ task.projectKey='b'
+ assert.doesNotMatch(render().html,/子任务/)
+ assert.doesNotMatch(render().html,/aria-label="(?:项目资料|待办事项)"/)
+ ctx.fixture.items.splice(1,1)
+ assert.match(projectDetail(parent),/addMaterials/)
 })

@@ -1,6 +1,10 @@
 import WebKit
 
-enum PageKind:String { case mail, account, project, preview }
+enum PageKind:String {
+    case mail, account, project, preview
+
+    var supportsEmbeddedTabs:Bool { self == .mail || self == .project }
+}
 
 // One signal per edited frame. Never collect field values or draft text.
 private final class PageEdits:NSObject,WKScriptMessageHandler {
@@ -327,7 +331,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         observe(\.canGoBack,visibleOnly:true); observe(\.canGoForward,visibleOnly:true)
     }
     func navigate(_ url:URL, entry:Bool = false) {
-        guard !closed, secureURL(url.absoluteString) != nil else { return }
+        guard !closed, webURL(url.absoluteString) != nil else { return }
         if pending != nil, requested == url { return }
         opening = nil
         requested = url
@@ -366,7 +370,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
                 return
             }
             guard self.useProxyStart, self.canRecover(url),
-                  LoginDestination.accountOrigin(home:self.home,page:url) != nil else { load(); return }
+                  BrowserPreconnect.origin(for:self.home) == origin else { load(); return }
             let hint = BrowserPreconnect(origin:origin,store:self.store)
             self.entryHint = hint
             hint.whenSubmitted(load)
@@ -382,7 +386,8 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     private func load(_ url:URL,in web:WKWebView,entry:Bool,retried:Bool = false,reconnect:Reconnect? = nil,started:TimeInterval? = nil) {
         let start = firstNavigation?.start ?? started ?? ProcessInfo.processInfo.systemUptime
         guard let navigation = web.load(URLRequest(url:url)) else { return }
-        if !hasContent && (url == home || (entry && kind == .mail && LoginDestination.accountOrigin(home:home,page:url) != nil)) {
+        if !hasContent && (url == home || (entry && kind == .mail &&
+            BrowserPreconnect.origin(for:home) == BrowserPreconnect.origin(for:url))) {
             firstNavigation = (navigation,start)
         }
         guard entry, canRecover(url) else { return }
@@ -447,7 +452,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         // The user may have returned while WebKit checked playback.
         guard releasable, let web else { return false }
         if let url = web.url {
-            guard secureURL(url.absoluteString) != nil, let state = web.interactionState else { return false }
+            guard webURL(url.absoluteString) != nil, let state = web.interactionState else { return false }
             sleeping = (url,state)
         }
         detachWebKit()
@@ -593,7 +598,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         }
     }
     func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for action:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
-        if action.targetFrame == nil, let url = action.request.url, secureURL(url.absoluteString) != nil {
+        if action.targetFrame == nil, let url = action.request.url, webURL(url.absoluteString) != nil {
             if action.request.httpMethod == "GET", let openTab { openTab(url) }
             else { webView.load(action.request) }
         }

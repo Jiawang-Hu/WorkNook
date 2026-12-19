@@ -12,6 +12,9 @@
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>WorkNook 在网页使用通行密钥登录时，可能需要通过蓝牙与附近的手机或安全密钥通信，以完成身份验证。</string>
+<key>NSAppTransportSecurity</key><dict>
+<key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+</dict>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>NSHumanReadableCopyright</key><string>WorkNook · 2026</string>

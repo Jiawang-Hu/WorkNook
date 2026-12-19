@@ -7,15 +7,15 @@ struct ProjectFiles {
         case unavailable, missing, clipboard, recursive, open, copying, overlap, alreadyStored, incomplete
         var errorDescription: String? {
             switch self {
-            case .unavailable: return "无法访问该项目的资料。"
+            case .unavailable: return "无法访问该条目的资料。"
             case .missing: return "找不到原件，请检查文件位置或磁盘连接。"
-            case .clipboard: return "请先在访达或项目资料中复制文件或文件夹。"
+            case .clipboard: return "请先在访达或资料列表中复制文件或文件夹。"
             case .recursive: return "无法将文件夹复制到它自身或其子目录。"
             case .open: return "无法打开资料，请尝试其他打开方式。"
             case .copying: return "正在导入资料，请稍后再试。"
             case .overlap: return "请勿同时移动文件夹和其中的资料。"
-            case .alreadyStored: return "该资料已在此项目中。"
-            case .incomplete: return "移动未全部完成，请检查原位置和项目资料。已移入的文件仍保存在项目中。"
+            case .alreadyStored: return "该资料已在此文件夹中。"
+            case .incomplete: return "移动未全部完成，请检查原位置和资料列表。已移入的文件仍保存在资料文件夹中。"
             }
         }
     }
@@ -23,35 +23,109 @@ struct ProjectFiles {
     let folder: URL
     let directory: ProjectDirectory
     let links: [[String:String]]
+    let isParent:Bool
+    private let isTodo:Bool
+    private let managedRoots:[URL]
 
-    private static func projects(in library:String) throws -> [[String:Any]] {
-        guard let db = try JSONSerialization.jsonObject(with:Data(library.utf8)) as? [String:Any],
-              let items = db["items"] as? [[String:Any]] else { throw Failure.unavailable }
-        return items.filter { $0["type"] as? String == "project" && $0["sample"] as? Bool != true }
+    private static func records(_ json:String) throws -> [String:Any] {
+        guard let db = try JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any]
+        else { throw Failure.unavailable }
+        return db
     }
 
-    private static func folderKey(_ row:[String:Any]) -> UUID? {
-        UUID(uuidString:row["materialFolder"] as? String ?? row["id"] as? String ?? "")
+    private static func todos(in db:[String:Any]) throws -> [UUID:(id:String,projectKey:String?)] {
+        guard let value = db["todos"] else { return [:] }
+        guard let rows = value as? [[String:Any]] else { throw Failure.unavailable }
+        var tasks:[UUID:(id:String,projectKey:String?)] = [:]
+        for row in rows {
+            guard let id = row["id"] as? String, let key = UUID(uuidString:id), tasks[key] == nil
+            else { throw Failure.unavailable }
+            tasks[key] = (id,row["projectKey"] as? String)
+        }
+        return tasks
+    }
+
+    static func todoIDs(in json:String) throws -> Set<UUID> {
+        try Set(todos(in:records(json)).keys)
+    }
+
+    // An address edit replaces the browser ID. Relationships and folders
+    // keep the original key, including its spelling in older libraries.
+    private struct Project {
+        let id:String
+        let key:String
+        let folder:UUID
+        let parentKey:String?
+        let name:String
+        let links:[[String:String]]
+    }
+
+    private static func projects(in db:[String:Any]) throws -> [Project] {
+        guard let items = db["items"] as? [[String:Any]] else { throw Failure.unavailable }
+        var folders = Set<UUID>(), ids = Set<String>()
+        var result:[Project] = []
+        for row in items where row["type"] as? String == "project" && row["sample"] as? Bool != true {
+            guard let id = row["id"] as? String, ids.insert(id).inserted else { throw Failure.unavailable }
+            let key = row["materialFolder"] as? String ?? id
+            guard let folder = UUID(uuidString:key), folders.insert(folder).inserted else { throw Failure.unavailable }
+            result.append(Project(id:id,key:key,folder:folder,parentKey:row["parentKey"] as? String,
+                                  name:row["name"] as? String ?? "",links:row["materials"] as? [[String:String]] ?? []))
+        }
+        return result
     }
 
     static func projectNames(_ json:String) throws -> [UUID:String] {
-        var names:[UUID:String] = [:]
-        for row in try projects(in:json) {
-            guard let key = folderKey(row), names[key] == nil else { throw Failure.unavailable }
-            names[key] = row["name"] as? String ?? ""
-        }
-        return names
+        try Dictionary(uniqueKeysWithValues:projects(in:records(json)).map { ($0.folder,$0.name) })
     }
 
-    init(library:String, project:String, root:URL) throws {
-        let projects = try Self.projects(in:library)
-        guard let row = projects.first(where:{ $0["id"] as? String == project }),
-              let key = Self.folderKey(row),
-              projects.filter({ Self.folderKey($0) == key }).count == 1
-        else { throw Failure.unavailable }
-        directory = ProjectDirectory(root:root,key:key,name:row["name"] as? String ?? "")
+    init(library:String, project:String, root:URL, todoRoot:URL? = nil) throws {
+        let projects = try Self.projects(in:Self.records(library))
+        guard let row = projects.first(where:{ $0.id == project }) else { throw Failure.unavailable }
+        let parent = projects.contains { $0.parentKey == row.key }
+        try self.init(row:row,parent:parent,root:root,todoRoot:todoRoot)
+    }
+
+    private init(row:Project,parent:Bool,root:URL,todoRoot:URL?) throws {
+        isParent = parent
+        isTodo = false
+        managedRoots = [root,todoRoot].compactMap { $0 }
+        directory = ProjectDirectory(root:root,key:row.folder,name:row.name)
         folder = try directory.ensure()
-        links = row["materials"] as? [[String:String]] ?? []
+        links = row.links
+    }
+
+    // A task keeps its own folder even if moved to another project or unlinked.
+    // Only create the folder on the first import, not while browsing the list.
+    init(todo:UUID,root:URL,projectRoot:URL) {
+        isParent = false
+        isTodo = true
+        managedRoots = [root,projectRoot]
+        directory = ProjectDirectory(root:root,key:todo,name:todo.uuidString)
+        folder = root.appendingPathComponent(todo.uuidString,isDirectory:true)
+        links = []
+    }
+
+    // Resolve one saved hierarchy from a single vault snapshot. Missing owners
+    // in the result denote inaccessible folders, distinct from empty folders.
+    static func tree(library:String,project:String,root:URL,todoRoot:URL) throws -> [String:ProjectFiles] {
+        let db = try records(library)
+        let rows = try projects(in:db)
+        guard let parent = rows.first(where:{ $0.id == project }),
+              (parent.parentKey ?? "").isEmpty else { throw Failure.unavailable }
+        let children = rows.filter { $0.parentKey == parent.key }
+        guard !children.isEmpty else { throw Failure.unavailable }
+        let branch = [parent] + children
+        let keys = Set(branch.map(\.key))
+        let tasks = try todos(in:db)
+        var result:[String:ProjectFiles] = [:]
+        for row in branch {
+            result[row.id] = try? ProjectFiles(row:row,parent:row.id == project,root:root,todoRoot:todoRoot)
+        }
+        for (key,task) in tasks {
+            guard let owner = task.projectKey, keys.contains(owner) else { continue }
+            result["todo:" + task.id] = ProjectFiles(todo:key,root:todoRoot,projectRoot:root)
+        }
+        return result
     }
 
     struct Entry {
@@ -101,6 +175,7 @@ struct ProjectFiles {
     }
 
     func entries() throws -> [Entry] {
+        if isTodo && !FileManager.default.fileExists(atPath:folder.path) { return [] }
         try checkFolder()
         let fm = FileManager.default
         var result = references()
@@ -164,10 +239,13 @@ struct ProjectFiles {
 
     func importItems(_ items:[Import]) throws {
         guard !items.isEmpty, items.allSatisfy({ $0.url.isFileURL }) else { throw Failure.clipboard }
+        if isTodo && !FileManager.default.fileExists(atPath:folder.path) {
+            guard try directory.ensure() == folder else { throw Failure.unavailable }
+        }
         try checkFolder()
         let fm = FileManager.default
         let destination = folder.resolvingSymlinksInPath().pathComponents
-        let root = folder.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
+        let roots = managedRoots.map { $0.resolvingSymlinksInPath().pathComponents }
         let staging = directory.root.appendingPathComponent(UUID().uuidString+".partial",isDirectory:true)
         try fm.createDirectory(at:staging,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         // Only disposable copies ever enter this directory. A failed move
@@ -181,12 +259,12 @@ struct ProjectFiles {
             guard !destination.starts(with:resolved.pathComponents) else { throw Failure.recursive }
             let isFolder = try resolved.resourceValues(forKeys:[.isDirectoryKey]).isDirectory == true
             if item.move {
-                // Move a symbolic link itself, never its target. Exclude the
-                // enclosing project directories from transfers between projects.
+                // A drop may move a file across owners, never an entire
+                // managed directory or the root that contains it.
                 let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents
                 guard parent != destination else { throw Failure.alreadyStored }
-                guard parent != root else { throw Failure.unavailable }
                 let path = parent + [url.lastPathComponent]
+                guard !roots.contains(parent), !roots.contains(path) else { throw Failure.unavailable }
                 guard !moving.contains(where:{ path.starts(with:$0) || $0.starts(with:path) }) else { throw Failure.overlap }
                 moving.append(path)
                 prepared.append((url,item,isFolder))
@@ -219,7 +297,7 @@ struct ProjectFiles {
     // Only the explicit removal of the final owner can retire this directory.
     // A website or profile change also retires an ID but keeps its files.
     func validateRemoval(from next:String) throws {
-        guard try !Self.projects(in:next).contains(where:{ Self.folderKey($0) == directory.key })
+        guard try !Self.projects(in:Self.records(next)).contains(where:{ $0.folder == directory.key })
         else { throw Failure.unavailable }
     }
 

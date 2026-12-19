@@ -9,28 +9,100 @@ const accountSites = {
  'Figma':['figma.com'], 'Notion':['notion.so','notion.com'], 'Linear':['linear.app']
 }
 function accountLabel(r){
- const name=r.name.trim()
- const suffix=name.match(/^(.+?)\s*[（(]([^()（）]+)[）)]$/)
- const usage=r.usage||suffix?.[2].trim()||''
- const base=suffix&&suffix[2].trim()===usage?suffix[1]:name
- const title=usage&&base===name?name+'（'+usage+'）':name
  let host='',hostname=''
  if(r.url){
   try{const url=new URL(r.url);host=url.host;hostname=url.hostname.replace(/^www\./,'')}catch{}
  }
- const brand=Object.keys(accountSites).find(site=>hostname?
-  accountSites[site].some(domain=>hostname===domain||hostname.endsWith('.'+domain)):
-  new RegExp('^'+site+'(?![a-z0-9])','i').test(base))
- return {service:r.platformName||brand||hostname||base,brand,usage,title,base,host}
+ const brand=Object.keys(accountSites).find(site=>
+  accountSites[site].some(domain=>hostname===domain||hostname.endsWith('.'+domain)))
+ return {service:r.platformName?.trim()||brand||hostname||'未设置网站',brand,host}
+}
+function accountName(r){
+ return r.user?.trim()||r.name?.trim()||'未填写账号'
+}
+const loginKey=value=>value?.trim().toLowerCase()||''
+// Normalize only the mailbox lookup. Keep the website's login and password
+// exactly as saved, including on older accounts.
+function loginAddress(value){
+ if(typeof value!=='string'||!/[@＠]/.test(value))return ''
+ return value.replace(/[\u200B\u200E\u200F\u2060\uFEFF]/g,'').trim()
+  .replace(/\s*[@＠]\s*/g,'@').replace(/[．。]/g,'.')
+}
+function accountMailboxes(){
+ const byId=new Map(),byAddress=new Map(),duplicates=new Set()
+ for(const r of db?.items||[]){
+  if(r.type!=='mail'||r.sample)continue
+  const {address,alias,service}=mailLabel(r)
+  if(!address)continue
+  const mail={id:r.id,address,alias,service,url:r.url}
+  byId.set(r.id,mail)
+  const key=loginKey(address)
+  const first=byAddress.get(key)
+  if(first)duplicates.add(key)
+  // Prefer the provider's own inbox, then keep the first in list order.
+  const home=first&&mailLoginURL(key)
+  if(!first||(home&&mail.url===home&&first.url!==home))byAddress.set(key,mail)
+ }
+ // A saved choice can distinguish two copies of the same address, but
+ // never overrides the login, even for accounts saved by older versions.
+ function resolve(r){
+  const key=loginKey(loginAddress(r.user)),preferred=byId.get(r.mailId)
+  if(preferred&&loginKey(preferred.address)===key)return preferred
+  return byAddress.get(key)
+ }
+ return {byId,byAddress,duplicates,resolve}
+}
+// Plan the batch before saving. Only the address crosses from a website
+// account to a mailbox, never the website URL, password or other metadata.
+function missingAccountMailboxes(accounts){
+ const existing=accountMailboxes().byAddress
+ const missing=new Map()
+ for(const r of accounts){
+  if(r.type!=='account'||r.sample||typeof r.user!=='string')continue
+  // Don't recreate a removed mailbox on launch. Saving the login again
+  // re-evaluates it, and a newly available address always resolves above.
+  if(r.mailId==='')continue
+  const user=loginAddress(r.user)
+  const key=loginKey(user)
+  if(!key||existing.has(key)||!validMailAddress(user))continue
+  if(!missing.has(key)){
+   const mail=mailboxRecord(mailLoginURL(user),user)
+   missing.set(key,{mail,accounts:[]})
+  }
+  missing.get(key).accounts.push(r)
+ }
+ return [...missing.values()]
+}
+function addAccountMailboxes(additions){
+ for(const {mail,accounts} of additions){
+  db.items.push(mail)
+  for(const r of accounts)r.mailId=mail.id
+ }
+}
+function linkedAccounts(mail){
+ const {resolve}=accountMailboxes()
+ return db.items.filter(r=>r.type==='account'&&!r.sample&&resolve(r)?.id===mail.id)
+}
+// A new browser profile can replace the mailbox ID without changing its
+// address. Never transfer website accounts to a different signed-in user.
+function updateMailboxLinks(previous,next){
+ const id=next&&loginKey(mailAddress(previous))===loginKey(mailAddress(next))?next.id:''
+ if(id===previous.id)return
+ // Remember removal even for a legacy link inferred from the address.
+ for(const r of linkedAccounts(previous))r.mailId=id
 }
 function accountGroups(rows,query){
  const groups=new Map()
+ const mailboxes=query&&accountMailboxes()
  for(const r of rows){
   const label=accountLabel(r)
-  if(query&&![label.title,r.user,label.host].some(text=>text?.toLowerCase().includes(query)))continue
+  const title=accountName(r)
+  const mail=query&&mailboxes.resolve(r)
+  const match=mail&&[mail.alias,mail.address].find(text=>text.toLowerCase().includes(query))
+  if(query&&!match&&![title,label.service,label.host].some(text=>text.toLowerCase().includes(query)))continue
   const key=label.service.toLowerCase()
   if(!groups.has(key))groups.set(key,{...label,entries:[]})
-  groups.get(key).entries.push({r,title:label.title,host:label.host})
+  groups.get(key).entries.push({r,title,host:label.host,match})
  }
  return [...groups.values()]
 }
@@ -41,19 +113,16 @@ function accountList(groups,total,query,selected){
  const cards=groups.map(group=>{
   const {service,entries}=group
   const open=query||entries.some(({r})=>r.id===selected)
-  const titles=new Set(entries.map(entry=>entry.title))
-  const duplicate=titles.size!==entries.length
-  const children=entries.map(({r,title,host})=>{
-   const userMatches=query&&r.user?.toLowerCase().includes(query)
-   const hostMatches=query&&host.toLowerCase().includes(query)
-   const subtitle=[duplicate||userMatches?r.user:'',hostMatches?host:''].filter(Boolean).join(' · ')
-   const hint=[title,r.user,hostMatches?host:''].filter(Boolean).join(' · ')
+  const children=entries.map(({r,title,host,match})=>{
+   const subtitle=query&&host!==title.toLowerCase()&&host.toLowerCase().includes(query)?host:
+    match&&!title.toLowerCase().includes(query)?match:''
+   const hint=subtitle?title+' · '+subtitle:title
    return `
    <div class="actionRow">
     <button class="item ${selected===r.id?'selected':''}" data-act="select" data-id="${esc(r.id)}" aria-pressed="${r.id===selected}" title="${esc(hint)}">
      <span class="truncate">${esc(title)}${subtitle?`<small>${esc(subtitle)}</small>`:''}</span>
     </button>
-    ${rowMore(r.id,duplicate?title+' · '+r.user:title)}
+    ${rowMore(r.id,title)}
    </div>`
   }).join('')
   return `<details class="accountGroup" ${open?'open':''}>
@@ -64,32 +133,43 @@ function accountList(groups,total,query,selected){
  return `<button class="accountAll" data-act="allAccounts">全部<span class="accountCount">${total}</span></button>`+
   (cards||(query?noMatches():''))
 }
-function accountSuggestions(r){
- return !!r.user
+function mailAccountsField(r){
+ const accounts=linkedAccounts(r)
+ if(!accounts.length)return ''
+ const address=loginKey(mailAddress(r))
+ const links=accounts.map(account=>{
+  const label=accountLabel(account),name=accountName(account)
+  const title=label.service+(loginKey(name)===address?'':' · '+name)
+  return `<button class="relatedEntry" data-act="mailAccount" data-id="${esc(account.id)}" title="${esc(label.service+' · '+name)}">
+   ${accountLogo(label)}<span>${esc(title)}</span>${icon('right',15)}</button>`
+ }).join('')
+ return detailField('account','关联账号',`<div class="mailAccounts">${links}</div>`)
 }
 function accountDetail(r){
  const label=accountLabel(r)
- const openTitle='在 WorkNook 中打开登录页'
- const fillTitle=accountSuggestions(r)?'打开登录页后，点击空白登录框选择此账号':openTitle
+ const siteName=esc(label.service)
+ const openTitle='在默认浏览器中打开登录页'
  const disabled=r.url?'':'disabled'
  const copy=(key,title)=>button('copy','copy','复制'+title,'',19,`data-key="${key}"`)
- const site=r.url?`<button class="link" data-act="open" title="${openTitle}">${esc(r.url.replace(/^(https:\/\/[^/]+)\/$/,'$1'))}</button>`:''
- return `<div class="detail sheet accountDetail" data-account-id="${esc(r.id)}">
+ const mail=accountMailboxes().resolve(r)
+ const user=esc(r.user)
+ const login=mail?`<div class="accountLogin"><span${user?'':' class="dim"'}>${user||'未填写'}</span>
+  <button type="button" class="accountMailShortcut" data-act="openAccountMail" data-id="${esc(mail.id)}" title="已关联邮箱 · ${esc(mail.service)}">
+   ${logo({type:'mail',url:mail.url},16)}<span>打开邮箱</span>${icon(mail.url?'open':'right',13)}
+  </button></div>`:user
+ const site=r.url?`<button class="link" data-act="open" title="${openTitle}">${esc(r.url.replace(/^(https?:\/\/[^/]+)\/$/,'$1'))}</button>`:''
+ return `<div class="detail sheet accountDetail">
   <div class="heading">
    ${accountLogo(label)}
-   <div class="accountTitle"><h1 title="${esc(label.title)}">${esc(label.title)}</h1>
-    <div class="accountTags"><b title="${esc(label.service)}">${esc(label.service)}</b></div>
-   </div>
+   <h1 title="${siteName}">${siteName}</h1>
    <div class="tools">${button('delete','trash','移除账号')}</div>
   </div>
-  ${detailField('user','账号',esc(r.user),r.user?copy('user','账号'):'')}
+  ${detailField('user','账号',login,r.user?copy('user','账号'):'')}
   ${detailPassword(r.pass,copy('pass','密码'))}
-  ${authenticatorField(r)}
   ${detailField('link','登录网址',site,r.url?copy('url','登录网址'):'')}
-  ${detailField('note','备注',r.note?`<div class="note">${esc(r.note)}</div>`:'')}
   <div class="actions">
    <button class="outline" data-act="edit">${icon('edit',16)}编辑账号</button>
-   <button class="primary" data-act="loginAccount" ${disabled} title="${r.url?fillTitle:'请先编辑账号并填写登录网址'}">打开登录页${icon('arrow',19)}</button>
+   <button class="primary" data-act="loginAccount" ${disabled} title="${r.url?openTitle:'请先编辑账号并填写登录网址'}">在浏览器中打开${icon('open',19)}</button>
   </div>
  </div>`
 }
@@ -133,8 +213,63 @@ function platformRows(){
    ${button('removePlatform','trash','删除 '+site.name,'',18,`data-id="${esc(site.id)}"`)}
   </li>`).join('')||'<li class="none">还没有网站，点下方「添加网站」创建。</li>'
 }
+function mailPickerRows(mailboxes){
+ const counts=new Map()
+ return [...mailboxes.byId.values()].map(mail=>{
+  const key=loginKey(mail.address)
+  const parts=[mail.alias,mail.service]
+  if(mailboxes.duplicates.has(key)){
+   counts.set(key,(counts.get(key)||0)+1)
+   parts.push(counts.get(key))
+  }
+  const detail=parts.filter(Boolean).join(' · ')
+  return {mail,detail,search:loginKey(mail.address+' '+detail)}
+ })
+}
+function mailPickerOption({mail,detail}){
+ return {key:mail.id,title:mail.address+' · '+detail,content:`${logo({type:'mail',url:mail.url},24)}
+  <span>${esc(mail.address)}<small>${esc(detail)}</small></span>`}
+}
+function mountAccountMail(r){
+ const input=$('#user'),mailboxes=accountMailboxes()
+ const rows=mailPickerRows(mailboxes)
+ let login=loginKey(loginAddress(input.value))
+ let selected=r&&mailboxes.resolve(r)
+ function sync(){
+  const next=loginKey(loginAddress(input.value))
+  if(next===login)return
+  login=next
+  selected=mailboxes.byAddress.get(login)
+ }
+ mountSearchPicker($('.accountPicker'),{
+  selected:()=>selected?rows.find(row=>row.mail===selected):undefined,
+  search(query){
+   const term=loginAddress(query)||query
+   if(!term)return rows
+   const at=term.indexOf('@')
+   if(at<0)return rows.filter(row=>row.search.includes(term))
+   const local=term.slice(0,at),domain=term.slice(at+1)
+   return rows.filter(row=>{
+    if(row.search.includes(term))return true
+    const [name,host]=loginKey(row.mail.address).split('@')
+    return name.includes(local)&&host.startsWith(domain)
+   })
+  },
+  option:mailPickerOption,
+  empty:rows.length?'':'暂无可选邮箱，可以直接输入账号',
+  onInput:sync,
+  onChoose(row){
+   selected=row.mail
+   input.value=selected.address
+   login=loginKey(input.value)
+  }
+ })
+ input.readMailId=()=>{
+  sync()
+  return accountMailboxes().resolve({user:input.value,mailId:selected?.id})?.id
+ }
+}
 function accountEditor(r){
- const label=r&&accountLabel(r)
  const site=platformFor(r)
  const star='<span class="required" aria-hidden="true">*</span>'
  const required=r?'':'required'
@@ -146,45 +281,38 @@ function accountEditor(r){
   <div class="accountInfo">
    <h3 class="accountFormLine">账号信息</h3>
    <div class="accountFields">
-    ${input('name','账号名称 '+star,label?.base,'如：Claude Pro（个人）','required')}
-    ${input('user','账号 / 邮箱 '+star,r?.user,'输入账号或邮箱','required spellcheck="false"')}
+    <div class="control"><label for="user">账号 / 邮箱 ${star}</label>
+     <div class="fieldInput accountPicker">
+      <input id="user" name="user" value="${esc(r?.user)}" placeholder="输入账号或搜索邮箱" required maxlength="240"
+       autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="accountMailMenu">
+      <button type="button" class="pickerButton" aria-haspopup="listbox" aria-expanded="false" aria-controls="accountMailMenu">选择邮箱${icon('down',16)}</button>
+      <div class="pickerMenu" id="accountMailMenu" role="listbox" aria-label="已有邮箱" hidden></div>
+     </div>
+    </div>
     <div class="control"><label for="pass">密码 ${r?'':star}</label>
      <div class="fieldInput"><input id="pass" autocomplete="new-password" type="password" maxlength="2048" placeholder="输入密码" ${required}>
       ${button('formEye','eye','显示或隐藏密码')}</div>
     </div>
-    <div class="control"><label for="url">登录网址 ${r?'':star}</label>
-     <div class="fieldInput"><input id="url" autocomplete="off" spellcheck="false" maxlength="2048" placeholder="https://" value="${esc(r?.url)}" ${required}>
-      ${button('previewURL','open','在 WorkNook 中预览网址')}</div>
+    <div class="control accountURL"><label for="url">登录网址 ${r?'':star}</label>
+     <div class="fieldInput"><input id="url" autocomplete="off" spellcheck="false" placeholder="example.com" value="${esc(r?.url)}" ${required}>
+      ${button('openDraftURL','open','在默认浏览器中打开网址')}</div>
     </div>
-   </div>
-   ${environmentOption(r)}
-   <div class="accountOptions">
-   <button type="button" class="extrasToggle" data-act="setupOTP" aria-haspopup="dialog">${otpOption(r?.totp)}</button>
-   <button type="button" class="extrasToggle" data-act="extras" aria-expanded="false" aria-controls="accountExtras">
-    ${icon('note',19)}用途与备注
-    <span class="extrasStatus">${label?.usage||r?.note?'已填写':'选填'}</span>
-    <span class="extrasAction">展开</span>${icon('down',18,'chevron')}
-   </button>
-   </div>
-   <div class="accountFields" id="accountExtras" hidden>
-    ${input('usage','用途标签',label?.usage,'个人、工作或团队')}
-    <label class="control">备注<textarea id="note" maxlength="20000" placeholder="选填">${esc(r?.note)}</textarea></label>
    </div>
   </div>`
  dialog(r?'编辑账号':'添加账号',content,'submit',r?'保存':'创建',r?'<button class="red" type="button" data-act="delete">移除账号</button>':'')
  formItem=r
  const form=$('#dialog')
  form.classList.add('accountEditor')
- form.totp=r?.totp
  form.parentElement.classList.add('accountShade')
  form.dataset.platform=site?.id||''
  $('#dialog h2').insertAdjacentHTML('beforeend',button('close','close','关闭','',23))
  $('#pass').value=r?.pass||''
+ mountAccountMail(r)
  $('#url').oninput=()=>{
   const chosen=platformById(form.dataset.platform)
   if(!chosen)return
   let matches=false
-  try{matches=new URL(checkedURL($('#url').value.trim())).host===new URL(chosen.url).host}catch{}
+  try{matches=new URL(checkedURL($('#url').value)).host===new URL(chosen.url).host}catch{}
   if(!matches)drawPlatforms('')
  }
 }
@@ -196,7 +324,7 @@ function pickPlatform(site){
  drawPlatforms(site.id)
  $('#url').value=site.url
  $('.platformTile[aria-pressed=true]').scrollIntoView({block:'nearest'})
- $('#name').focus()
+ $('#user').focus()
 }
 function openSiteLayer(){
  conceal()
@@ -225,7 +353,7 @@ function platformEditor(site,remove=false){
  const content=remove?
   '<p class="hint">删除此网站？已保存的账号和登录网址会保留。</p>':
   input('siteName','网站名称',site?.name,'如：Vercel','required')+
-  input('siteURL','登录网址',site?.url,'https://','required spellcheck="false"')
+  input('siteURL','登录网址',site?.url,'example.com','required spellcheck="false"',null)
  $('.siteShade').insertAdjacentHTML('beforeend',`<form class="dialog" id="siteDialog" role="dialog" aria-modal="true" aria-label="${title}">
   <h2>${title}</h2>${site?`<div class="siteRow">${platformIdentity(site)}</div>`:''}${content}
   <div class="foot"><div class="spacer"></div><button type="button" data-act="cancelPlatform" class="cancel">取消</button>
@@ -255,8 +383,8 @@ async function savePlatform(old,remove){
  if(!remove){
   if(sites.some(s=>s.id!==old?.id&&s.name.toLowerCase()===name.toLowerCase()))return notify('网站名称已存在',true)
   let url
-  try{url=checkedURL($('#siteURL').value.trim());if(!url)throw Error()}
-  catch{return notify('请填写有效的 HTTPS 网址',true)}
+  try{url=checkedURL($('#siteURL').value);if(!url)throw Error()}
+  catch{return notify('请填写有效的网址',true)}
   site={id:old?.id||uuid(),name,url}
  }
  if(!old)sites.push(site)

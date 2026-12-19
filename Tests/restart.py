@@ -103,16 +103,18 @@ class Inbox(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         elif name.startswith('startup-') and name[8:].isalnum():
+            if name.startswith('startup-account'):
+                self.server.requests.append(name)
             if self.server.phase == 'startup-timing':
                 time.sleep(1)
             elif self.server.phase == 'startup-restore':
-                # No response can free a loading slot before all 12 requests arrive.
+                # No response can free a loading slot before all 9 requests arrive.
                 with self.server.arrivals_lock:
                     arrivals = self.server.arrivals
                     arrivals.setdefault(name, time.monotonic())
-                    if len(arrivals) == 12:
+                    if len(arrivals) == 9:
                         spread = max(arrivals.values()) - min(arrivals.values())
-                        print(f'12 requests in flight before first response, spread {spread:.3f}s', flush=True)
+                        print(f'9 requests in flight before first response, spread {spread:.3f}s', flush=True)
                         self.server.all_started.set()
                 if not self.server.all_started.wait(timeout=6):
                     self.send_error(503, 'Startup requests were serialized')
@@ -396,6 +398,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
         command = [bundle + '/Contents/MacOS/Nook']
         try:
             subprocess.run(command, env=dict(env, NOOK_PHASE=phase), check=True, timeout=45)
+            if phase.startswith('startup-') and server.requests:
+                raise RuntimeError(f'Unexpected account requests: {server.requests}')
             if phase == 'recovery':
                 server.release.set()
                 counts = {key: len(values) for key, values in server.arrivals.items()}

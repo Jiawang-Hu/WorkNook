@@ -133,7 +133,16 @@ extension App {
 
     func materialAction(_ project:String,_ data:[String:Any]) async throws -> Any? {
         guard current == nil, let op = data["op"] as? String else { throw ProjectFiles.Failure.unavailable }
-        let files = try vault.projectFiles(project)
+        if op == "tree" {
+            let owners = try vault.materialTree(project)
+            // The overview only needs names and file metadata, not a rendered
+            // Finder icon for every attachment across all tasks.
+            return await Task.detached(priority:.userInitiated) {
+                owners.compactMapValues { files in try? files.entries().map { $0.metadata() } }
+            }.value
+        }
+        let files = try vault.materialFiles(project)
+        guard !files.isParent || op == "open" else { throw ProjectFiles.Failure.unavailable }
         let ids = data["ids"] as? [String] ?? []
         let batch = data["batch"] as? String ?? ""
         switch op {
@@ -161,7 +170,7 @@ extension App {
                 panel.canChooseFiles = true
                 panel.allowsMultipleSelection = true
                 panel.prompt = "选择"
-                panel.message = "可多选文件和文件夹。确认后会复制到项目资料文件夹，原件保留在原位置。"
+                panel.message = "可多选文件和文件夹。确认后会复制到资料文件夹，原件保留在原位置。"
                 guard await panel.beginSheetModal(for:window) == .OK else { return nil }
                 guard ui.materialProject == project, ui.materialBatch == batch else { return nil }
                 urls = panel.urls

@@ -31,43 +31,62 @@ function conceal(){
  clearTimeout(maskTimer)
  showDetailPassword()
  if($('#pass')){ $('#pass').type='password'; $('[data-act=formEye]').innerHTML=icon('eye') }
- if($('#otpKey')){ $('#otpKey').type='password'; $('#otpEye').innerHTML=icon('eye') }
- $('#otpCurrent')?.conceal?.()
 }
-const input=(id,label,value='',placeholder='',attr='')=>`<label class="control">${label}<input id="${id}" name="${id}" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="240" autocomplete="off" ${attr}></label>`
+const input=(id,label,value='',placeholder='',attr='',maxLength=240)=>`<label class="control">${label}<input id="${id}" name="${id}" value="${esc(value)}" placeholder="${esc(placeholder)}" ${maxLength?`maxlength="${maxLength}" `:''}autocomplete="off" ${attr}></label>`
 function options(values,value){
  return values.map(x=>`<option ${x===value?'selected':''}>${esc(x)}</option>`).join('')
 }
 function checkedURL(raw){
+ raw=raw.trim()
  if(!raw)return ''
- const url=new URL(/^[a-z]+:\/\//i.test(raw)?raw:'https://'+raw)
- if(url.protocol!=='https:'||url.username||url.password||!url.hostname)throw Error()
+ // A port after a bare hostname is not a scheme.
+ const hasScheme=/^[a-z][a-z\d+.-]*:/i.test(raw)&&!/^[^:/?#]+:\d+(?:[/?#]|$)/.test(raw)
+ const address=hasScheme?raw:'https:'+(raw.startsWith('//')?'':'//')+raw
+ if(!/^https?:\/\/[^/\\?#]/i.test(address))throw Error()
+ const url=new URL(address)
+ if(!url.hostname||url.username||url.password)throw Error()
  return url.href
 }
 
 const providerFor=url=>Object.keys(providers).find(p=>providers[p]===url)||'自定义'
 const mailServices=Object.fromEntries(Object.entries(providers).map(([name,url])=>[new URL(url).hostname,name]))
 const defaultDomains={Gmail:'gmail.com',Outlook:'outlook.com',iCloud:'icloud.com','QQ 邮箱':'qq.com'}
+function mailLoginURL(user){
+ const domain=user.split('@')[1]?.toLowerCase()
+ if(['hotmail.com','live.com','msn.com'].includes(domain))return providers.Outlook
+ if(['me.com','mac.com'].includes(domain))return providers.iCloud
+ if(domain==='googlemail.com')return providers.Gmail
+ const provider=Object.keys(defaultDomains).find(name=>defaultDomains[name]===domain)
+ return provider?providers[provider]:''
+}
+function validMailAddress(user){
+ if(!user||user.length>240||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user))return false
+ const input=document.createElement('input')
+ input.type='email'
+ input.value=user
+ return input.validity.valid
+}
 function mailLabel(r){
- const host=new URL(r.url).hostname
- const service=mailServices[host]||host
+ const host=r.url?new URL(r.url).hostname:''
+ const service=mailServices[host]||host||r.user?.split('@')[1]?.toLowerCase()||'其他邮箱'
  const name=r.name?.trim()||''
  // Older entries used "Gmail 1", the service name, or the address prefix.
  const automatic=[service,host].some(base=>name===base||
    (name.startsWith(base)&&/^\s*\d+$/.test(name.slice(base.length))))
  const namedAddress=/^[^@\s]+@[^@\s]+$/.test(name)?name:''
  const account=r.user?.trim()||namedAddress||r.detectedAccount||''
+ const address=/^[^@\s]+@[^@\s]+$/.test(account)?account:''
  const [handle,domain]=account.split('@')
  const alias=automatic||[account,handle].some(x=>x.toLowerCase()===name.toLowerCase())?'':name
  let subtitle=service
  if(alias&&account)subtitle=account
- else if(domain&&domain.toLowerCase()!==(defaultDomains[service]||host))subtitle=service+' · '+domain
+ else if(host&&domain&&domain.toLowerCase()!==(defaultDomains[service]||host))subtitle=service+' · '+domain
  if(!alias&&!handle){
    const stamp=r.updated?new Date(r.updated).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):''
    subtitle=stamp?'待标记 · '+stamp:'待补充账号'
  }
  const title=alias||handle||service
- return {title,subtitle,alias,account,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
+ return {title,subtitle,alias,account,address,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
 }
 let db,appVersion,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
 const items=()=>section==='todo'?(db.todos||[]):db.items.filter(r=>r.type===section)
@@ -76,10 +95,11 @@ const report=e=>notify(e.message||'操作未完成',true)
 const addText=()=>section==='todo'?'新建待办':section==='project'?'新建项目':'添加'+names[section]
 
 let warmGeneration=0
+const isBrowserEntry=r=>r?.type==='mail'||r?.type==='project'
 function restoreTabs(recent){
  const restored=new Map()
  for(const r of db.items){
-  if(!r.url||tabsFor(r.id).length||
+  if(!isBrowserEntry(r)||!r.url||tabsFor(r.id).length||
      !Object.hasOwn(recent.open,r.id))continue
   const tab=addTab(r)
   tab.selected=recent.open[r.id]
@@ -89,7 +109,7 @@ function restoreTabs(recent){
 }
 async function warmPages(recent,restored=restoreTabs(recent)){
  const generation=++warmGeneration
- const eligible=r=>r.url&&r.id!==webID
+ const eligible=r=>isBrowserEntry(r)&&r.url&&r.id!==webID
  const entries=db.items.filter(r=>eligible(r)&&(restored.has(r.id)||!tabsFor(r.id).length))
  const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
  const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
@@ -99,7 +119,7 @@ async function warmPages(recent,restored=restoreTabs(recent)){
   if(last>0)ids.unshift(...ids.splice(last,1))
   return ids
  }
- const groups=[mailboxes,sites('account'),sites('project')]
+ const groups=[mailboxes,sites('project')]
  // Restore live tabs first. Native code ranks the remaining saved IDs.
  const byID=new Map(entries.map(r=>[r.id,r]))
  const pages=[],connections=[]
@@ -146,6 +166,8 @@ async function init(){
    delete item.engine
    delete item.restore
   }
+  const missing=missingAccountMailboxes(db.items)
+  if(missing.length)await commit(()=>addAccountMailboxes(missing),{keepDialog:true})
   const [recent,version]=await Promise.all([native('recentPages'),native('appVersion').catch(()=>null)])
   appVersion=version
   selection.mail=recent.lastMail
@@ -194,7 +216,7 @@ function toolbar(rows){
  const filterLabel={mail:'按邮箱服务商筛选',account:'按网站筛选',project:'按项目归属筛选',todo:'按关联项目筛选'}[section]
  const available=new Set(section==='todo'?[]:rows.map(category))
  const categories=section==='project'?projectOwners.filter(owner=>available.has(owner)):[...available]
- const placeholder={mail:'搜索别名或邮箱地址',account:'搜索名称、账号或域名',project:'搜索项目名称或域名',todo:'搜索任务名称'}[section]
+ const placeholder={mail:'搜索别名或邮箱地址',account:'搜索账号、邮箱或网站',project:'搜索项目名称或域名',todo:'搜索任务名称'}[section]
  return `<header>
   <div class="titleLine"><h2>${icon(section,24)}${moduleTitle(section)}</h2>
    <button data-act="new" class="primary" title="${addText()}  ⌘N">${icon('plus',18)}${addText()}</button>
@@ -230,7 +252,7 @@ function mailboxForm(first=false){
   <div class="providers" role="group" aria-label="邮箱类型">${cards}
    <button class="provider custom" data-act="provider" data-id="custom" type="button" aria-pressed="false"><span class="logo">${icon('globe',19)}</span>其他邮箱</button>
   </div>
-  <div id="customURL" hidden>${input('url','网页登录网址','','https://mail.example.com','spellcheck="false" disabled')}</div>
+  <div id="customURL" hidden>${input('url','网页登录网址','','mail.example.com','spellcheck="false" disabled',null)}</div>
   <label class="control"><span id="mailboxAccountLabel">邮箱账号</span>
    <span class="fieldInput mailboxAddress">
     <input id="user" name="user" type="email" required placeholder="name@example.com" maxlength="240" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" aria-labelledby="mailboxAccountLabel" aria-describedby="mailboxSuffix">
@@ -308,24 +330,38 @@ async function saveMailbox(){
  let url=providers[id]
  if(id==='custom'){
    try{
-     url=checkedURL($('#url').value.trim())
-     if(!url||!new URL(url).hostname.includes('.'))throw Error()
-   }catch{return notify('请填写有效的 HTTPS 网页登录网址',true)}
+     url=checkedURL($('#url').value)
+     if(!url)throw Error()
+   }catch{return notify('请填写有效的网页登录网址',true)}
  }
  let user=$('#user').value.trim()
  if(user)user+=mailboxSuffix(id,user)
- const address=document.createElement('input')
- address.type='email'
- address.value=user
- if(!address.validity.valid||!user.split('@')[1]?.includes('.')){
+ if(!validMailAddress(user)){
    $('#user').focus()
    return notify(id==='QQ 邮箱'?'请填写 QQ 号或完整邮箱地址':'请填写完整邮箱地址',true)
  }
+ const login=loginKey(user), {service}=mailLabel({url,user})
+ const duplicate=db.items.some(r=>{
+  if(r.type!=='mail'||r.sample||!r.url)return false
+  const label=mailLabel(r)
+  return label.service===service&&loginKey(label.address)===login
+ })
+ if(duplicate&&!(await confirmDuplicate('mail',service,user)))return $('#user').focus()
  await addMailbox(url,user,$('#pass').value)
 }
+function mailboxRecord(url,user,pass=''){
+ return {id:uuid(),type:'mail',url,name:'',user,pass,updated:Date.now()}
+}
 async function addMailbox(url,user='',pass=''){
- const r={id:uuid(),type:'mail',url,name:'',user,pass,updated:Date.now()}
- if(await commit(()=>db.items.unshift(r))){
+ // Complete a single address-only entry without breaking its website links.
+ const {byAddress,duplicates}=accountMailboxes(),key=loginKey(user)
+ const match=!duplicates.has(key)&&byAddress.get(key)
+ const pending=match&&!match.url&&db.items.find(item=>item.id===match.id&&item.type==='mail'&&!item.pass)
+ const r=pending?{...pending,url,user,pass,updated:Date.now()}:mailboxRecord(url,user,pass)
+ if(await commit(()=>{
+   if(pending)db.items[db.items.indexOf(pending)]=r
+   else db.items.unshift(r)
+ })){
    selection.mail=r.id
    newMailboxID=r.id
    addTab(r)
@@ -396,7 +432,7 @@ function filteredRows(){
  return filter?items().filter(r=>category(r)===filter):items()
 }
 function matchingMail(){
- const q=searchQuery()
+ const query=searchQuery(),q=loginAddress(query)||query
  const rows=filteredRows()
  if(!q)return rows
  return rows.filter(r=>{
@@ -487,8 +523,19 @@ function setGroupOpen(toggle,open){
  }
 }
 function setProjectOpen(toggle,open){
+ const row=toggle.closest('.actionRow')
+ if(toggle.dataset.act==='toggleProjectTodos'){
+  const tasks=row.parentElement.querySelector(':scope > .projectTasks')
+  // A parent shown only as search context initially omits its own tasks.
+  if(open&&!tasks.childElementCount)tasks.innerHTML=projectTodos(toggle.dataset.id).map(projectTodoRow).join('')
+  tasks.hidden=!open
+  for(const button of row.querySelectorAll('[data-act=toggleProjectTodos]'))button.setAttribute('aria-expanded',String(open))
+  if(open)expandedProjectTodos.add(toggle.dataset.id)
+  else expandedProjectTodos.delete(toggle.dataset.id)
+  return
+ }
  toggle.setAttribute('aria-expanded',String(open))
- toggle.closest('.projectBranch').querySelector('.projectChildren').hidden=!open
+ row.parentElement.querySelector(':scope > .projectChildren:not(.projectTasks)').hidden=!open
  if(!searchQuery()&&!$('#filter').value){
   if(open)collapsedProjects.delete(toggle.dataset.id)
   else collapsedProjects.add(toggle.dataset.id)
@@ -498,7 +545,7 @@ function clearFilter(){
  $('#filter').value=''
  list()
 }
-function list({refresh=false,details=false}={}){
+function list({refresh=false,details=false,task}={}){
  closeRowMenu()
  const filter=$('#filter').value,query=searchQuery()
  $('.applied').hidden=!filter
@@ -515,10 +562,11 @@ function list({refresh=false,details=false}={}){
  if(section==='mail'){
   const content=mailList(mailGroups(matchingMail()),selected,searching,query)
   $('.entries').innerHTML=content||noMatches(!query&&!!filter)
-  if(refresh)return show()
+  if(refresh)return show(details)
   return
  }
  const projects=section==='project'
+ const viewingTask=projects&&$('.projectTodoName.selected')
  const groups=projects?projectGroups(items(),query,filter):accountGroups(filteredRows(),query)
  const target=projects?projectSelection(selected,searching,refresh):selected
  const entries=groups.flatMap(group=>group.entries)
@@ -531,16 +579,16 @@ function list({refresh=false,details=false}={}){
  }
  $('.entries').innerHTML=projects?projectList(groups,selection.project,searching)||noMatches(!query&&!!filter):
   accountList(groups,entries.length,query,selection.account)
- if(!active){rememberAccountDetails();hideBrowser();$('main').innerHTML=''}
- else if(refresh||selection[section]!==selected)return show(details)
+ if(!active){hideBrowser();$('main').innerHTML=''}
+ else if(projects&&task)return select(active.id,task)
+ else if(refresh||selection[section]!==selected||viewingTask)return show(details)
  else $('.entries .selected')?.scrollIntoView({block:'nearest'})
 }
 function noMatches(onlyFilter=false){
  return `<div class="none" role="status">${icon('search',26)}没有找到匹配的${names[section]}
   <button class="link" data-act="${onlyFilter?'clearFilter':'clearSearch'}">${onlyFilter?'清除筛选':'清除搜索'}</button></div>`
 }
-function render({details=false}={}){
- rememberAccountDetails()
+function render({details=false,task}={}){
  const rows=items()
  if(!current())selection[section]=section==='mail'?rows[0]?.id:undefined
  const scroll=$('nav')?.scrollTop||0
@@ -558,7 +606,7 @@ function render({details=false}={}){
  $('#filter').onchange=list
  $('.entries').onscroll=closeRowMenu
  if(section==='mail')collapsedGroups.mail.delete(category(current()))
- return list({refresh:true,details})
+ return list({refresh:true,details,task})
 }
 // Only send a saved ID. Native code resolves the origin and its assigned
 // storage. Brief pointer crossings and selection changes do not start work.
@@ -569,7 +617,7 @@ function anticipate(id,row){
   if(ticket!==anticipation||webID===id||document.hidden)return
   if(row?(!row.isConnected||!row.matches(':hover')):current()?.id!==id)return
   const entry=db.items.find(item=>item.id===id)
-  if(!entry?.url||tabsFor(id).length)return
+  if(!isBrowserEntry(entry)||!entry.url||tabsFor(id).length)return
   native('anticipate',id).catch(()=>{})
  },row?160:90)
 }
@@ -577,12 +625,20 @@ document.addEventListener('pointerover',event=>{
  const row=event.target.closest('.entries [data-act="select"]')
  if(row&&!row.contains(event.relatedTarget))anticipate(row.dataset.id,row)
 })
-function select(id){
+function select(id,task){
  const item=items().find(r=>r.id===id)
  if(!item)return
  selection[section]=id
  if(section==='project')rememberProjectChoice(item)
- const next=$$('.entries .item').find(row=>row.dataset.id===id)
+ const findRow=()=>task?$$('.projectTodoName').find(row=>row.dataset.id===task.id):
+  $$('.entries .item').find(row=>row.dataset.id===id)
+ let next=findRow()
+ // The overview includes siblings and direct tasks even during a child search.
+ if(!next&&section==='project'&&searchQuery()){
+  $('#q').value=''
+  list()
+  next=findRow()
+ }
  if(next){
    const previous=$('.entries .selected')
    previous?.classList.remove('selected')
@@ -592,57 +648,55 @@ function select(id){
    if(section==='account')next.closest('details').open=true
    else{
     setGroupOpen(next.closest('section').querySelector('.groupToggle'),true)
-    if(section==='project'&&next.closest('.projectChildren'))
-     setProjectOpen(next.closest('.projectBranch').querySelector('.projectBranchToggle'),true)
+    for(let branch=next.closest('.projectChildren');branch;branch=branch.parentElement.closest('.projectChildren')){
+     const control=branch.classList.contains('projectTasks')?'.projectTodoCount':'.projectBranchToggle'
+     setProjectOpen(branch.parentElement.querySelector(control),true)
+    }
    }
  }else list()
- return show()
+ // Selecting a project shows its materials while keeping its tabs available.
+ return show(section==='project',task)
 }
-// Keep the displayed details associated with their owner when the list or
-// module selection changes, even if that account has open background tabs.
-function rememberAccountDetails(){
- const id=$('.accountDetail')?.dataset?.accountId
- if(id)for(const tab of tabsFor(id))tab.selected=false
-}
-function show(details=false){
- rememberAccountDetails()
+function show(details=false,task){
  const r=current()
  $('.selected')?.scrollIntoView({block:'nearest'})
  $('main').scrollTop=0
  if(section==='todo')return showTodo(r)
+ if(task)return showTodo(task)
  const tab=lastTab(r.id)
  if(!details&&tab)return openBrowser(r)
  if(section!=='project')for(const t of tabsFor(r.id))t.selected=false
  const hiding=hideBrowser(details||r.type==='account'?r:undefined)
- if(!details&&!tab)anticipate(r.id)
+ if(isBrowserEntry(r)&&(!details||section==='project')&&!tab)anticipate(r.id)
  else anticipation++
  const strip=tabStrip(r,null)
  const detail=section==='account'?accountDetail(r):section==='project'?projectDetail(r):mailDetail(r)
  $('main').innerHTML=strip?strip+'<div class="detailBody">'+detail+'</div>':detail
- if(section==='project')mountMaterials(r.id)
+ if(section==='project'){
+  const tree=$('.materialTree')
+  if(tree)mountMaterialTree(tree,r)
+  else mountMaterials()
+ }
  if(section==='mail')return native('selectMail',r.id).catch(report)
- if(section==='account'&&r.totp)startOTP($('.accountDetail .otpLive'),r.totp)
  return hiding
 }
 function browserToolbar(r){
- const preview=r.type==='preview',tab=lastTab(r.id)
- return `${preview?'':tabStrip(r,tab)}<div class="webbar" role="group" aria-label="${names[r.type]||'预览'}浏览器">
-  ${preview?button('details','close','返回编辑'):''}
+ const tab=lastTab(r.id)
+ return `${tabStrip(r,tab)}<div class="webbar" role="group" aria-label="${names[r.type]}浏览器">
   ${button('back','back','后退','',19,'disabled')}
   ${button('forward','forward','前进','',19,'disabled')}
   ${button('refresh','refresh','刷新','',20)}
   <div class="site">${icon('globe',17,'protocol')}
    <div class="location"><div class="host" dir="rtl"><bdi dir="ltr" class="address">${tab?.blank?'输入网址':esc(tab?.host||new URL(r.url).hostname)}</bdi></div>
-   ${!preview?'<input class="tabURL" aria-label="输入 HTTPS 网址" autocomplete="off" spellcheck="false" placeholder="输入网址" hidden>':''}
+   <input class="tabURL" aria-label="输入网址" autocomplete="off" spellcheck="false" placeholder="输入网址" hidden>
    <button class="link retryOutlook" data-act="retryOutlook" title="在当前邮箱中重新打开微软登录页，保留已有登录状态" hidden>重新打开登录页</button></div>
    ${button('external','open','在外部浏览器打开原网址','',17)}
   </div>
-  ${!preview?button('home','home','回到保存的网址'):''}
+  ${button('home','home','回到保存的网址')}
   <div class="loading"></div></div><div class="webPage" aria-hidden="true"></div>`
 }
-let previewPage
 function openBrowser(r,newTab=false,destination){
- if(!r?.url)return
+ if(!isBrowserEntry(r)||!r.url)return
  conceal()
  const tab=newTab?addTab(r,!destination,destination):lastTab(r.id)||addTab(r)
  $('main').innerHTML=browserToolbar(r)
@@ -651,20 +705,6 @@ function openBrowser(r,newTab=false,destination){
  const opening=resumeBrowser(destination)
  if(tab.blank)editAddress()
  return opening
-}
-function previewWebsite(url){
- conceal()
- previewPage={id:uuid(),type:'preview',url}
- $('#overlay .shade').hidden=true
- document.body.insertAdjacentHTML('afterbegin',`<main id="preview">${browserToolbar(previewPage)}</main>`)
- return resumeBrowser()
-}
-function closePreview(){
- hideBrowser()
- previewPage=null
- $('#preview').remove()
- $('#overlay .shade').hidden=false
- $('#url').focus()
 }
 function detailField(ic,label,val,action=''){
  return `<div class="field"><span class="label">${icon(ic,19)}${label}</span>
@@ -702,8 +742,8 @@ document.addEventListener('focusin',e=>{
  if($('#rowMenu')&&!e.target.closest('#rowMenu,[data-act=rowMore]'))closeRowMenu()
 })
 function resumeBrowser(destination){
- const r=previewPage||current()
- if(!r||!$('.webPage')||(!previewPage&&$('#overlay').firstChild))return
+ const r=current()
+ if(!isBrowserEntry(r)||!$('.webPage')||$('#overlay').firstChild)return
  webID=r.id
  const newMailbox=newMailboxID===r.id
  newMailboxID=null
@@ -711,8 +751,7 @@ function resumeBrowser(destination){
  const preferQQPassword=!!r.pass&&qqMailNumber(r)
  return native('browse',r.id,{kind:r.type,url:r.url,preferQQPassword,...(tab?{tab:tab.id,blank:tab.blank}:{}),...(destination?{destination}:{}),...browserFrame(),newMailbox}).catch(e=>{
   if(webID!==r.id||(tab&&lastTab(r.id)!==tab))return
-  if(previewPage)closePreview()
-  else if(section==='mail')hideBrowser()
+  if(section==='mail')hideBrowser()
   else show(true)
   report(e)
  })
@@ -724,13 +763,16 @@ function flushLabels(){
  pendingLabels.clear()
  for(const data of labels)updateMailIdentity(data)
 }
-async function commit(change,{keepDialog=false,removeProjects,editedLogin}={}){
+async function commit(change,{keepDialog=false,removeProjects,removeTodos,editedLogin}={}){
  if(busy)return false
  busy=true
  const before=JSON.stringify(db)
  try{
   change()
-  await native('save',JSON.stringify(db),removeProjects?{removeProjects}:{})
+  const removals={}
+  if(removeProjects)removals.removeProjects=removeProjects
+  if(removeTodos)removals.removeTodos=removeTodos
+  await native('save',JSON.stringify(db),removals)
   // A credential edit submitted while the inbox was loading takes priority.
   if(editedLogin)pendingLabels.delete(editedLogin)
   if(!keepDialog)dismiss(false)
@@ -763,15 +805,111 @@ function dialog(title,content,action,label,extra='',className=''){
  $('#dialog').onsubmit=e=>{e.preventDefault();run(action).catch(report)}
  $('#dialog input:not([type=checkbox])')?.focus()
 }
-function environmentOption(r){
- return `<label class="row environmentOption"><input type="checkbox" id="dedicated" ${r?.dedicated?'checked':''}>独立浏览环境${r?'（更改后需重新登录）':'（适合使用不同第三方身份登录）'}</label>`
+async function confirmationDialog(id,title,message,confirmLabel,skipLabel=''){
+ $('#overlay').insertAdjacentHTML('beforeend',`<dialog class="dialog confirmationDialog" id="${id}" role="alertdialog"
+  aria-labelledby="${id}Title" aria-describedby="${id}Message">
+  <h2 id="${id}Title">${esc(title)}</h2>
+  <p class="hint" id="${id}Message">${esc(message)}</p>
+  <div class="foot"><div class="spacer"></div><button type="button" class="cancel" data-choice="cancel" autofocus>取消</button>
+   ${skipLabel?`<button type="button" class="outline" data-choice="skip">${esc(skipLabel)}</button>`:''}
+   <button type="button" class="primary" data-choice="confirm">${esc(confirmLabel)}</button></div>
+ </dialog>`)
+ const popup=$('#'+id)
+ const choice=await new Promise(resolve=>{
+  const finish=choice=>{
+   popup.close()
+   popup.remove()
+   resolve(choice)
+  }
+  for(const button of popup.querySelectorAll('[data-choice]'))button.onclick=()=>finish(button.dataset.choice)
+  popup.oncancel=e=>{e.preventDefault();finish('cancel')}
+  popup.showModal()
+ })
+ if(choice==='cancel')flushLabels()
+ return choice
+}
+async function confirmDuplicate(type,service,user){
+ return (await confirmationDialog('duplicateDialog',`${names[type]}已存在`,
+  `「${service}」中已添加「${user}」。是否继续添加？`,'继续添加'))==='confirm'
+}
+// Shared by the account login and todo project fields. The caller decides
+// which typed values count as a selection and what a choice inserts.
+function mountSearchPicker(picker,{selected,search,option,onInput,onChoose,empty}){
+ const input=picker.querySelector('input'),trigger=picker.querySelector('button')
+ const menu=picker.querySelector('[role=listbox]')
+ let active=-1,visibleRows=[],options=[]
+ function highlight(index){
+  options[active]?.classList.remove('active')
+  active=index
+  const option=options[index]
+  if(!option){input.removeAttribute('aria-activedescendant');return}
+  option.classList.add('active')
+  input.setAttribute('aria-activedescendant',option.id)
+  option.scrollIntoView({block:'nearest'})
+ }
+ function expand(open,query=''){
+  highlight(-1)
+  if(open){
+   const currentChoice=selected()
+   visibleRows=search(query)
+   open=visibleRows.length>0||(!query&&!!empty)
+   menu.innerHTML=visibleRows.map((row,i)=>{
+    const {key,title,content}=option(row)
+    return `<div role="option" id="${menu.id}-${i}" data-key="${esc(key)}" title="${esc(title)}" aria-selected="${row===currentChoice}">
+     ${content}${icon('check',18,'choiceCheck')}</div>`
+   }).join('')+(!query&&empty?`<p>${esc(empty)}</p>`:'')
+   options=Array.from(menu.querySelectorAll('[role=option]'))
+  }
+  menu.hidden=!open
+  for(const el of [input,trigger])el.setAttribute('aria-expanded',String(open))
+  if(open){
+   menu.scrollTop=0
+   options[visibleRows.indexOf(selected())]?.scrollIntoView({block:'nearest'})
+  }
+ }
+ function choose(index){
+  onChoose(visibleRows[index])
+  expand(false)
+  input.focus()
+ }
+ trigger.onmousedown=e=>e.preventDefault()
+ trigger.onclick=()=>{input.focus();expand(menu.hidden)}
+ input.onclick=()=>expand(true,selected()?'':input.value.trim().toLowerCase())
+ input.oninput=()=>{
+  onInput()
+  expand(true,input.value.trim().toLowerCase())
+ }
+ menu.onmousedown=e=>{if(e.target.closest('[role=option]'))e.preventDefault()}
+ menu.onclick=e=>{
+  const option=e.target.closest('[role=option]')
+  if(option)choose(options.indexOf(option))
+ }
+ menu.onpointermove=()=>{if(active!==-1)highlight(-1)}
+ picker.onfocusout=e=>{if(!picker.contains(e.relatedTarget))expand(false)}
+ input.form.onpointerdown=e=>{if(!picker.contains(e.target))expand(false)}
+ picker.onkeydown=e=>{
+  if(e.isComposing)return
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+   const down=e.key==='ArrowDown'
+   input.focus()
+   if(menu.hidden)expand(true)
+   if(!visibleRows.length)return
+   const start=active<0?visibleRows.indexOf(selected()):active
+   highlight(start<0?(down?0:visibleRows.length-1):(start+(down?1:-1)+visibleRows.length)%visibleRows.length)
+  }else if(e.key==='Escape'&&!menu.hidden)expand(false)
+  else if(e.key==='Enter'&&!menu.hidden&&active>=0)choose(active)
+  else if(e.key==='Tab'){expand(false);return}
+  else return
+  e.preventDefault()
+  e.stopPropagation()
+ }
 }
 function mailInputs(r,fillOrigin){
  const optional=fillOrigin?'':'（选填）'
  const fields=`${input('user','邮箱地址'+optional,mailAddress(r),'name@example.com','type="email" spellcheck="false"')}
    ${passwordField('邮箱密码'+optional,'请输入邮箱密码')}`
  if(fillOrigin)return `${fields}<p class="loginHint">先在本机加密保存，再填入 ${esc(new URL(fillOrigin).hostname)} 的登录页。</p>`
- const custom=providerFor(r.url)==='自定义'?input('url','网页登录网址',r.url,'','required spellcheck="false"'):''
+ const custom=providerFor(r.url)==='自定义'?input('url',r.url?'网页登录网址':'网页登录网址（选填）',r.url,'mail.example.com',(r.url?'required ':'')+'spellcheck="false"',null):''
  const {alias}=mailLabel(r)
  return `${fields}
    ${input('name','别名（选填）',alias,'留空显示账号')}${custom}`
@@ -783,7 +921,7 @@ function editor(r,{fillOrigin='',owner='',parent}={}){
  if(section==='project'&&r)parent=projectParent(r)
  const content=section==='mail'?mailInputs(r,fillOrigin):
   projectInputs(r,parent?projectOwner(parent):r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0],parent)
- const extra=!r?'':section==='mail'?
+ const extra=!r||section==='mail'&&!r.url?'':section==='mail'?
   '<button class="reset" type="button" data-act="confirmMailReset">清除登录状态</button>':
   '<button class="red" type="button" data-act="delete">移除</button>'
  if(fillOrigin){
@@ -801,33 +939,30 @@ function editor(r,{fillOrigin='',owner='',parent}={}){
 }
 async function submit(r){
  const mail=section==='mail'
+ const account=section==='account'
  const parentKey=section==='project'&&$('#dialog').dataset.parentKey
  const parent=parentKey&&projectRecords().find(p=>!p.parentKey&&projectKey(p)===parentKey)
  if(parentKey&&!parent)return notify('所属项目已不存在',true)
  const fillOrigin=mail&&$('#dialog').dataset.fillOrigin
  const user=section==='project'?(parent?projectOwner(parent):$('input[name=owner]:checked').value):$('#user').value.trim()
- const name=fillOrigin?r.name:$('#name').value.trim()
+ const name=account?user:fillOrigin?r.name:$('#name').value.trim()
  if(!mail&&(!name||!user))return notify('请填写必填项',true)
  let url
- try{url=$('#url')?checkedURL($('#url').value.trim()):r.url}
- catch{return notify('请填写有效的 HTTPS 网址',true)}
- if(mail&&!url)return notify('请填写网页登录网址',true)
+ try{url=$('#url')?checkedURL($('#url').value):r.url}
+ catch{return notify('请填写有效的网址',true)}
+ if(mail&&r.url&&!url)return notify('请填写网页登录网址',true)
+ if(mail&&!url&&!user)return notify('请保留邮箱地址或填写网页登录网址',true)
  // A label change never replaces the web profile.
- const fresh=mail&&url!==r.url
+ const fresh=mail&&!!r.url&&url!==r.url
  if(fresh&&!$('#confirmBox')){
   $('#url').parentElement.insertAdjacentHTML('afterend','<label class="tip row"><input type="checkbox" id="confirmBox">更换网址会清除原登录状态和已保存的邮箱密码，确认更换</label>')
   return
  }
  if(fresh&&!$('#confirmBox').checked)return notify('请先确认更换网址',true)
- const account=section==='account'
- const dedicated=section==='project'||account&&!!$('#dedicated')?.checked
- const resetProfile=r&&!mail&&(url!==r.url||account&&(dedicated!==!!r.dedicated||user!==r.user))
+ const resetProfile=r&&!mail&&(url!==r.url||account&&user!==r.user)
  const value={...r,id:r&&!fresh&&!resetProfile?r.id:uuid(),type:section,name,user,url,updated:Date.now()}
- if(section==='account'){
+ if(account){
   if(!r&&(!url||!$('#pass').value))return notify('请填写密码和登录网址',true)
-  value.usage=$('#usage').value.trim()
-  if($('#dialog').totp)value.totp=$('#dialog').totp
-  else delete value.totp
   const site=platformById($('#dialog').dataset.platform)
   if(site){
    value.platformId=site.id
@@ -836,18 +971,46 @@ async function submit(r){
    delete value.platformId
    delete value.platformName
   }
+  const mailId=$('#user').readMailId()
+  if(mailId===undefined)delete value.mailId
+  else value.mailId=mailId
+  if(!r){
+   const login=loginKey(user), {service}=accountLabel(value)
+   const platform=loginKey(service)
+   const duplicate=db.items.some(row=>row.type==='account'&&!row.sample&&
+    (loginKey(row.user)||loginKey(row.name))===login&&loginKey(accountLabel(row).service)===platform)
+   if(duplicate&&!(await confirmDuplicate('account',service,user)))return $('#user').focus()
+  }
  }
- if(!mail){
-  value.dedicated=dedicated
+ if(section==='project'){
+  value.dedicated=true
   value.note=$('#note').value.trim()
  }
  if(mail&&(user||fresh))delete value.detectedAccount
- if(section==='account'||mail)value.pass=fresh?'':$('#pass').value
+ if(account||mail)value.pass=fresh?'':$('#pass').value
  if(section==='project'&&resetProfile)value.materialFolder=r.materialFolder||r.id
  if(section==='project'&&!r)value.color=items().length%palette.length
  if(parent)value.parentKey=parentKey
- const editedLogin=mail&&(user!==mailAddress(r)||value.pass!==(r.pass||''))?r.id:null
+ const previousAddress=mail?mailAddress(r):''
+ const editedLogin=mail&&(user!==previousAddress||value.pass!==(r.pass||''))?r.id:null
+ const linked=mail&&user&&loginKey(user)!==loginKey(previousAddress)?linkedAccounts(r):[]
+ let syncAccounts=false
+ if(linked.length){
+  const choice=await confirmationDialog('mailLinkDialog','同步更新关联账号？',
+   `邮箱地址将从「${previousAddress}」改为「${user}」。是否同时更新「账号管理」中关联的 ${linked.length} 个网站登录账号？`,
+   '同步更新','仅保存邮箱')
+  if(choice==='cancel')return $('#user').focus()
+  syncAccounts=choice==='confirm'
+ }
  if(await commit(()=>{
+  if(account&&value.mailId===undefined)addAccountMailboxes(missingAccountMailboxes([value]))
+  if(syncAccounts){
+   for(const website of linked){
+    if(website.name===website.user)website.name=user
+    website.user=user
+    website.mailId=value.id
+   }
+  }else if(mail)updateMailboxLinks(r,value)
   if(r)db.items[db.items.findIndex(x=>x.id===r.id)]=value
   else if(section==='project')insertProject(value)
   else db.items.unshift(value)
@@ -870,14 +1033,17 @@ function step(direction){
 }
 function confirmRemoval(r){
  if(section==='todo')return confirmTodoRemoval(r)
- const name=section==='mail'?mailLabel(r).hint:section==='account'?accountLabel(r).title+' · '+r.user:
+ const name=section==='mail'?mailLabel(r).hint:section==='account'?accountLabel(r).service+' · '+accountName(r):
   [projectPath(r),projectOwner(r)+'项目',projectHost(r)].filter(Boolean).join(' · ')
  const children=section==='project'?projectChildren(r):[]
  const childCount=children.length
  const childTodos=children.reduce((count,child)=>count+projectTodos(projectKey(child)).length,0)
  const childOption=childCount?`<label class="row projectRemoveChildren"><input type="checkbox" id="removeChildren" checked>同时移除子项目（${childCount} 个）</label>
   <p class="hint childRemovalNotice" id="childRemovalNotice"></p>`:''
- dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。':section==='project'?'项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。原位置的关联文件会保留。'+todoRemovalNotice(r):'此操作无法撤销。'}</p>${childOption}`,'deleteItem','移除')
+ const linked=section==='mail'&&linkedAccounts(r).length
+ const mailNotice=linked?`使用此邮箱登录的 ${linked} 个网站账号及其密码会保留。`:''
+ const projectNotice=section==='project'?'项目资料文件夹及其中的全部文件将移到废纸篓，包括拖入的原件。'+todoRemovalNotice(r):''
+ dialog('移除'+names[section],`<p class="hint">确认移除「${esc(name)}」？${section==='mail'?'WorkNook 会清除此条目保存的账号、密码和登录状态。邮箱中的邮件仍会保留。'+mailNotice:section==='project'?projectNotice:'此操作无法撤销。'}</p>${childOption}`,'deleteItem','移除')
  if(childCount){
   const checkbox=$('#removeChildren')
   const update=()=>{$('#childRemovalNotice').textContent=checkbox.checked?
@@ -895,7 +1061,7 @@ async function run(action,el){
    while(savingMailIdentity)await savingMailIdentity
    if(!id||webID!==id)return
  }
- if(busy)return
+ if(busy||$('.confirmationDialog'))return
  if(action==='retry')return init()
  if(!db)return
  const id=el?.dataset.id
@@ -904,7 +1070,7 @@ async function run(action,el){
   if(section===(id||action))return
   section=id||action
   native('enterModule',section).catch(()=>{})
-  if(section==='project'){collapsedGroups.project.clear();collapsedProjects.clear()}
+  if(section==='project'){collapsedGroups.project.clear();collapsedProjects.clear();expandedProjectTodos.clear()}
   return render()
  }
  switch(action){
@@ -918,7 +1084,7 @@ async function run(action,el){
   }
   case 'select':await select(id);break
   case 'toggleGroup':setGroupOpen(el,el.getAttribute('aria-expanded')!=='true');break
-  case 'toggleProject':setProjectOpen(el,el.getAttribute('aria-expanded')!=='true');break
+  case 'toggleProject':case 'toggleProjectTodos':setProjectOpen(el,el.getAttribute('aria-expanded')!=='true');break
   case 'addToGroup':
    chooseProvider()
    await selectProvider($$('.provider').find(card=>card.dataset.id===id)||$('.custom'))
@@ -952,46 +1118,75 @@ async function run(action,el){
   case 'search':{const search=$('#q');if(search){search.focus();search.select()}else $('.provider')?.focus();break}
   case 'provider':await selectProvider(el);break
   case 'managePlatforms':managePlatforms();break
-  case 'setupOTP':setupOTP(el);break
   case 'pickPlatform':pickPlatform(platformById(id));break
   case 'newPlatform':platformEditor();break
   case 'editPlatform':platformEditor(platformById(id));break
   case 'removePlatform':platformEditor(platformById(id),true);break
   case 'closeManager':case 'cancelPlatform':closePlatform();break
-  case 'extras':{
-   const extra=$('#accountExtras')
-   extra.hidden=!extra.hidden
-   el.setAttribute('aria-expanded',String(!extra.hidden))
-   el.querySelector('.extrasAction').textContent=extra.hidden?'展开':'收起'
-   if(extra.hidden){
-    el.querySelector('.extrasStatus').textContent=$('#usage').value.trim()||$('#note').value.trim()?'已填写':'选填'
-    el.focus()
-   }else{
-    $('#usage').focus({preventScroll:true})
-    extra.scrollIntoView({block:'nearest'})
-   }
-   break
-  }
-  case 'previewURL':{
+  case 'openDraftURL':{
    let url
-   try{url=checkedURL($('#url').value.trim());if(!url)throw Error()}
-   catch{return notify('请填写有效的 HTTPS 网址',true)}
-   await previewWebsite(url)
+   try{url=checkedURL($('#url').value);if(!url)throw Error()}
+   catch{return notify('请填写有效的网址',true)}
+   conceal()
+   await native('external',url)
    break
   }
   case 'saveMailbox':await saveMailbox();break
+  case 'setMailURL':
+   if(r?.type==='mail'&&!r.url){
+    editor(r)
+    $('#url').focus()
+   }
+   break
+  case 'openAccountMail':{
+   if(r?.type!=='account'||accountMailboxes().resolve(r)?.id!==id)break
+   const mail=db.items.find(item=>item.type==='mail'&&item.id===id)
+   if(!mail)break
+   selection.mail=id
+   if(mail.url)selectTab(tabsFor(id).find(tab=>tab.primary)||addTab(mail))
+   section='mail'
+   native('enterModule',section).catch(()=>{})
+   await render()
+   break
+  }
+  case 'mailAccount':
+   if(r?.type==='mail'&&linkedAccounts(r).some(account=>account.id===id)){
+    selection.account=id
+    await run('account')
+   }
+   break
   case 'todoStatus':todoStatus=id;list();break
   case 'todoSave':await saveTodo();break
   case 'todoTransfer':await transferProjectTodos();break
   case 'deleteProjectTodos':await removeProjectTodos();break
   case 'deleteTodo':await removeTodo(r);break
-  case 'todoProject':{
-   const project=todoProject(r?.projectKey)
+  case 'todoMaterials':case 'projectTodo':{
+   if(section!=='project')break
+   const task=db.todos?.find(t=>t.id===id)
+   const project=todoProject(task?.projectKey)
    if(!project)break
+   selection.todo=task.id
+   if(action==='todoMaterials')return select(project.id,task)
+   selection.project=project.id
+   if(todoStatus&&todoStatus!==task.status)todoStatus=''
+   await run('todo')
+   $('.todoRows .selected')?.focus({preventScroll:true})
+   break
+  }
+  case 'openTodoMaterials':case 'addTodoMaterials':case 'todoProject':{
+   const task=action!=='todoProject'&&section==='todo'?r:undefined
+   const project=section==='project'?r:todoProject(r?.projectKey)
+   if(!project)break
+   if(section!=='project')expandedProjectTodos.clear()
    selection.project=project.id
    section='project'
    native('enterModule',section).catch(()=>{})
-   return render({details:true})
+   await render({details:true,task})
+   if(task&&action==='addTodoMaterials'){
+    const panel=$('.materials')
+    if(panel?.dataset.owner==='todo:'+task.id)panel.openAddDialog()
+   }
+   break
   }
   case 'new':
    if(section==='todo')editTodo(null,id)
@@ -1003,7 +1198,12 @@ async function run(action,el){
    break
   }
   case 'fillLogin':await fillLogin(r,$('.webbar').dataset.origin);break
-  case 'edit':if(r)editor(r);break
+  case 'edit':
+   if(section==='project'&&$('.projectTodoName.selected')){
+    await run('projectTodo',$('.projectTodoName.selected'))
+    if(section==='todo')editTodo(current())
+   }else if(r)editor(r)
+   break
   case 'close':dismiss();break
   case 'submit':await submit(formItem);break
   case 'confirmMailReset':
@@ -1017,7 +1217,10 @@ async function run(action,el){
    const mailbox=db.items[index]
    // Start with an empty store for provider and third-party sign-ins.
    const fresh={...mailbox,id:uuid(),dedicated:true}
-   if(await commit(()=>{db.items[index]=fresh})){
+   if(await commit(()=>{
+    updateMailboxLinks(mailbox,fresh)
+    db.items[index]=fresh
+   })){
     tabGroups.delete(mailbox.id)
     selection.mail=fresh.id
     newMailboxID=fresh.id
@@ -1041,6 +1244,7 @@ async function run(action,el){
     neighbor=peers.slice(index+1).find(item=>!removedIDs.has(item.id))||peers.slice(0,index).reverse().find(item=>!removedIDs.has(item.id))
    }
    if(await commit(()=>{
+     if(r.type==='mail')updateMailboxLinks(r)
      if(r.type==='project'){
       for(const project of removed)detachTodos(project)
       if(!cascade)for(const child of children)delete child.parentKey
@@ -1077,14 +1281,14 @@ async function run(action,el){
    $('#dialog [type=submit]').focus()
    break
   case 'open':case 'loginAccount':if(r?.url)await openEntry(r);break
-  case 'details':if(previewPage)closePreview();else await show(true);break
-  case 'switchTab':if(r&&!previewPage)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
-  case 'newTab':if(r?.url&&!previewPage)await openBrowser(r,true);break
+  case 'details':await show(true);break
+  case 'switchTab':if(r)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
+  case 'newTab':await openBrowser(r,true);break
   case 'closeActiveTab':case 'closeTab':
-   if(r&&!previewPage)await closeTab(r,id||lastTab(webID)?.id)
+   if(r)await closeTab(r,id||lastTab(webID)?.id)
    break
   case 'editAddress':editAddress();break
-  case 'external':await native('external',(previewPage||r).url);break
+  case 'external':await native('external',r.url);break
   case 'home':await native('home',r.id);break
   case 'retryOutlook':if(webID===r.id)await native('retryOutlook',r.id);break
   case 'back':case 'forward':case 'refresh':await native(action);break
@@ -1116,7 +1320,7 @@ async function run(action,el){
 }
 async function updateMailIdentity(data){
  if(!db)return
- if(busy||(formItem?.id===data.id&&data.signedIn)){
+ if(busy||$('.confirmationDialog')||(formItem?.id===data.id&&data.signedIn)){
    if(data.signedIn||!pendingLabels.get(data.id)?.signedIn)pendingLabels.set(data.id,data)
    return
  }
@@ -1131,6 +1335,7 @@ async function updateMailIdentity(data){
    const changed=label.account.toLowerCase()!==data.account.toLowerCase()
    if(!changed&&r.user)return
    const saving=commit(()=>{
+     if(changed)updateMailboxLinks(r)
      r.name=label.alias
      r.user=data.account
      if(changed)r.pass=''
@@ -1144,22 +1349,33 @@ async function updateMailIdentity(data){
  }else{
    // Passive title changes, including Outlook display names, are labels only.
    if(r.user||r.detectedAccount===data.account||label.namedAddress||(r.pass&&r.detectedAccount))return
-   r.detectedAccount=data.account
-   native('save',JSON.stringify(db)).catch(report)
+   if(linkedAccounts(r).length){
+    if(!await commit(()=>{
+     updateMailboxLinks(r,{...r,detectedAccount:data.account})
+     r.detectedAccount=data.account
+    },{keepDialog:true}))return
+   }else{
+    r.detectedAccount=data.account
+    native('save',JSON.stringify(db)).catch(report)
+   }
  }
  // Refresh both views without recreating the browser or closing a dialog.
  if(section==='mail'){
    list()
    if(r===current()&&$('.mailDetail'))$('.mailDetail').outerHTML=mailDetail(r)
+ }else if(section==='account'){
+   if(searchQuery())list()
+   if($('.accountDetail'))$('.accountDetail').outerHTML=accountDetail(current())
  }
 }
 function receive(command,data){
  if(command==='materialMenu'){
-  if(section==='project'&&selection.project===data.id&&!$('#dialog'))$('.materials')?.menuAt(data.x,data.y)
+  const panel=$('.materials')
+  if(panel&&panel.dataset.owner===data.id&&!$('#dialog'))panel.menuAt(data.x,data.y)
   return
  }
  if(command==='materialDrag'||command==='materialShortcut'){
-  if(section!=='project'||data.id!==selection.project||!materialTarget())return
+  if(data.id!==$('.materials')?.dataset.owner||!materialTarget())return
   if(command==='materialDrag')return materialDrag(data.state)
   if(!busy&&materialKeysEnabled())$('.materials')?.handleKey(data.key,true)
   return
@@ -1204,7 +1420,7 @@ function receive(command,data){
    $('.protocol path').setAttribute('d',secure?paths.lock:paths.globe)
    return
  }
- if($('#dialog')||$('#otpDialog'))return
+ if($('#dialog'))return
  closeRowMenu()
  run(command).catch(report)
 }
@@ -1236,8 +1452,8 @@ document.addEventListener('wheel',e=>{
  }
 },{passive:false})
 document.addEventListener('keydown',e=>{
- if(e.isComposing||busy||!db)return
- if(section==='project'&&!e.altKey&&!e.ctrlKey&&materialKey(e,e.key.length===1?e.key.toLowerCase():e.key,e.metaKey))return
+ if(e.isComposing||busy||!db||$('.confirmationDialog'))return
+ if($('.materials')&&!e.altKey&&!e.ctrlKey&&materialKey(e,e.key.length===1?e.key.toLowerCase():e.key,e.metaKey))return
  if($('#rowMenu')){
    if(e.key==='Escape'){
     $('[data-act=rowMore][aria-expanded=true]')?.focus()
@@ -1252,16 +1468,14 @@ document.addEventListener('keydown',e=>{
  }
  if(e.key==='Escape'){
    if(closeFilterMenu(true))return
-   if(previewPage)closePreview()
-   else if($('#otpDialog'))$('#otpDialog .cancel').click()
-   else if($('.siteShade'))closePlatform()
+   if($('.siteShade'))closePlatform()
    else if($('#dialog'))dismiss()
    else if($('#q')?.value){$('#q').value='';list()}
    else if($('#filter')?.value)clearFilter()
    else conceal()
    return
  }
- if($('#dialog')||$('#otpDialog')||!current()||e.target.matches?.('select,.todoChoices input'))return
+ if($('#dialog')||!current()||e.target.matches?.('select,.todoChoices input'))return
  if(e.key==='Enter'&&document.activeElement===$('#q')){
    e.preventDefault()
    const results=listed()

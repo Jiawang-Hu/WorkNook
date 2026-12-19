@@ -15,6 +15,7 @@ const projectParent=(r,rows=projectRecords())=>r.parentKey?
 const projectChildren=(r,rows=projectRecords())=>r.parentKey?[]:rows.filter(p=>p.parentKey===projectKey(r))
 const projectPath=(r,rows=projectRecords())=>[projectParent(r,rows)?.name,r.name].filter(Boolean).join(' / ')
 const collapsedProjects=new Set()
+const expandedProjectTodos=new Set()
 
 // Searching previews a match. Clearing it returns to the last explicit choice.
 let projectBeforeSearch
@@ -56,33 +57,62 @@ function projectHost(r){
  if(!r.url)return ''
  try{return new URL(r.url).host}catch{return ''}
 }
-function projectRow(r,selected,toggle=''){
+function projectRow(r,selected,toggle='',count=0,tasksOpen=false){
  const host=projectHost(r)
  const hint=[r.name,host].filter(Boolean).join(' · ')
- return `<div class="actionRow">
+ const label=esc(`展开或收起「${r.name}」的 ${count} 条待办`)
+ const badge=count?`<button type="button" class="projectTodoCount" data-act="toggleProjectTodos"
+   data-id="${esc(projectKey(r))}" aria-expanded="${tasksOpen}" title="${label}" aria-label="${label}">${count}</button>`:''
+ return `<div class="actionRow"${count?` style="--todo-digits:${String(count).length}"`:''}>
   ${toggle}
   <button class="item ${selected?'selected':''}" data-act="select" data-id="${esc(r.id)}" title="${esc(hint)}" aria-pressed="${selected}">
    ${logo(r,32)}
    <span class="truncate"><b>${esc(r.name)}</b>${host?`<small>${esc(host)}</small>`:''}</span>
   </button>
   ${rowMore(r.id,hint)}
+  ${badge}
  </div>`
 }
+function projectTodoRow(task){
+ const id=esc(task.id),title=esc(task.name)
+ return `<div class="projectTodo">
+  <button type="button" class="projectTodoName" data-act="todoMaterials" data-id="${id}" title="查看待办资料 · ${title} · ${todoStates[task.status]}" aria-pressed="false">
+   ${icon(todoStateIcons[task.status],17,'todoStateIcon '+esc(task.status))}<bdi>${title}</bdi>${todoBadge(task.status)}
+  </button>
+  ${button('projectTodo','open','前往待办事项 · '+task.name,'',16,`data-id="${id}"`)}
+ </div>`
+}
+function tasksByProject(){
+ const tasks=new Map()
+ for(const task of db.todos||[]){
+  if(!task.projectKey)continue
+  if(!tasks.has(task.projectKey))tasks.set(task.projectKey,[])
+  tasks.get(task.projectKey).push(task)
+ }
+ return tasks
+}
 function projectList(groups,selected,searching){
+ const tasks=tasksByProject()
+ function branch({r,context},children=''){
+  const key=projectKey(r)
+  const todos=tasks.get(key)||[]
+  if(!children&&!todos.length)return projectRow(r,r.id===selected)
+  const open=searching||!collapsedProjects.has(key)
+  const tasksOpen=!context&&expandedProjectTodos.has(key)
+  const toggle=button(children?'toggleProject':'toggleProjectTodos','down',
+   '展开或收起「'+r.name+'」的'+(children?'子项目':'待办'),'projectBranchToggle',16,
+   `data-id="${esc(key)}" aria-expanded="${children?open:tasksOpen}"`)
+  return `<div class="projectBranch">
+   ${projectRow(r,r.id===selected,toggle,todos.length,tasksOpen)}
+   ${todos.length?`<div class="projectChildren projectTasks" ${tasksOpen?'':'hidden'}>${context?'':todos.map(projectTodoRow).join('')}</div>`:''}
+   ${children?`<div class="projectChildren" ${open?'':'hidden'}>${children}</div>`:''}
+  </div>`
+ }
  return groups.map(({owner,entries})=>{
   const roots=entries.filter(entry=>!entry.parent)
-  const rows=roots.map(({r})=>{
-   const children=entries.filter(entry=>entry.parent===r)
-   if(!children.length)return projectRow(r,r.id===selected)
-   const key=projectKey(r),open=searching||!collapsedProjects.has(key)
-   const toggle=button('toggleProject','down','展开或收起 '+r.name+' 的子项目','projectBranchToggle',16,
-    `data-id="${esc(key)}" aria-expanded="${open}"`)
-   return `<div class="projectBranch">
-    ${projectRow(r,r.id===selected,toggle)}
-    <div class="projectChildren" ${open?'':'hidden'}>
-     ${children.map(({r:child})=>projectRow(child,child.id===selected)).join('')}
-    </div>
-   </div>`
+  const rows=roots.map(root=>{
+   const children=entries.filter(entry=>entry.parent===root.r)
+   return branch(root,children.map(child=>branch(child)).join(''))
   }).join('')
   const title=owner+'项目'
   const heading=`${icon(ownerIcon(owner),18,'ownerIcon')}<strong>${title}</strong><span class="projectCount">${roots.length}</span>`
@@ -93,13 +123,14 @@ function projectList(groups,selected,searching){
 function projectDetail(r){
  const owner=projectOwner(r)
  const parent=projectParent(r)
+ const breadcrumb=parent?` / <button class="link" data-act="select" data-id="${esc(parent.id)}" title="查看父项目资料">${esc(parent.name)}</button>`:''
  const site=r.url?detailField('globe','项目网址',`<button class="link" data-act="open" title="在 WorkNook 中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
  const note=r.note?detailField('note','备注',`<div class="note">${esc(r.note)}</div>`):''
  return `<div class="projectDetail">
   <section class="sheet projectOverview">
    <div class="heading">${logo(r,60)}
     <div class="projectTitle"><h1 title="${esc(r.name)}">${esc(r.name)}</h1>
-     <div class="ownerLabel">${icon(ownerIcon(owner),16)}<span>${owner}项目${parent?' / '+esc(parent.name):''}</span></div>
+     <div class="ownerLabel">${icon(ownerIcon(owner),16)}<span>${owner}项目${breadcrumb}</span></div>
     </div>
     <div class="actions">
      <button class="${site?'outline':'primary'}" data-act="edit">${icon('edit',16)}编辑项目</button>
@@ -108,21 +139,7 @@ function projectDetail(r){
    </div>
    ${site||note?`<div class="projectFields">${site}${note}</div>`:''}
   </section>
-  <section class="sheet materials" aria-label="项目资料" tabindex="0">
-   <div class="materialBar">
-    ${icon('folder',28)}<h2>项目资料</h2><span class="materialCount">${r.materials?.length||0} 项资料</span>
-    <div class="spacer"></div>
-    <button class="batchMaterials" hidden>${icon('trash',16)}批量删除</button>
-    <button class="cancelBatch" hidden>取消</button>
-    <button class="danger deleteSelected" hidden disabled>删除</button>
-    <button class="outline addMaterials">${icon('plus',18)}添加资料</button>
-   </div>
-   <div class="materialGrid materialHeader">
-    <input type="checkbox" class="selectAllMaterials" aria-label="全选资料" title="全选资料" hidden>
-    ${['名称','种类','修改日期'].map((label,i)=>
-    `<button type="button" data-sort="${i}">${label}${icon('down',14)}</button>`).join('')}</div>
-   <div class="materialList" role="listbox" aria-label="文件和文件夹" aria-multiselectable="true"></div>
-  </section>
+  ${projectChildren(r).length?materialTreePanel():materialPanel(r.id,r.materials?.length)}
  </div>`
 }
 
@@ -142,6 +159,6 @@ function projectInputs(r,owner,parent){
   </div>`}
  </div>
  ${parent?`<div class="control projectParentField">所属项目<div class="parentProjectName">${icon(ownerIcon(owner),16)}<span>${owner}项目 / ${esc(parent.name)}</span></div></div>`:''}
- ${input('url','域名或网址（选填）',r?.url,'example.com','spellcheck="false" autocapitalize="none"')}
+ ${input('url','域名或网址（选填）',r?.url,'example.com','spellcheck="false" autocapitalize="none"',null)}
  <label class="control">备注（选填）<textarea id="note" maxlength="20000" placeholder="记录项目用途或其他说明">${esc(r?.note)}</textarea></label>`
 }

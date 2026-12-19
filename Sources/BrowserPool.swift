@@ -50,10 +50,9 @@ final class BrowserPool {
         return (session,blank?.configuration.websiteDataStore === session ? blank : nil)
     }
 
-    func reconcile(_ plan:BrowserEnvironments) {
-        let entries = plan.entries.values
-        let existing = Set(entries.map(\.store))
-        assignments = plan.entries.mapValues(\.store)
+    func reconcile(_ entries:[UUID:BrowserEnvironments.Entry]) {
+        let existing = Set(entries.values.map(\.store))
+        assignments = entries.mapValues(\.store)
         recent.removeAll { $0.identifier.map(existing.contains) != true }
         spare = spare.filter { existing.contains($0.key) }
     }

@@ -1,5 +1,4 @@
 const paths = {
- unlinked:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M5 19 19 5',
  code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18',
  bot:'M5 6h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V8q0-2 2-2ZM12 6V2H9M1 12h2m18 0h2M8 11v1m8-1v1m-6 4h4',
  folder:'M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 9h20',
@@ -133,7 +132,7 @@ function initialColor(name){
 function logo(r,size=42){
  let k=r.brand?.toLowerCase()
  if(r.type==='mail'){
-  const host=new URL(r.url).hostname
+  const host=r.url?new URL(r.url).hostname:''
   k=({'mail.qq.com':'qqmail','mail.google.com':'gmail','outlook.live.com':'outlook',
       'outlook.office.com':'microsoft 365','www.icloud.com':'icloud'})[host]||'mail'
  }
