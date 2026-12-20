@@ -35,6 +35,9 @@ async function test() {
   }
   ui.on('console-message',e=>{if(e.level==='error') console.error(e.message)})
   await until(()=>run("!!document.querySelector('#dashboard-content')"),'启动失败 '+await run('document.body.innerText'))
+  assert.ok(win.isMinimizable() && win.isMaximizable() && win.isClosable())
+  assert.ok(win.getContentBounds().height<win.getBounds().height,'Windows 标题栏应在工作区外')
+  assert.equal(await run("document.querySelector('.windowButtons')===null"),true)
   await screenshot('windows-empty')
   await run("run('new')")
   await run("$('#todoName').value='设计稿验收';$('#todoProject').value='WorkNook';run('todoSave')")
@@ -71,6 +74,7 @@ async function test() {
   const web=browser.current
   assert.ok(web,'未能打开项目网页 '+await run("$('#toast').textContent"))
   await until(()=>web.wc.getTitle().includes('本地测试'),'内置网页未加载')
+  assert.equal(web.view.getBounds().y,await run("Math.round($('.webPage').getBoundingClientRect().top)"))
   assert.equal(await web.wc.executeJavaScript('typeof require+":"+typeof window.webkit'),'undefined:undefined')
   await web.wc.executeJavaScript('localStorage.setItem("profile","project");document.querySelector("input").value="draft"')
   await run("run('newTab')")
@@ -119,6 +123,10 @@ async function test() {
   await run("run('dashboard')")
   win.setContentSize(1000,650)
   await screenshot('windows-compact')
+  assert.ok(await run("$('.brand span').getBoundingClientRect().right <= $('.lights button').getBoundingClientRect().left"),'品牌和折叠按钮重叠')
+  await run("$('.lights button').click()")
+  assert.ok(await run("$('#root').classList.contains('compact')"))
+  await run("$('.lights button').click()")
   if (process.argv.includes('--login')) {
     // A reserved domain served in-memory in the test partition. No real requests.
     const testMail={type:'mail',id:randomUUID(),url:'https://login.example.test/',user:'unit@example.test',pass:'demo-secret'}

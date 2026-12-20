@@ -1,19 +1,6 @@
 'use strict'
 ;(()=>{
   const desktop=window.webkit.messageHandlers.desktop
-  // Keep window controls outside the sidebar's render cycle.
-  const controls=document.createElement('div')
-  controls.className='windowButtons'
-  for (const [action,title,symbol] of [['close','关闭到托盘','×'],['minimize','最小化','−'],['maximize','最大化或还原','+']]) {
-    const button=document.createElement('button')
-    button.className=action
-    button.title=title
-    button.setAttribute('aria-label',title)
-    button.textContent=symbol
-    button.onclick=()=>native('window',action).catch(report)
-    controls.append(button)
-  }
-  document.body.append(controls)
   desktop.onCommand((cmd,data)=>{
     if (cmd==='browserFailure') {
       const slot=$('.webPage')

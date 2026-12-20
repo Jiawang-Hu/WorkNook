@@ -17,7 +17,7 @@ async function start({testing=false}={}) {
   await app.whenReady()
   Menu.setApplicationMenu(null)
   const win=new BrowserWindow({
-    width:1380,height:880,minWidth:980,minHeight:640,show:false,frame:false,
+    width:1380,height:880,minWidth:980,minHeight:640,show:false,useContentSize:true,
     title:'WorkNook',icon,backgroundColor:'#eaf0ff',autoHideMenuBar:true,
     webPreferences:{...secure,preload:path.join(__dirname,'preload.cjs'),spellcheck:false,backgroundThrottling:!testing}
   })
@@ -90,12 +90,6 @@ async function start({testing=false}={}) {
   })
   async function dispatch(d) {
     const {action,value}=d
-    if (action==='window') {
-      if (value==='close') win.close()
-      if (value==='minimize') win.minimize()
-      if (value==='maximize') win.isMaximized()?win.unmaximize():win.maximize()
-      return true
-    }
     if (action==='load') return JSON.stringify((await vault.open()).db)
     if (!vault.state) throw Error('资料库尚未打开')
     switch (action) {
