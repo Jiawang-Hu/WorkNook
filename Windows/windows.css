@@ -1,0 +1,19 @@
+:root { font-family:"Segoe UI Variable","Microsoft YaHei UI",sans-serif }
+.lights,.brand,.titleLine h2,.sidebar,.wg-header { app-region:drag }
+button,input,select,textarea,nav,.windowButtons,.windowButtons button,.sidebar .settings { app-region:no-drag }
+body::before { content:"";position:fixed;top:0;left:0;right:0;height:var(--gap);app-region:drag }
+.windowButtons { position:fixed;left:calc(var(--gap) + 16px);top:28px;display:flex;gap:8px;z-index:2 }
+.windowButtons button { border-radius:50%;width:13px;height:13px;color:transparent;font:700 12px/1 "Segoe UI";padding-bottom:1px }
+.windowButtons .close { background:#ff605c }
+.windowButtons .minimize { background:#ffbe43 }
+.windowButtons .maximize { background:#28ca49 }
+.windowButtons:hover button,.windowButtons button:focus-visible { color:#0009 }
+.windowButtons button:hover { filter:brightness(1.08) }
+#root.compact ~ .windowButtons { left:calc(var(--gap) + 17px) }
+::-webkit-scrollbar { width:8px;height:8px }
+::-webkit-scrollbar-thumb { background:#8998b955;border-radius:10px }
+::-webkit-scrollbar-thumb:hover { background:#8998b9aa }
+.connectionError { height:100%;background:#ffffffde;display:grid;place-content:center;justify-items:center;gap:15px;border-radius:inherit;padding:24px }
+.connectionError p { color:var(--sub);overflow-wrap:anywhere }
+.connectionError div { display:flex;gap:12px;flex-wrap:wrap }
+.loading { transition:width .25s }

@@ -1,0 +1,19 @@
+'use strict'
+const {contextBridge,ipcRenderer,webUtils}=require('electron')
+
+// Only the packaged workspace gets this bridge. No generic IPC or path API.
+contextBridge.exposeInMainWorld('webkit',{messageHandlers:{desktop:{
+  postMessage:async data=>{
+    const {result,error}=await ipcRenderer.invoke('workspace',data)
+    if (error) throw Error(error)
+    return result
+  },
+  onCommand:callback=>{ ipcRenderer.on('command',(_,cmd,data)=>callback(cmd,data)) },
+  drag:(owner,ids)=>ipcRenderer.send('drag-files',owner,ids)
+}}})
+document.addEventListener('drop',e=>{
+  e.preventDefault()
+  if (!e.isTrusted || !e.dataTransfer.files.length) return
+  const files=Array.from(e.dataTransfer.files,f=>webUtils.getPathForFile(f)).filter(Boolean)
+  ipcRenderer.send('drop-files',files)
+},true)

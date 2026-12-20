@@ -9,14 +9,16 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {promisify} from 'node:util'
 
-const chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const chrome=process.platform==='win32'
+ ? join(process.env.ProgramFiles,'Google','Chrome','Application','chrome.exe')
+ : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const script=readFileSync(new URL('../UI/login-fields.js',import.meta.url),'utf8')
 
 async function runChrome(profile,url,flags=[]){
  const {stdout}=await promisify(execFile)(chrome,[
   '--headless','--no-first-run','--no-default-browser-check','--disable-background-networking',
   '--disable-sync','--use-mock-keychain','--user-data-dir='+profile,'--dump-dom',...flags,url
- ],{timeout:20000})
+ ],{timeout:20000,windowsHide:true})
  assert.equal(stdout.match(/<body>([^<]*)<\/body>/)?.[1],'passed')
 }
 

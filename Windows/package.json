@@ -1,0 +1,20 @@
+{
+  "name": "worknook",
+  "productName": "WorkNook",
+  "version": "1.24.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "prestart": "node prepare.mjs",
+    "pretest": "node prepare.mjs",
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs && electron tests/smoke.cjs",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.3.1",
+    "@electron/asar": "^3.4.1",
+    "@resvg/resvg-js": "^2.6.2",
+    "resedit": "^2.0.3"
+  }
+}

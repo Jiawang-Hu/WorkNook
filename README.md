@@ -1,10 +1,12 @@
 # WorkNook
 
-**把常用邮箱、网站账号和项目入口放进同一个 Mac 工作空间。**
+**把常用邮箱、网站账号和项目入口放进同一个工作空间。**
 
 如果你每天要在多个邮箱、浏览器窗口和项目网址之间反复切换，WorkNook 可以把这些入口集中起来。左侧切换模块，中间搜索或筛选条目，右侧直接打开网页或查看详情。
 
-[下载 macOS 版](https://github.com/Jiawang-Hu/WorkNook/releases/latest) · [使用与开发指南](docs/guide.md)
+[下载 macOS 版](https://github.com/Jiawang-Hu/WorkNook/releases/latest) · [Windows 版使用和构建](Windows/README.md) · [macOS 使用与开发指南](docs/guide.md)
+
+Windows x64 版与 Mac 版共用驾驶舱、邮箱、账号、项目和待办界面。将 Windows ZIP 完整解压后运行 `WorkNook.exe`。两个平台的本机资料库和网页会话相互独立。
 
 ![WorkNook 早期账号管理界面，左侧按网站分组，右侧显示 GitHub 演示账号详情](docs/screenshots/accounts.jpg)
 
@@ -32,7 +34,7 @@
 
 截图来自 WorkNook 的实际界面，使用演示数据。
 
-## 下载与使用
+## macOS 下载与使用
 
 需要搭载 **Apple 芯片**的 Mac，系统为 **macOS 14 或更新版本**。
 
@@ -40,11 +42,11 @@
 2. 打开 DMG，将 WorkNook 拖入「应用程序」。使用 ZIP 时，解压后将 `WorkNook.app` 移入「应用程序」。发布构建使用本机签名，尚未经过 Apple 公证，其他 Mac 上的 Gatekeeper 可能会拦截。 [Apple 关于打开下载应用的说明](https://support.apple.com/zh-cn/102445)
 3. 从侧栏选择「邮箱管理」「账号管理」「项目管理」或「待办事项」，添加第一条记录。
 
-## 数据与隐私
+## macOS 数据与隐私
 
 账号密码、项目配置和待办事项保存在本机，以 AES-256-GCM 加密，密钥由 macOS 钥匙串管理。添加到项目和待办的文件以普通文件形式保存在本机。邮箱和项目的网页会话由 WebKit 按浏览环境保存。网站账号的网页会话由外部浏览器管理。资料没有云同步，邮箱的登录建议需要用户选择才会填入。 [数据存放、备份与恢复说明](docs/guide.md#数据与隐私)
 
-## 从源码构建
+## 从源码构建 macOS 版
 
 需要带 macOS SDK 的 Xcode Command Line Tools，以及项目当前配置的 `Nook Local Code Signing` 签名身份。
 
