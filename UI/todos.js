@@ -416,6 +416,14 @@ async function removeProjectTodos(){
   notify('已删除 '+ids.size+' 条待办')
  }
 }
+async function saveTaskStatus(id,status){
+ const r=db.todos?.find(task=>task.id===id)
+ if(busy||!r||r.status===status||!Object.hasOwn(todoStates,status))return false
+ return commit(()=>{
+  r.status=status
+  r.updated=Date.now()
+ },{keepDialog:true})
+}
 async function changeTodoStatus(id,status,choices){
  const r=items().find(t=>t.id===id)
  if(!r||!Object.hasOwn(todoStates,status))return
@@ -423,10 +431,7 @@ async function changeTodoStatus(id,status,choices){
  if(busy||r.status===status){reset();return}
  const previous=r.status
  choices.setAttribute('aria-busy','true')
- const saved=await commit(()=>{
-  r.status=status
-  r.updated=Date.now()
- },{keepDialog:true})
+ const saved=await saveTaskStatus(id,status)
  choices.removeAttribute('aria-busy')
  if(!saved){
   choices.querySelector(`input[value="${previous}"]`).checked=true

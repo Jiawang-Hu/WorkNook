@@ -1,4 +1,5 @@
 const paths = {
+ dashboard:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
  code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18',
  bot:'M5 6h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V8q0-2 2-2ZM12 6V2H9M1 12h2m18 0h2M8 11v1m8-1v1m-6 4h4',
  folder:'M2 7V5q0-2 2-2h5l3 3h8q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 9h20',

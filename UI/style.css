@@ -57,11 +57,12 @@ nav,.entries,main,.dialog,.siteRows,.platformGrid{overflow:auto;scrollbar-width:
 .sidebar{
  display:flex;flex-direction:column;overflow:hidden;color:#fff;
  --railPad:clamp(10px,.85vw,15px);
- background:url(aurora.svg) center 76%/100% 54% no-repeat,
+ background:url(aurora.svg) center var(--wave,76%/100% 54%) no-repeat,
    radial-gradient(ellipse 120% 68% at 100% 73%,#203e7c,transparent),
    linear-gradient(162deg,#032e62 1%,#18376e 48%,#173267);
  box-shadow:0 5px 14px #23479133,inset 0 1px 1px #fff3
 }
+@media(max-height:740px){.sidebar{--wave:92%/100% 42%}}
 .lights{flex:none;height:calc(68px - 2 * var(--gap));min-height:38px;display:flex;justify-content:flex-end;align-items:center;padding-right:var(--railPad)}
 .lights .ib{color:#d9e8ffad;width:30px;height:30px;border-radius:9px}
 .sidebar button:focus-visible{outline-color:#a0d6ff}

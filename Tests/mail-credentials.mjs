@@ -36,6 +36,7 @@ function fixture({failSave=false,provider}={}){
  const model=vm.runInContext(`(()=>{
    db={items:[{type:'mail',id:'a',url:providers.Gmail,name:'Work',detectedAccount:'old@example.com'},
               {type:'mail',id:'b',url:providers.Gmail,user:'other@example.com',pass:'other'}]}
+   section='mail'
    selection.mail='a'
    render=()=>{webID=selection.mail}
    dismiss=()=>{}

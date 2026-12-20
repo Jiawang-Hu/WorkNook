@@ -29,8 +29,112 @@ const attachFile=async(label='待办资料')=>{
  assert($('.materialName bdi')?.textContent==='验收清单.md','attach file')
 }
 const navItems=$$('aside.sidebar nav [data-act=nav]')
-assert(navItems.length===4&&navItems[3].dataset.id==='todo'&&!$('header [data-act=nav]'),'all modules in sidebar')
+assert(navItems.map(item=>item.dataset.id).join() === 'dashboard,mail,account,project,todo'&&!$('header [data-act=nav]'),'all modules in sidebar')
 assert(navItems[0].getBoundingClientRect().bottom<navItems[1].getBoundingClientRect().top,'vertical navigation')
+if(stage==='dashboard'){
+ assert(section==='dashboard'&&$('.dashboard')&&!webID,'dashboard is the first screen')
+ assert($('.wg-all-clear')&&$('.wg-empty'),'empty database')
+ click('[data-section=project]')
+ assert($('.wg-empty'),'no projects')
+ const projects=['WorkNook 迭代','官网改版','品牌资料库','阅读笔记','个人工具集'].map((name,i)=>({
+  id:uuid(),type:'project',name,user:i<3?'公司':'个人',materialFolder:uuid(),iconIndex:[24+2*projectIcons.length,0,4,26,6][i]
+ }))
+ const mail=Array.from({length:6},(_,i)=>({type:'mail',id:uuid(),user:'test'+i+'@example.test',url:i<3?providers.Outlook:providers.Gmail}))
+ const accounts=Array.from({length:8},(_,i)=>({type:'account',id:uuid(),user:'test'+i,url:i<5?'https://github.com':'https://figma.com'}))
+ db.items=[...projects,...mail,...accounts]
+ db.todos=['核对发版回归清单','整理官网导航结构','撰写更新说明','确认首页文案','归档品牌源文件',
+  '整理本周阅读摘录','统一应用图标尺寸','梳理旧版页面','归档常用脚本'].map((name,i)=>({
+   id:uuid(),name,status:i<2?'doing':i<6?'pending':'done',projectKey:projectKey(projects[[0,1,0,1,2,3,0,1,4][i]])
+  }))
+ await render()
+ assert($$('.wg-slice').length===6&&$$('.wg-note').length===2,'ring shows unfinished tasks and previews active ones')
+ assert($$('.wn-fraction').map(node=>node.textContent.replace(/\D/g,'')).join()==='01,01,13,13,11','direct completion counts in ascending order')
+ assert($$('.wg-project-link').map(node=>node.dataset.record).join() === [2,3,0,1,4].map(i=>projects[i].id).join(),'equal progress retains project order')
+ assert(!$('.dashboard').textContent.includes('@example.test'),'hide mailbox addresses')
+}
+// Use WebKit's hit test at the middle radius, not a direct call to the chart handler.
+const hoverArc=degrees=>{
+ const wheel=$('.wg-wheel svg').getBoundingClientRect()
+ const angle=degrees*Math.PI/180
+ const clientX=wheel.left+wheel.width*(.5+.37*Math.sin(angle))
+ const clientY=wheel.top+wheel.height*(.5-.37*Math.cos(angle))
+ const path=document.elementFromPoint(clientX,clientY)
+ assert(path?.matches('[data-hit]'),'pointer lands on a stable arc target')
+ path.dispatchEvent(new PointerEvent('pointerover',{pointerType:'mouse',bubbles:true,clientX,clientY}))
+ assert($$('.wg-slice.is-raised').length===1&&$('.wg-slice.is-raised').dataset.piece===(path.dataset.hit||path.dataset.state),'hover raises the matching segment immediately')
+ return path
+}
+if(stage==='dashboard-hover'){
+ hoverArc(30)
+ assert($('.wg-note.is-lit')?.dataset.record===db.todos[0].id,'single task preview follows first arc')
+ hoverArc(150)
+ assert($('.wg-note.is-lit')?.dataset.record===db.todos[2].id&&$$('.wg-slice.is-muted').length===5,'fast pointer changes highlight a different status')
+}
+if(stage==='dashboard-wide'){
+ assert($('.dashboard').scrollWidth<=$('.dashboard').clientWidth,'no horizontal scrolling')
+ click('[data-choose=pending]')
+ assert($$('.wg-note').length===4,'preview pending')
+ click('[data-choose=doing]')
+ click('.wg-expand[data-expand="'+todoProject(db.todos[0].projectKey).id+'"]')
+ assert(section==='dashboard'&&$$('.wg-inset:not([hidden]) .wg-related').length===3,'expand directly linked tasks')
+ todoStatus='doing'
+ click('.wg-inset:not([hidden]) .wg-related:last-child')
+ assert(section==='todo'&&!todoStatus&&current()===db.todos[6]&&$('.todoRows .selected'),'open completed task with all statuses')
+ await run('dashboard')
+}
+if(stage==='dashboard-board'){
+ click('[data-section=todo]')
+ assert($$('.wg-lane').length===3&&$$('.wg-note').length===9,'all three states in board')
+}
+if(stage==='dashboard-projects'){
+ assert(!$('.wg-floating,.wg-lane.is-target,.wg-note.is-moving'),'drag presentation cleared')
+ assert(db.todos[2].status==='doing'&&$$('.wg-lane[data-flow=doing] .wg-note').length===3,'move task and update dashboard')
+ assert($('.dashboard').scrollHeight<=$('.dashboard').clientHeight+1,'board scrolls in lanes only')
+ click('[data-section=project]')
+ assert($('.wg-host.is-open [data-section=project][aria-pressed=true]')&&!$('[data-section=todo][aria-pressed=true]'),'only project tile is active')
+ assert($$('.wn-collection').length===2&&$$('.wg-task').length===3,'owner groups with task preview')
+ click('.wn-collection:last-child .wn-preview')
+ assert($('.wn-project-title').textContent==='阅读笔记'&&$$('.wg-task').length===1,'preview personal project')
+}
+if(stage==='dashboard-links'){
+ click('.wn-project-title')
+ assert(section==='project'&&current().name==='阅读笔记','open selected project')
+ await run('dashboard')
+ click('[data-module=account]')
+ assert(section==='account'&&$('.accountDetail'),'direct account shortcut')
+ await run('dashboard')
+ click('[data-module=mail]')
+ assert(section==='mail'&&$('.mailDetail'),'direct mail shortcut')
+ db.todos.push(...Array.from({length:30},(_,i)=>({id:uuid(),name:'事项 '+i,status:'pending',projectKey:db.todos[0].projectKey})))
+ await run('dashboard')
+ assert($$('.wg-slice').length===2,'large sets are grouped')
+ click('[data-choose=pending]')
+ const pending=db.todos.filter(t=>t.status==='pending')
+ $('.wg-previews').scrollTop=120
+ const arc=hoverArc(15)
+ assert($$('.wg-note').length===3&&$('.wg-slice.is-raised').dataset.piece==='doing','group hover temporarily overrides pinned preview')
+ arc.dispatchEvent(new PointerEvent('pointerout',{pointerType:'mouse',bubbles:true,relatedTarget:$('.wg-wheel svg')}))
+ assert(!$('.wg-slice.is-raised')&&$('[data-choose=pending].is-fixed'),'leaving grouped arc restores pin')
+ assert($('.wg-previews').scrollTop===120,'restoring a pin preserves its reading position')
+ $('.wg-previews').scrollTop=0
+ assert($$('.wg-note').length===pending.length&&$('.wg-previews').scrollHeight>$('.wg-previews').clientHeight,'long previews scroll')
+ const progressRow=$$('.wg-entry').find(row=>row.getAttribute('aria-label')==='WorkNook 迭代')
+ assert(progressRow.querySelector('.wn-fraction').textContent.trim()==='已完成 1/33','one continuous bar for all linked tasks')
+ progressRow.querySelector('.wg-expand').click()
+ assert($$('.wg-linked .wg-related').length===33&&$('[data-panel=project] .wg-scroll').scrollHeight>$('[data-panel=project] .wg-scroll').clientHeight,'long project expands and scrolls')
+ progressRow.querySelector('.wg-expand').click()
+ const extraTask=db.todos.at(-1)
+ extraTask.status='done'
+ await render()
+ assert($$('.wn-fraction').map(node=>node.textContent.trim()).join()==='已完成 0/1,已完成 0/1,已完成 2/33,已完成 1/3,已完成 1/1','sort by completion ratio even when the completed count is higher')
+ extraTask.status='pending'
+ await render()
+ click('[data-choose=pending]')
+}
+// WebKit may pause transitions while the test window is offscreen.
+if(stage.startsWith('dashboard')){
+ for(const animation of $('.dashboard').getAnimations({subtree:true}))animation.finish()
+}
 if(stage==='duplicate-add'){
  const origin=new URL(originURL).origin
  const platform={id:'duplicate-site',name:'测试网站',url:origin+'/sign-in'}

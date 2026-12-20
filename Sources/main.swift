@@ -525,7 +525,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let workspace = NSMenu(title:"工作空间")
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = workspace
-        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
+        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("驾驶舱","0","dashboard"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
             let item = workspace.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
             item.target = self
             item.representedObject = command

@@ -213,15 +213,13 @@ final class Desktop: WKWebView {
         guard let drag = fileDrag else { super.draggingExited(sender); return }
         if sender == nil || sender?.draggingSequenceNumber == drag.sequence { finishFileDrag() }
     }
+    // These optional NSDraggingDestination callbacks have no WKWebView
+    // implementation to forward to. AppKit can end a drag after exit or drop.
     override func draggingEnded(_ sender:NSDraggingInfo) {
-        if let drag = fileDrag {
-            if drag.sequence == sender.draggingSequenceNumber { finishFileDrag() }
-            return
-        }
-        super.draggingEnded(sender)
+        if fileDrag?.sequence == sender.draggingSequenceNumber { finishFileDrag() }
     }
     override func wantsPeriodicDraggingUpdates() -> Bool {
-        fileDrag?.treeProject != nil || super.wantsPeriodicDraggingUpdates()
+        fileDrag?.treeProject != nil
     }
     override func prepareForDragOperation(_ sender:NSDraggingInfo) -> Bool {
         guard let drag = fileDrag else { return isLocalMaterialDrag(sender) ? false : super.prepareForDragOperation(sender) }

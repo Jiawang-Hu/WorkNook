@@ -3,8 +3,8 @@ const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
 const native=(action,value='',data={})=>window.webkit.messageHandlers.desktop.postMessage({action,value,...data})
 const uuid=()=>crypto.randomUUID()
-const names={mail:'邮箱',account:'账号',project:'项目',todo:'待办事项'}
-const moduleTitle=id=>names[id]+(id==='todo'?'':'管理')
+const names={dashboard:'驾驶舱',mail:'邮箱',account:'账号',project:'项目',todo:'待办事项'}
+const moduleTitle=id=>names[id]+(id==='todo'||id==='dashboard'?'':'管理')
 const providers={
  'Gmail':'https://mail.google.com/', 'Outlook':'https://outlook.live.com/mail/',
  'iCloud':'https://www.icloud.com/mail/', 'Microsoft 365':'https://outlook.office.com/mail/',
@@ -88,7 +88,7 @@ function mailLabel(r){
  const title=alias||handle||service
  return {title,subtitle,alias,account,address,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
 }
-let db,appVersion,section='mail',selection={},formItem,timeout,maskTimer,busy=false,webID=null
+let db,appVersion,section='dashboard',selection={},formItem,timeout,maskTimer,busy=false,webID=null
 const items=()=>section==='todo'?(db.todos||[]):db.items.filter(r=>r.type===section)
 const current=()=>items().find(r=>r.id===selection[section])
 const report=e=>notify(e.message||'操作未完成',true)
@@ -184,7 +184,7 @@ const updateCheckLabel=()=>checkingUpdate?'正在检查…':'检查更新'
 function sidebar(){
  const entries=Object.keys(names).map((id,i)=>{
   const title=moduleTitle(id)
-  return `<button class="module" data-act="nav" data-id="${id}" aria-label="${title}" aria-current="${section===id?'page':'false'}" title="${title}  ⌘${i+1}">
+  return `<button class="module" data-act="nav" data-id="${id}" aria-label="${title}" aria-current="${section===id?'page':'false'}" title="${title}  ⌘${i}">
    ${icon(id==='mail'&&section===id?'mailFilled':id,20)}<span>${title}</span></button>`
  }).join('')
  return `<aside class="sidebar">
@@ -590,6 +590,12 @@ function render({details=false,task}={}){
  const scroll=$('nav')?.scrollTop||0
  $('#root').className=compact?'compact':''
  $('#root').dataset.section=section
+ if(section==='dashboard'){
+  const hiding=hideBrowser()
+  $('#root').innerHTML=sidebar()+'<main class="dashboard" aria-label="驾驶舱"></main>'
+  mountDashboard($('main'))
+  return hiding
+ }
  const hasList=rows.length||section==='todo'
  const library=hasList?`<section class="library" aria-label="${names[section]}列表">${toolbar(rows)}<div class="entries"></div></section>`:''
  $('#root').innerHTML=sidebar()+library+(hasList?'<main></main>':emptyView())
@@ -1050,11 +1056,16 @@ async function run(action,el){
  const id=el?.dataset.id
  const r=['delete','deleteItem','deleteTodo'].includes(action)&&formItem?formItem:current()
  if(action==='nav'||Object.hasOwn(names,action)){
-  if(section===(id||action))return
-  section=id||action
-  native('enterModule',section).catch(()=>{})
+  const next=id||action
+  if(next===section&&section!=='dashboard')return
+  if(section==='dashboard'&&next==='todo')todoStatus=''
+  if(el?.dataset.record)selection[next]=el.dataset.record
+  section=next
+  if(section!=='dashboard')native('enterModule',section).catch(()=>{})
   if(section==='project'){collapsedGroups.project.clear();collapsedProjects.clear();expandedProjectTodos.clear()}
-  return render()
+  await render({details:section==='project'&&!!el?.dataset.record})
+  if(el?.dataset.record)$('.entries .selected')?.focus({preventScroll:true})
+  return
  }
  switch(action){
   case 'panel':{
@@ -1179,6 +1190,7 @@ async function run(action,el){
    break
   }
   case 'new':
+   if(section==='dashboard')await run('todo')
    if(section==='todo')editTodo(null,id)
    else editor(null,{owner:id})
    break

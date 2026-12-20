@@ -34,6 +34,10 @@ extension App {
         Task { @MainActor in
             do {
                 try await Task.sleep(for:.milliseconds(600))
+                // Earlier smoke flows exercise mailbox startup. Enter it from the new home.
+                if ProcessInfo.processInfo.environment["NOOK_PHASE"] != "dashboard" {
+                    _ = try await ui.callAsyncJavaScript("await run('mail')", arguments:[:], in:nil, contentWorld:.page)
+                }
                 if qqFocusTest {
                     for _ in 0..<50 {
                         if window.isKeyWindow && NSApp.isActive { break }
@@ -523,6 +527,7 @@ extension App {
             guard shown == true else { throw failure("Missing \(indicator) for \(anchor ?? "heading")") }
             guard ui.prepareForDragOperation(drag), ui.performDragOperation(drag)
             else { throw failure("AppKit rejected drop onto \(anchor ?? "heading")") }
+            ui.draggingEnded(drag)
             _ = try await evaluate("""
                 await new Promise(resolve=>setTimeout(resolve,80))
                 for(let i=0;i<30&&$('.materialTree').writing;i++)await new Promise(resolve=>setTimeout(resolve,40))
@@ -690,6 +695,63 @@ extension App {
             NSApp.sendEvent(mouseEvent(.leftMouseDown,pt))
             NSApp.sendEvent(mouseEvent(.leftMouseUp,pt))
         }
+        func checkBoardDrag() async throws {
+            // AppKit also sends these optional messages without a pending file drag.
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            ui.draggingEnded(TestFileDrag(board:pasteboard))
+            _ = ui.wantsPeriodicDraggingUpdates()
+
+            func point(_ selector:String) async throws -> NSPoint {
+                let coords = try await ui.callAsyncJavaScript("""
+                    const r=document.querySelector(selector).getBoundingClientRect()
+                    return [r.left+r.width/2,r.top+r.height/2]
+                    """,arguments:["selector":selector],in:nil,contentWorld:.page)
+                guard let xy = coords as? [CGFloat] else { throw failure("Missing board point") }
+                return ui.convert(NSPoint(x:xy[0],y:ui.isFlipped ? xy[1] : ui.bounds.height-xy[1]),to:nil)
+            }
+            let start = try await point(".wg-lane[data-flow=pending] .wg-note")
+            let target = try await point(".wg-lane[data-flow=doing] .wg-note")
+            let outside = try await point(".wg-board .wg-bar")
+            guard let surface = window.contentView?.hitTest(start), surface.isDescendant(of:ui)
+            else { throw failure("Board is not in the workspace") }
+            // Deliver mouse events to the hit view, even in a non-key test window.
+            for end in [NSPoint(x:start.x+18,y:start.y),outside,target] {
+                surface.mouseDown(with:mouseEvent(.leftMouseDown,start))
+                surface.mouseDragged(with:mouseEvent(.leftMouseDragged,end))
+                try await runUI("""
+                    for(let i=0;i<40&&!$('.wg-floating');i++)await new Promise(r=>setTimeout(r,20))
+                    if(!$('.wg-floating')||!$('.wg-note.is-moving'))throw Error('No floating board card')
+                    """)
+                if end == target {
+                    try await runUI("if(!$('.wg-lane[data-flow=doing].is-target'))throw Error('Missing destination highlight')")
+                    try await workspaceSnapshot("dashboard-drag")
+                }
+                surface.mouseUp(with:mouseEvent(.leftMouseUp,end))
+                try await runUI("""
+                    await new Promise(r=>setTimeout(r,100))
+                    for(let i=0;i<60&&busy;i++)await new Promise(r=>setTimeout(r,25))
+                    if(busy||!$('.wg-board')||$('.wg-floating,.wg-note.is-moving,.wg-lane.is-target'))
+                      throw Error('Mouse release did not finish board move')
+                    """)
+                if end != target {
+                    try await runUI("if(db.todos[2].status!=='pending')throw Error('Canceled move changed status')")
+                }
+            }
+            guard let saved = try vault.read(),
+                  let model = try JSONSerialization.jsonObject(with:Data(saved.utf8)) as? [String:Any],
+                  let tasks = model["todos"] as? [[String:Any]], tasks.count == 9,
+                  tasks[2]["status"] as? String == "doing" else { throw failure("Board move was not persisted") }
+            surface.mouseDown(with:mouseEvent(.leftMouseDown,start))
+            surface.mouseUp(with:mouseEvent(.leftMouseUp,start))
+            try await runUI("""
+                await new Promise(r=>setTimeout(r,100))
+                if(section!=='todo'||current()!==db.todos[3]||todoStatus)throw Error('Click after drag did not open task')
+                await run('dashboard')
+                $('[data-section=todo]').click()
+                """)
+            print("PASS: native drag completion, canceled moves, saved cross-column board move and normal click")
+        }
         func checkMenu(_ action:String?, click:Bool = false, automatic:Bool = false) async throws {
             if click {
                 let page = current!.view
@@ -728,6 +790,20 @@ extension App {
             try png.write(to:URL(fileURLWithPath:".build/\(name).png"))
         }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "dashboard":
+            let file = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:file,encoding:.utf8)
+            for (stage,width,height) in [("dashboard",952,630),("dashboard-hover",952,630),("dashboard-wide",1450,820),
+                                         ("dashboard-board",940,620),("dashboard-projects",1280,778),
+                                         ("dashboard-links",940,620)] {
+                window.setContentSize(NSSize(width:width,height:height))
+                try await runUI("const stage='\(stage)'\n" + code)
+                try await Task.sleep(for:.milliseconds(320))
+                try await workspaceSnapshot(stage)
+                if stage == "dashboard-board" { try await checkBoardDrag() }
+            }
+            print("PASS: dashboard counts, project links, status previews, shortcuts and navigation")
+            return false
         case "duplicate-add":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
