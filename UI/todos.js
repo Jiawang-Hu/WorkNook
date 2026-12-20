@@ -115,9 +115,10 @@ function todoGroups(rows,labels,query,filter,status,grouping){
  const counts={'':0,pending:0,doing:0,done:0}
  const groups=new Map()
  const titles=byStatus?Object.entries(todoStates):[...labels,['','未关联项目']]
- for(const [id,title] of titles)groups.set(id,{id,title,entries:[]})
+ for(const [id,title] of titles)groups.set(id,{id,title,entries:[],total:0})
  for(const r of rows){
   const key=labels.has(r.projectKey)?r.projectKey:''
+  if(!byStatus)groups.get(key).total++
   if(filter&&key!==filter)continue
   const project=labels.get(key)||'未关联项目'
   if(query&&!r.name.toLowerCase().includes(query))continue
@@ -128,7 +129,11 @@ function todoGroups(rows,labels,query,filter,status,grouping){
  const order=new Map((byStatus?[...labels.keys(),'']:Object.keys(todoStates)).map((id,i)=>[id,i]))
  const rank=({r})=>byStatus?(order.get(r.projectKey)??order.get('')):order.get(r.status)
  for(const group of groups.values())group.entries.sort((a,b)=>rank(a)-rank(b))
- return {byStatus,counts,groups:[...groups.values()].filter(g=>g.entries.length)}
+ const showEmptyProjects=!byStatus&&!query
+ const visibleGroups=[...groups.values()].filter(g=>
+  g.entries.length||(showEmptyProjects&&g.id&&(!filter||g.id===filter)))
+ if(!byStatus)visibleGroups.sort((a,b)=>b.entries.length-a.entries.length)
+ return {byStatus,counts,groups:visibleGroups}
 }
 function todoBadge(status){
  return `<span class="todoBadge ${esc(status)}">${todoStates[status]}</span>`
@@ -136,12 +141,12 @@ function todoBadge(status){
 function todoProjectMark(project,size=24){
  return project?logo(project,size):`<span class="logo todoUnlinked" style="--logo-size:${size}px">${icon('folder',16)}</span>`
 }
-function todoListGroup({id,title,entries},byStatus,searching){
+function todoListGroup({id,title,entries,total},byStatus,searching){
  const mark=byStatus?icon(todoStateIcons[id],20,'todoStateIcon '+id):todoProjectMark(todoProject(id),24)
  const heading=`${mark}<strong title="${esc(title)}">${esc(title)}</strong>
   <span class="projectCount">${entries.length}</span>`
- const add=button('new','plus','新建待办 · '+title,'',18,`data-id="${esc(id)}"`)+
-  (!byStatus?rowMore(id,title,true):'')
+ const add=button(!byStatus&&id?'newProjectTodo':'new','plus','新建待办 · '+title,'',18,`data-id="${esc(id)}"`)+
+  (!byStatus&&(id||total)?rowMore(id,title,true):'')
  const rows=entries.map(({r,project})=>{
   const selected=r.id===selection.todo
   const row=`<button class="item ${byStatus?'withProject':''} ${selected?'selected':''}" data-act="select" data-id="${esc(r.id)}" aria-pressed="${selected}" title="${esc(r.name)}">
@@ -163,9 +168,10 @@ function listTodos(query,filter,keepDetail=false){
   tab.querySelector('span').textContent=counts[tab.dataset.id]
   tab.title=(todoStates[tab.dataset.id]||'全部')+' · '+counts[tab.dataset.id]
  }
- const active=groups.find(g=>g.entries.some(({r})=>r.id===selection.todo))
- if(!active)selection.todo=groups[0]?.entries[0].r.id
- if(groups.length)collapsedGroups.todo.delete((active||groups[0]).id)
+ const active=groups.find(g=>g.entries.some(({r})=>r.id===selected))
+ const selectedGroup=active||groups.find(g=>g.entries.length)
+ if(!active)selection.todo=selectedGroup?.entries[0].r.id
+ if(selectedGroup)collapsedGroups.todo.delete(selectedGroup.id)
  $('.entries').innerHTML=groups.map(g=>todoListGroup(g,byStatus,!!(query||filter))).join('')||
   (query||filter?noMatches(!query&&!!filter):`<p class="none">${todoStatus?'该状态下暂无事项':'暂无待办事项'}</p>`)
  if(keepDetail&&selected===selection.todo){
@@ -274,14 +280,16 @@ function mountTodoPicker(form,project,sourceKey=null){
  })
  sync()
 }
-function editTodo(r,group){
+function editTodo(r,group,{project:fixedProject}={}){
  const byStatus=!todoStatus&&todoGrouping==='status'
- const key=byStatus?$('#filter').value:group??$('#filter').value
- const project=todoProject(r?r.projectKey:key)
- const status=r?.status||todoStatus||(byStatus&&group)||'pending'
+ const groupKey=byStatus?undefined:group
+ const project=fixedProject||todoProject(r?r.projectKey:groupKey??$('#filter').value)
+ const status=r?.status||(section==='todo'&&(todoStatus||(byStatus&&group)))||'pending'
+ const assignment=fixedProject?detailField('project','所属项目',
+  `<bdi>${esc(todoProjectLabels(todoProjects()).get(projectKey(fixedProject)))}</bdi>`):todoAssignment(project)
  const fields=`<div class="field"><label for="todoName" class="label">${icon('edit')}任务名称</label>
    <input id="todoName" placeholder="输入任务名称" maxlength="240" required value="${esc(r?.name)}"></div>
-  ${todoAssignment(project)}
+  ${assignment}
   <div class="field"><span class="label">${icon('activity')}状态</span>
    ${todoChoices(status)}</div>
   <div class="field"><label for="todoNote" class="label">${icon('note')}任务描述</label>
@@ -293,7 +301,8 @@ function editTodo(r,group){
  form.querySelector('h2').insertAdjacentHTML('afterbegin',icon('todo',26))
  form.dataset.id=r?.id||''
  formItem=r
- mountTodoPicker(form,project)
+ if(fixedProject)form.dataset.projectKey=projectKey(fixedProject)
+ else mountTodoPicker(form,project)
 }
 function resolveTodoProject(name,key,owner=projectOwners[0]){
  if(!name)return null
@@ -314,11 +323,21 @@ function refreshTodoProjectFilter(key){
  filter.innerHTML='<option value="">全部项目</option>'+todoProjectOptions()
  filter.value=key
 }
+function revealTodoProject(project){
+ const key=projectKey(project)
+ refreshTodoProjectFilter($('#filter').value?key:'')
+ $('#q').value=''
+ list()
+ const add=$$('.todoGroup [data-act=newProjectTodo]').find(button=>button.dataset.id===key)
+ add?.focus()
+}
 async function saveTodo(){
  const form=$('#dialog.todoEditor')
  const name=$('#todoName').value.trim()
  if(!name)return notify('请填写任务名称',true)
- const project=readTodoProject(form)
+ const fixedKey=form.dataset.projectKey
+ const project=fixedKey?todoProject(fixedKey):readTodoProject(form)
+ if(fixedKey&&!project)return notify('所属项目已不存在',true)
  const value={id:form.dataset.id||uuid(),name,projectKey:project?projectKey(project):'',
   status:form.elements.status.value,note:$('#todoNote').value.trim(),updated:Date.now()}
  if(await commit(()=>{
@@ -328,6 +347,17 @@ async function saveTodo(){
   else db.todos.unshift(value)
  })){
   selection.todo=value.id
+  if(section==='project'&&fixedKey){
+   selection.project=project.id
+   const query=searchQuery()
+   if(query){
+    const visible=projectGroups(projectRecords(),query,$('#filter').value).flatMap(group=>group.entries)
+    if(!visible.some(({r,context})=>r===project&&!context))$('#q').value=''
+   }
+   expandedProjectTodos.add(fixedKey)
+   list({refresh:true,details:true})
+   return
+  }
   if(todoStatus&&todoStatus!==value.status)todoStatus=''
   refreshTodoProjectFilter($('#filter').value===value.projectKey?value.projectKey:'')
   const query=searchQuery()
@@ -336,7 +366,12 @@ async function saveTodo(){
  }
 }
 function todoGroupAction(key,action){
- if(key&&!todoProject(key))return
+ const project=todoProject(key)
+ if(key&&!project)return
+ if(action==='addChild'){
+  if(project)editProject(null,{parent:project})
+  return
+ }
  const count=projectTodos(key).length
  if(!count)return
  const name=esc(key?todoProjectLabels(todoProjects()).get(key):'未关联项目')

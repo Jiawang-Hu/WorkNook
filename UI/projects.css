@@ -87,17 +87,22 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
 .materialTree .treeList{font-size:.8em;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:.5em .35em}
 .treeList .logo{width:calc(var(--logo-size) * .8);height:calc(var(--logo-size) * .8)}
 .treeList .icon{width:1.2em;height:1.2em}
-.treeList .treeChevron,.treeGroupHeading .icon{width:1.05em;height:1.05em}
+.treeList .treeChevron{width:1.05em;height:1.05em}
 .treeList>li>.treeHeading{border-radius:.8em;background:#dfe7fc}
-.treeList>li>ul>li{padding-top:.45em}
-.treeList>li>ul>li>.treeHeading{border-radius:.8em;background:#e7edff}
+.treeList>li>ul>li:not([data-branch^="todo:"]):has(>.treeHeading){padding-top:.45em}
+.treeList>li>ul>li:not([data-branch^="todo:"])>.treeHeading{border-radius:.8em;background:#e7edff}
 .treeHeading,.treeName,.treeFile,.treeError{display:flex;align-items:center;min-height:2.75em}
-.treeHeading.treeToggle{width:100%;gap:0;justify-content:flex-start}
+.treeHeading:is(.treeToggle,.treeTarget){width:100%;gap:0;justify-content:flex-start}
 .treeHeading.treeToggle:hover:not(:disabled){background:#dbe4ff}
 .treeName,.treeFile{flex:1;min-width:0;gap:.65em;justify-content:flex-start;text-align:left;color:var(--navy);padding-right:.85em}
 .treeName{font-weight:550}
-.treeList>li>.treeHeading .treeName,.treeList>li>ul>li>.treeHeading .treeName{min-height:3.05em;font-weight:600}
+.treeList>li>.treeHeading .treeName,.treeList>li>ul>li:not([data-branch^="todo:"])>.treeHeading .treeName{min-height:3.05em;font-weight:600}
 .treeName>.icon:first-child,.treeFile>.icon:first-child{color:#5364c0}
+.treeList [data-branch^="todo:"]>.treeHeading .treeName>.icon:first-child{
+ --todo-icon-fill:rgba(83,100,192,.08);
+ width:1.42em;height:1.42em;
+ color:#306d9b;background:var(--todo-icon-fill);border-radius:.22em;box-shadow:0 0 0 .18em var(--todo-icon-fill)
+}
 .treeName bdi,.treeFile bdi,.treeFile span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .treeStats,.treeFile span{margin-left:auto;font-size:.9em;font-weight:450;color:var(--sub)}
 .treeStats{flex:none;white-space:nowrap}
@@ -105,8 +110,10 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
 .treeFile>.icon:last-child{width:.94em;height:.94em;color:var(--muted)}
 .treeChevronSlot{display:grid;place-items:center}
 .treeGap,.treeChevronSlot{width:2.3em;flex:none;color:var(--sub)}
+.treeList [data-branch^="todo:"]>.treeHeading :is(.treeGap,.treeChevronSlot){width:1.55em}
 .treeToggle[aria-expanded=false] .treeChevron{transform:rotate(-90deg)}
 .treeFile,.treeError{width:100%;padding-left:2.3em}
+.treeFile[aria-pressed=true]{background:#dfe8ff;color:#282ed0}
 .treeFile:disabled{opacity:1;color:var(--muted)}
 .treeFile:disabled span,.treeError{color:var(--danger)}
 .treeList ul{margin-left:3.05em}
@@ -115,21 +122,41 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
  content:"";position:absolute;top:0;left:-1.9em;bottom:0;border-left:1px solid #bdcaea;pointer-events:none
 }
 .treeList ul li:after{height:1.375em;width:1.75em;border-bottom:1px solid #bdcaea;border-bottom-left-radius:.5em}
-.treeList>li>ul>li:after{height:1.975em}
+.treeList>li>ul>li:not([data-branch^="todo:"]):has(>.treeHeading):after{height:1.975em}
 .treeList ul li:last-child:before{display:none}
-.treeList ul li:not(.treeGroup,:has(>.treeHeading .treeChevron)):after{width:3.45em}
+.treeList ul li:not(:has(>.treeHeading .treeChevron)):after{width:var(--leaf-connector,3.45em)}
+.treeList ul li[data-branch^="todo:"]:after{--leaf-connector:3em}
 .treeList ul li:has(>ul:not([hidden])):after{border-bottom-left-radius:0}
-.treeGroup{padding-top:.4em}
-.treeGroupHeading{
- width:100%;justify-content:flex-start;gap:.5em;min-height:2em;padding-inline:.75em;
- border-radius:.6em;background:#e1edf9;color:#315787;font-weight:600
+.treeFile[data-draggable=true]{cursor:grab}
+.treeAttachment{--paste-gap:.55em;padding-top:var(--paste-gap)}
+.treeAttachment:has(>.treePasteGap[data-after]){padding-bottom:var(--paste-gap)}
+.treeList ul .treeAttachment:after{height:calc(1.375em + var(--paste-gap))}
+.treePasteGap{
+ position:absolute;inset-inline:.3em;top:0;height:var(--paste-gap);border-radius:0
 }
-.treeGroup-todo>.treeGroupHeading{background:#eae5f9;color:#594588}
-.treeGroup>.treeGroupHeading:hover{background:#d7e7fb;color:#284b79}
-.treeGroup-todo>.treeGroupHeading:hover{background:#e3dcf8;color:#4f3c7e}
-.treeList .treeGroup:after{height:1.4em}
-.treeList .treeGroup>ul{margin-left:0}
-.treeGroup>ul>li:before,.treeGroup>ul>li:after{display:none}
+.treePasteGap[data-after]{top:auto;bottom:0}
+.treePasteGap:hover:not(:disabled){background:transparent}
+.treePasteGap:focus-visible{outline:none}
+.treePasteGap:is(:hover,:focus-visible,.treePasteTarget):after{
+ content:"";position:absolute;inset-inline:0;top:50%;border-top:1px solid #9aaff4;pointer-events:none
+}
+.treePasteGap:is(:focus-visible,.treePasteTarget):after{border-top:2px solid var(--accent)}
+.treeList [data-drop-owner].treePasteTarget:not(.treeDropTarget){border-radius:.6em;box-shadow:inset 0 0 0 1px #9aaafa}
+.treeDragPreview{
+ position:fixed;z-index:5;display:flex;align-items:center;gap:.45em;max-width:min(23em,calc(100vw - 16px));
+ padding:.35em .55em;border:1px solid #b6c2e9;border-radius:8px;background:#e9eeff;
+ color:var(--navy);box-shadow:0 3px 10px #354a7d29;pointer-events:none;font-size:.8em
+}
+.treeDragPreview .icon{width:1.15em;height:1.15em;color:#5364c0}
+.treeDragPreview bdi{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.treeList [data-drop-owner].treeDropTarget{background:#dbe3ff;box-shadow:inset 0 0 0 2px #686cff;border-radius:.6em}
+.treeAttachment:is(.treeInsertBefore,.treeInsertAfter)>.treeFile{position:relative}
+.treeAttachment:is(.treeInsertBefore,.treeInsertAfter)>.treeFile:after{
+ content:"";position:absolute;inset-inline:.3em;border-top:2px solid var(--accent);border-radius:2px;pointer-events:none;z-index:1
+}
+.treeInsertBefore>.treeFile:after{top:calc(var(--paste-gap) / -2)}
+.treeInsertAfter>.treeFile:after{bottom:calc(var(--paste-gap) / -2)}
+.materialTree .materialBar.treeDropTarget{background:#eef0ff;box-shadow:inset 0 0 0 2px #686cff;border-radius:.6em}
 .materialBar .addMaterials{height:2.45em;color:var(--accent);border-color:#adbaff;padding:0 .95em}
 .materialGrid{
  display:grid;grid-template-columns:minmax(0,1.95fr) minmax(0,1fr) minmax(7em,1fr);
@@ -178,10 +205,16 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
  .treeList ul{margin-left:2.3em}
  .treeList ul li:before,.treeList ul li:after{left:-1.15em}
  .treeList ul li:after{width:1.1em}
- .treeList ul li:not(.treeGroup,:has(>.treeHeading .treeChevron)):after{width:2.75em}
+ .treeList ul li:not(:has(>.treeHeading .treeChevron)):after{width:var(--leaf-connector,2.75em)}
+ .treeList ul li[data-branch^="todo:"]:after{--leaf-connector:2.25em}
  .treeName,.treeFile{gap:.45em;padding-right:.6em}
  .materialGrid{gap:.5em;grid-template-columns:minmax(0,2fr) minmax(0,1fr) 7em}
  .materialName{gap:.4em}
+}
+@container (max-width:500px){
+ .projectOverview .heading:has(.actions [data-act=open]){flex-wrap:wrap}
+ .projectOverview .actions:has([data-act=open]){width:100%}
+ .materialTree .materialCount{order:1;flex-basis:100%;margin-inline-start:2.5em}
 }
 .materialDialog .primary{transition:none}
 .materialDrop .pickFiles{background:white;border:1px solid #bac7ff;color:var(--accent);box-shadow:0 2px 5px #3249bc14;font-size:15px;margin-bottom:5px}

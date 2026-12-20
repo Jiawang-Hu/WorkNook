@@ -160,7 +160,7 @@ test('material sort uses numeric filename order, kind and timestamps without cha
  assert.deepEqual(files.map(f=>f.name),['a10','a2','b'])
 })
 
-test('only projects with children show a read-only tree, with tasks scoped by stable keys',t=>{
+test('parent projects show their add button and a tree scoped by stable keys',t=>{
  const parent={...rows[0],id:'new-parent',materialFolder:'a'}
  const child={...rows[2],id:'new-child',materialFolder:'c',parentKey:'a'}
  const direct={id:'direct',name:'直属任务',projectKey:'a',status:'done'}
@@ -170,7 +170,8 @@ test('only projects with children show a read-only tree, with tasks scoped by st
  t.after(()=>{vm.runInContext('db={items:[]}',ctx);delete ctx.fixture})
  const overview=projectDetail(parent)
  assert.match(overview,/materialTree/)
- assert.doesNotMatch(overview,/addMaterials|batchMaterials|data-owner/)
+ assert.match(overview,/data-owner="new-parent"[\s\S]*addMaterials/)
+ assert.doesNotMatch(overview,/batchMaterials/)
  for(const project of [child,rows[1]]){
   assert.match(projectDetail(project),new RegExp('data-owner="'+project.id+'"'))
   assert.doesNotMatch(projectDetail(project),/materialTree/)
@@ -185,15 +186,20 @@ test('only projects with children show a read-only tree, with tasks scoped by st
  assert.match(html,/data-branch="todo:nested"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="false"/)
  branchStates.set('todo:nested',true)
  assert.match(render().html,/data-branch="todo:nested"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="true"/)
- assert.match(html,/aria-label="项目资料"[\s\S]*data-owner="new-child"[\s\S]*aria-label="待办事项"[\s\S]*data-branch="todo:nested"/)
+ assert.match(html,/<\/button><\/li><li data-branch="todo:nested">/)
+ assert.doesNotMatch(html,/treeGroup|直属待办/)
+ assert.match(html,/class="treeFile" data-owner="new-child"[^>]*data-draggable="true"/)
+ for(const owner of [parent.id,child.id,'todo:nested','todo:direct'])assert.ok(html.includes(`data-drop-owner="${owner}"`))
  assert.doesNotMatch(html,/data-act="(?:select|todoMaterials)"/)
- assert.match(html,/直属待办[\s\S]*直属任务[\s\S]*已完成/)
+ assert.match(html,/data-branch="todo:direct"[\s\S]*直属任务[\s\S]*已完成/)
  assert.match(html,/子任务 &lt;1&gt;/)
  assert.match(html,/&lt;文档&gt;.md/)
- assert.doesNotMatch(html,/无关任务|原有资料|<文档>|data-file="copy-""/)
+ assert.doesNotMatch(html,/无关任务|直属资料|<文档>|data-file="copy-""/)
  files[parent.id]=[{...file,missing:true}]
  delete files['todo:nested']
- assert.match(render().html,/原有资料[\s\S]*资料不可用/)
+ assert.match(render().html,/<\/button>\s*<ul\s*>\s*<li class="treeAttachment"><button class="treeFile" data-owner="new-parent"[^>]*data-draggable="false"[\s\S]*资料不可用/)
+ assert.doesNotMatch(render().html,/直属资料/)
+ assert.doesNotMatch(render().html,/data-drop-owner="todo:nested"/)
  assert.match(render().summary,/部分读取失败/)
  task.projectKey='b'
  assert.doesNotMatch(render().html,/子任务/)

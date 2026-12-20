@@ -158,9 +158,22 @@ if(stage==='search'){
  assert($('#filterMenu').hidden,'outside click closes filter')
  act('clearFilter')
  search('')
+ assert($$('.todoGroup').length===2+extraProjects.length,'all projects appear without a task search')
  filterBy('项目 1')
- assert(!results()&&$('.none [data-act=clearFilter]'),'empty project can clear its filter')
- click('.none [data-act=clearFilter]')
+ const emptyProject=extraProjects[0]
+ const groupAdd=()=>$('.todoGroup [data-act=newProjectTodo][data-id="'+emptyProject.id+'"]')
+ assert(!results()&&$$('.todoGroup').length===1&&groupAdd()?.closest('.todoGroup').querySelector('.projectCount').textContent==='0'&&$('.welcome'),'filtered empty project shows a zero count and an add button')
+ groupAdd().click()
+ assert($('#dialog').dataset.projectKey===emptyProject.id&&!$('#todoProject,.todoPicker'),'empty project assignment is fixed')
+ $('#todoName').value='首条项目待办'
+ await submitForm()
+ const first=current()
+ assert(first?.projectKey===emptyProject.id&&results()===first.id&&$('#filter').value===emptyProject.id,'first todo is selected within its project filter')
+ assert(JSON.parse(await native('load')).todos.find(t=>t.id===first.id)?.projectKey===emptyProject.id,'first todo is saved to the chosen project')
+ act('delete')
+ await submitForm()
+ assert(!results()&&groupAdd(),'project remains available after deleting its last todo')
+ act('clearFilter')
  assert(results()===task.id+','+db.todos[1].id,'empty filter clears and restores results')
  openFilter()
  assert($('#filterMenu').scrollHeight>$('#filterMenu').clientHeight,'long filter menu scrolls')
@@ -207,8 +220,8 @@ if(stage==='todos'){
  $('#filter').value=key
  $('#filter').onchange()
  assert($$('.item').length===2&&$('.applied span').textContent==='日志管理助手','project filter')
- click('.todoGroup [data-act=new]')
- assert($('#todoProject').dataset.key===key,'group addition preselects the project')
+ click('.todoGroup [data-act=newProjectTodo]')
+ assert($('#dialog').dataset.projectKey===key&&!$('#todoProject,.todoPicker'),'group addition fixes the project')
  assert($('.todoLink')&&document.activeElement===$('#todoName'),'retain details behind focused dialog')
  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
  assert(!$('#dialog')&&!$('#root').inert&&$('#filter').value===key,'escape preserves project filter')
@@ -251,6 +264,9 @@ if(stage==='todo-filter'){
  await wait()
  click('.todoTabs [data-id=doing]')
  assert($('.todoGroupBy').hidden,'single state filter stays compact')
+ click('.todoGroup [data-act=newProjectTodo][data-id="'+current().projectKey+'"]')
+ assert($('#dialog').elements.status.value==='doing'&&!$('#todoProject'),'filtered project group fixes the project and inherits the active status')
+ act('close')
  const actions=$('.todoFileActions'),buttons=actions.querySelectorAll('button')
  assert(actions.scrollWidth===actions.clientWidth&&buttons[0].offsetTop===buttons[1].offsetTop&&
   [...buttons].every(button=>button.scrollWidth===button.clientWidth),'both file actions fit on one row at compact width')
@@ -279,10 +295,11 @@ if(stage==='todo-finish'){
  click('#todoGroupingMenu [data-mode=status]')
  assert($$('.todoGroup strong').map(e=>e.textContent).join()==='待办,进行中,已完成','group by status')
  click('.todoGroup [data-act=new][data-id=doing]')
- assert($('#dialog').elements.status.value==='doing','status group preselects status')
+ assert($('#dialog').elements.status.value==='doing'&&$('#todoProject'),'status group preselects status and allows choosing a project')
  act('close')
  click('.todoTabs [data-id=done]')
- assert($('.todoGroupBy').hidden&&$$('.todoGroup').length===2&&$$('.item').length===3,'single state grouped by project')
+ assert($('.todoGroupBy').hidden&&$$('.todoGroup').length===todoProjects().length&&$$('.item').length===3,'single state grouped by project')
+ assert($$('.todoGroup .projectCount').map(e=>e.textContent).join()==='2,1,0','project groups follow the displayed counts in descending order')
  click('.todoTabs button')
  assert(!$('.todoGroupBy').hidden&&$('#todoGroupingMenu [aria-checked=true]').dataset.mode==='status','restore grouping')
  $('#q').value='实时增量'
@@ -424,7 +441,7 @@ if(stage==='todo-project-tree'){
  assert(current()===ops&&branch().hidden,'clear search restores collapsed branch')
  toggle().click()
  click('.projectChildren [data-act=rowMore][data-id="'+portal.id+'"]')
- assert(!$('#rowMenu [data-option=addChild]'),'limit to two levels')
+ assert($('#rowMenu [data-option=addChild]'),'subprojects can have children')
  closeRowMenu()
  parentRow().click()
  click('#rowMenu [data-option=edit]')
@@ -440,26 +457,52 @@ if(stage==='todo-project-tree'){
 }
 if(stage==='todo-tree-materials'){
  closeRowMenu()
+ const parent=todoProjects().find(p=>p.name==='评测平台')
+ const portal=todoProjects().find(p=>p.name==='门户端')
+ const ops=todoProjects().find(p=>p.name==='运营端')
+ const rowNew=project=>{
+  click('.actionRow [data-act=rowMore][data-id="'+project.id+'"]')
+  click('#rowMenu [data-option=newTodo]')
+ }
+ $('#q').value='portal.example.test'
+ $('#q').oninput()
+ assert(current()===portal,'child search shows its parent as context')
+ rowNew(parent)
+ const before=await native('load')
+ $('#todoName').value='取消的评测任务'
+ click('#dialog .cancel')
+ assert(!$('#dialog')&&current()===portal&&await native('load')===before,'cancel keeps the search selection and library')
+ const add=async(name,project,status)=>{
+  if(current()===project)act('newProjectTodo')
+  else rowNew(project)
+  const form=$('#dialog.todoEditor')
+  assert(form?.dataset.projectKey===projectKey(project)&&!$('#todoProject'),'project creation fixes the association to the clicked project')
+  assert(form.textContent.includes(projectPath(project))&&document.activeElement===$('#todoName'),'show the project path and focus the task name')
+  assert(form.elements.status.value==='pending','project creation defaults to pending')
+  $('#todoName').value=name
+  $('#todoNote').value='从项目管理创建'
+  click('#dialog .todoChoices [value="'+status+'"]')
+  await submitForm()
+  const task=JSON.parse(await native('load')).todos.find(t=>t.name===name)
+  const leaf=$('.projectTodoName[data-id="'+task?.id+'"]')
+  assert(task?.projectKey===projectKey(project)&&task.status===status&&task.note==='从项目管理创建','persist task on the exact project')
+  assert(section==='project'&&current()===project&&leaf&&!leaf.closest('[hidden]'),'keep the project open and reveal the new task')
+ }
+ await add('已完成的评测任务',parent,'done')
+ assert(!$('#q').value,'reveal a newly added direct task outside the child search')
+ await add('进行中的评测任务',parent,'doing')
+ await add('运营端任务',ops,'pending')
  nav('todo')
  click('.todoTabs button')
  click('#todoGrouping')
  click('#todoGroupingMenu [data-mode=project]')
- const parent=todoProjects().find(p=>p.name==='评测平台')
- const portal=todoProjects().find(p=>p.name==='门户端')
- const ops=todoProjects().find(p=>p.name==='运营端')
- const add=async(name,project,status)=>{
-  act('new')
-  $('#todoName').value=name
-  click('#todoPickerButton')
-  click('#todoProjectMenu [data-key="'+projectKey(project)+'"]')
-  click('#dialog .todoChoices [value="'+status+'"]')
-  await submitForm()
-  assert(current().projectKey===projectKey(project),'link '+name)
- }
- await add('已完成的评测任务',parent,'done')
- await add('进行中的评测任务',parent,'doing')
- await add('门户端任务',portal,'pending')
- await add('运营端任务',ops,'pending')
+ assert(current().name==='运营端任务'&&current().projectKey===projectKey(ops),'new task is available in todo management')
+ click('.todoGroup [data-act=newProjectTodo][data-id="'+projectKey(portal)+'"]')
+ assert($('#dialog').textContent.includes(projectPath(portal))&&!$('#todoProject,.todoPicker'),'child group shows a read-only project path')
+ $('#todoName').value='门户端任务'
+ await submitForm()
+ assert(section==='todo'&&current().name==='门户端任务'&&current().projectKey===projectKey(portal),'stay in todo management and select the saved child task')
+ assert(JSON.parse(await native('load')).todos.find(t=>t.id===current().id)?.projectKey===projectKey(portal),'group addition persists the exact child project')
  act('todoProject')
  const task=projectTodos(projectKey(portal))[0]
  const leaf=$('.projectTodoName[data-id="'+task.id+'"]')
@@ -513,13 +556,13 @@ if(stage==='todo-material-overview'){
  click('.ownerLabel button')
  const panel=$('.materialTree')
  await panel.refresh()
- assert(current()===parent&&!webID&&$('.tabName')&&!$('.materials')&&!$('.addMaterials'),'parent is an overview, even with a tab')
+ assert(current()===parent&&!webID&&$('.tabName')&&!$('.materials')&&$('.addMaterials'),'parent is an overview with an add button, even with a tab')
  const tree=await native('materials',parent.id,{op:'tree'})
  assert(Object.keys(tree).length===8&&tree[portal.id].length===1&&tree['todo:'+task.id].length===1,'only the current parent, children and their tasks')
- for(const [owner,op] of [[parent.id,'paste'],[portal.id,'tree'],['todo:'+task.id,'tree']]){
+ for(const owner of [portal.id,'todo:'+task.id]){
   let denied=false
-  try{await native('materials',owner,{op})}catch{denied=true}
-  assert(denied,'invalid tree or parent target')
+  try{await native('materials',owner,{op:'tree'})}catch{denied=true}
+  assert(denied,'invalid tree owner')
  }
  const branch=()=>$('.treeList [data-branch="'+portal.id+'"]')
  const root=()=>$('.treeList > li:only-child')
@@ -529,32 +572,28 @@ if(stage==='todo-material-overview'){
  const taskBranch=()=>branch().querySelector('[data-branch="todo:'+task.id+'"]')
  const taskToggle=()=>taskBranch().querySelector(':scope > .treeHeading.treeToggle')
  const taskFiles=()=>taskBranch().querySelector(':scope > ul')
- const directRow=()=>rootChildren().querySelector(':scope > [data-branch=direct] [data-branch="todo:'+direct.id+'"]')
+ const directRow=()=>rootChildren().querySelector(':scope > [data-branch="todo:'+direct.id+'"]')
  assert(root()?.dataset.branch===parent.id&&root().querySelector(':scope > .treeHeading .treeName bdi').textContent===parent.name,'parent is the single named root')
  assert(rootToggle().getAttribute('aria-expanded')==='true'&&branch().parentElement===rootChildren(),'root starts expanded with the child projects beneath it')
- assert(!$('.treeList [data-branch=legacy]')&&$$('.treeList .treeFile').length===2,'two distinct files, no empty legacy group')
+ assert(!rootChildren().querySelector(':scope > li > .treeFile')&&$$('.treeList .treeFile').length===2,'two distinct files, with none directly under the parent yet')
  assert($('.materialCount').textContent==='2 个子项目 · 5 条待办 · 2 项资料','overview counts all levels')
- const childFiles=()=>branch().querySelector(':scope > ul > .treeGroup > ul[aria-label="项目资料"]')
- const childTasks=()=>branch().querySelector(':scope > ul > .treeGroup > ul[aria-label="待办事项"]')
- const fileGroupToggle=()=>childFiles().previousElementSibling
- const taskGroupToggle=()=>childTasks().previousElementSibling
- assert(childFiles()?.querySelector(':scope > li > .treeFile')?.dataset.owner===portal.id&&
-  childTasks()?.contains(taskBranch())&&taskFiles().querySelector('.treeFile')?.dataset.owner==='todo:'+task.id,
-  'project files and tasks have separate groups, with attachments under their task')
- assert(!childFiles().hidden&&!childTasks().hidden,'both groups start expanded')
+ const childItems=()=>branch().querySelector(':scope > ul')
+ const projectFile=()=>childItems().querySelector(':scope > li > .treeFile')
+ assert(projectFile()?.dataset.owner===portal.id&&projectFile().parentElement.nextElementSibling===taskBranch()&&
+  taskFiles().querySelector('.treeFile')?.dataset.owner==='todo:'+task.id,
+  'project files and tasks are adjacent siblings, with attachments under their task')
+ assert(!$('.treeGroup')&&!childItems().hidden,'project children are visible without group headings')
+ const taskIcon=getComputedStyle(taskToggle().querySelector('.treeName > .icon'))
+ assert(taskIcon.color==='rgb(48, 109, 155)'&&taskIcon.backgroundColor==='rgba(83, 100, 192, 0.08)',
+  'task icon uses a subtle tint from the tree palette')
+ const taskBounds=taskToggle().querySelector('.treeName > .icon').getBoundingClientRect()
+ const fileBounds=projectFile().querySelector('.icon').getBoundingClientRect()
+ assert(taskBounds.left<fileBounds.left&&taskBounds.width>fileBounds.width&&
+  taskToggle().querySelector('bdi').getBoundingClientRect().left<projectFile().querySelector('bdi').getBoundingClientRect().left,
+  'task rows have less indentation and larger icons than files at the same level')
  assert(taskFiles().hidden&&taskToggle().getAttribute('aria-expanded')==='false'&&
   taskToggle().querySelector('.treeStats').textContent==='1 项资料','task attachments start collapsed with the file count visible')
- fileGroupToggle().click()
- assert(childFiles().hidden&&!childTasks().hidden&&fileGroupToggle().getAttribute('aria-expanded')==='false',
-  'project files collapse independently')
- taskGroupToggle().click()
- fileGroupToggle().click()
- await panel.refresh()
- assert(!childFiles().hidden&&childTasks().hidden&&taskGroupToggle().getAttribute('aria-expanded')==='false',
-  'each group keeps its own state after refreshing')
- taskGroupToggle().click()
- assert(!childTasks().hidden&&taskFiles().hidden&&current()===parent,'opening the group keeps task attachments collapsed')
- assert(directRow()?.querySelector('.treeStats').textContent==='暂无资料'&&!directRow().querySelector('button'),'empty direct task stays under the root without a toggle')
+ assert(directRow()?.querySelector('.treeStats').textContent==='暂无资料'&&!directRow().querySelector('.treeToggle'),'empty direct task stays under the root without a toggle')
  rootToggle().querySelector('bdi').click()
  await panel.refresh()
  assert(rootChildren().hidden&&rootToggle().getAttribute('aria-expanded')==='false'&&!branch().querySelector('ul').hidden,'collapsing the root persists without changing nested branches')
@@ -562,13 +601,13 @@ if(stage==='todo-material-overview'){
  assert(!rootChildren().hidden,'root toggle reveals its branches')
  childToggle().querySelector('.treeStats').click()
  await panel.refresh()
- assert(panel.isConnected&&current()===parent&&branch().querySelector('ul').hidden&&
-  !$('.treeList [data-branch=direct] ul').hidden,'child count toggles its branch without leaving the overview')
+ assert(panel.isConnected&&current()===parent&&childItems().hidden&&!directRow().parentElement.hidden,
+  'the child count collapses only that project and its tasks')
  click('.treeExpand')
  click('.treeExpand')
- assert($$('.treeList ul').every(ul=>ul.hidden),'collapse all includes both groups')
+ assert($$('.treeList ul').every(ul=>ul.hidden),'collapse all includes projects and task attachments')
  click('.treeExpand')
- assert(!childFiles().hidden&&!childTasks().hidden&&!taskFiles().hidden,'expand all also opens task attachments')
+ assert(!childItems().hidden&&!taskFiles().hidden,'expand all also opens task attachments')
  await panel.refresh()
  assert(!taskFiles().hidden,'refresh preserves explicitly expanded attachments')
  taskToggle().querySelector('bdi').click()
@@ -605,9 +644,15 @@ if(stage==='todo-material-overview'){
  await $('.materialTree').refresh()
  assert(taskFiles().hidden,'returning to the overview starts with attachments collapsed again')
  taskToggle().click()
- click('.treeList [data-owner="todo:'+task.id+'"]')
- await wait()
- taskToggle().click()
+ const taskFile=()=>taskFiles().querySelector('.treeFile')
+ const singleClick={bubbles:true,detail:1}
+ projectFile().dispatchEvent(new MouseEvent('click',singleClick))
+ assert(projectFile().getAttribute('aria-pressed')==='true','single click selects the project file')
+ taskFile().querySelector('bdi').dispatchEvent(new MouseEvent('click',singleClick))
+ assert(taskFile().dataset.file===projectFile().dataset.file&&projectFile().getAttribute('aria-pressed')==='false'&&
+  taskFile().getAttribute('aria-pressed')==='true','selecting a same-named attachment clears the project file selection')
+ await $('.materialTree').refresh()
+ assert($('.treeFile[aria-pressed=true]')===taskFile()&&document.activeElement===taskFile(),'refresh keeps the selected attachment and focus')
 }
 if(stage==='todo-material-compact'){
  const rootRow=$('.treeList > li > .treeHeading')
@@ -621,6 +666,65 @@ if(stage==='todo-material-compact'){
   $('.materialTree').getBoundingClientRect().bottom<innerHeight,'only task attachments are collapsed and the tree scrolls inside the panel')
  tabGroups.delete(current().id)
  tabGroups.delete(todoProjects().find(p=>p.name==='门户端').id)
+}
+if(stage==='todo-material-move'){
+ const panel=$('.materialTree'),parent=current()
+ const original='copy-验收清单.md'
+ click('.treeList > li > .treeToggle')
+ click('.materialTree .addMaterials')
+ await $('.pickFiles').onclick()
+ await $('#dialog').onsubmit({preventDefault(){}})
+ await panel.refresh()
+ const parentFile=panel.querySelector(`.treeList > li > ul:not([hidden]) > li > .treeFile[data-owner="${parent.id}"][data-file="${original}"]`)
+ assert(!$('#dialog')&&panel.isConnected&&parentFile,'parent add reveals the file directly under the parent')
+}
+if(stage==='todo-material-paste'){
+ const root={id:uuid(),type:'project',name:'粘贴测试项目',user:'个人'}
+ const child={id:uuid(),type:'project',name:'粘贴测试子项目',user:'个人',parentKey:root.id}
+ const todo={id:uuid(),name:'粘贴测试待办',status:'pending',projectKey:root.id}
+ db.items.unshift(root,child)
+ db.todos??=[]
+ db.todos.unshift(todo)
+ await native('save',JSON.stringify(db))
+ await init()
+ nav('project')
+ await select(root.id)
+ const panel=$('.materialTree'),taskOwner='todo:'+todo.id
+ await panel.refresh()
+ const original='验收清单.md',next='验收清单 2.md',middle='验收清单 3.md',last='验收清单 4.md'
+ const target=owner=>`.treeList [data-drop-owner="${owner}"]`
+ const tree=()=>native('materials',root.id,{op:'tree'})
+ async function paste(){
+  receive('materialShortcut',{id:root.id,key:'v'})
+  assert(panel.writing,'the selected paste destination is handled by the material shortcut')
+  for(let i=0;i<40&&panel.writing;i++)await pause(30)
+  assert(!panel.writing,'tree paste finished')
+ }
+ click(target(child.id))
+ assert($(target(child.id)).getAttribute('aria-current')==='location','child is marked as the paste target')
+ await paste()
+ await paste()
+ assert($(target(child.id)).getAttribute('aria-current')==='location','child stays selected across refreshes')
+ const gap=()=>panel.querySelector(`.treePasteGap[data-paste-owner="${child.id}"][data-anchor="copy-${next}"]`)
+ gap().scrollIntoView({block:'nearest'})
+ const bounds=gap().getBoundingClientRect()
+ assert(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)===gap(),'file gap is directly clickable')
+ gap().click()
+ assert(gap().getAttribute('aria-current')==='location'&&getComputedStyle(gap(),'::after').borderTopWidth==='2px','selected gap shows the insertion line')
+ await paste()
+ assert((await tree())[child.id].map(file=>file.name).join('|')===[original,middle,next].join('|'),'paste inserts before the selected anchor')
+ const end=()=>panel.querySelector(`.treePasteGap[data-paste-owner="${child.id}"][data-after]`)
+ end().click()
+ await paste()
+ assert(end().getAttribute('aria-current')==='location'&&(await tree())[child.id].at(-1).name===last,'last gap follows the end after appending')
+ click(target(taskOwner))
+ await paste()
+ const result=await tree()
+ assert(result[root.id].length===0&&result[taskOwner][0]?.name===original&&
+  panel.querySelector(`.treeFile[data-owner="${taskOwner}"]`)?.closest('ul:not([hidden])'),'paste into an empty task leaves the root untouched and reveals the attachment')
+ let rejected=false
+ try{await native('materials',root.id,{op:'pasteInTree',to:uuid()})}catch{rejected=true}
+ assert(rejected,'native paste cannot write outside the selected tree')
 }
 if(stage==='todo-bulk-menu'){
  const parent=todoProjects().find(p=>p.name==='评测平台')
@@ -806,7 +910,7 @@ if(stage==='todo-project-cascade'){
  click('.entries .item[data-id="'+parent.id+'"]')
  await $('.materialTree').refresh()
  const root=$('.treeList > li:only-child')
- assert(root?.dataset.branch===parent.id&&root.querySelector(':scope > ul > [data-branch=legacy] .treeFile')?.dataset.owner===parent.id&&!$('.addMaterials'),'previous files stay in a branch under the root')
+ assert(root?.dataset.branch===parent.id&&root.querySelector(':scope > ul > li > .treeFile')?.dataset.owner===parent.id&&$('.addMaterials'),'previous files appear directly under the parent')
  click('.entries .item[data-id="'+second.id+'"]')
  const projects=todoProjects()
  assert(new Set(projects.map(p=>logo(p,32))).size===projects.length,'every project including child has a unique icon')
@@ -830,6 +934,76 @@ if(stage==='todo-project-cascade-finish'){
  const projects=todoProjects()
  assert(projects.every(p=>!removedNames.includes(p.name))&&projectTodos('').length===3,'cascade persists')
  assert(new Set(projects.map(p=>logo(p,32))).size===projects.length,'project icons persist across reload')
+}
+if(stage==='todo-nested-projects'){
+ nav('project')
+ act('new')
+ $('#name').value='多层项目'
+ click('[name=owner][value=公司]')
+ await submitForm()
+ const root=current()
+ nav('todo')
+ click('.todoTabs [data-id=""]')
+ if(todoGrouping!=='project'){
+  click('#todoGrouping')
+  click('#todoGroupingMenu [data-mode=project]')
+ }
+ const setFilter=project=>{
+  $('#filter').value=projectKey(project)
+  $('#filter').onchange()
+ }
+ setFilter(root)
+ const openChildEditor=parent=>{
+  click('.todoGroup [data-act=rowMore][data-id="'+projectKey(parent)+'"]')
+  assert($$('#rowMenu button').length===1,'an empty project offers child creation')
+  click('#rowMenu [data-option=addChild]')
+  assert($('.parentProjectName').textContent.includes(projectPath(parent))&&!$('[name=owner]'),'assign the immediate parent and show its full path')
+ }
+ openChildEditor(root)
+ $('#name').value='取消的子项目'
+ click('#dialog .cancel')
+ assert($('#filter').value===projectKey(root)&&!todoProjects().some(p=>p.name==='取消的子项目'),'cancel leaves filter and library intact')
+ const addChild=async(parent,name)=>{
+  openChildEditor(parent)
+  $('#name').value=name
+  await submitForm()
+  const child=todoProject($('#filter').value)
+  assert(section==='todo'&&child?.name===name&&child.parentKey===projectKey(parent)&&child.user==='公司','save and reveal the new child in todo')
+  return child
+ }
+ const child=await addChild(root,'产品线')
+ const nested=await addChild(child,'客户端')
+ const leaf=await addChild(nested,'发布工作')
+ const key=projectKey(leaf)
+ assert(projectPath(leaf)==='多层项目 / 产品线 / 客户端 / 发布工作','show all four levels')
+ click('.todoGroup [data-act=newProjectTodo][data-id="'+key+'"]')
+ $('#todoName').value='多层项目验收'
+ await submitForm()
+ await init()
+ assert(current()?.projectKey===key&&$('.todoLink').textContent.includes(projectPath(todoProject(key))),'reload keeps the task and its full project path')
+ act('todoProject')
+ await wait()
+ assert(current()===todoProject(key)&&$('.projectChildren .projectChildren .projectChildren .item.selected'),'jump through all ancestor levels')
+ const selectProject=project=>click('.entries .item[data-id="'+project.id+'"]')
+ selectProject(root)
+ await $('.materialTree').refresh()
+ assert($('.materialCount').textContent==='3 个子项目 · 1 条待办 · 0 项资料'&&
+  $('.treeList [data-branch="'+child.id+'"] [data-branch="'+nested.id+'"] [data-branch="'+leaf.id+'"] [data-branch="todo:'+selection.todo+'"]'),
+  'root material tree includes the nested project and its task')
+ selectProject(child)
+ await $('.materialTree').refresh()
+ assert($('.materialCount').textContent==='2 个子项目 · 1 条待办 · 0 项资料','an intermediate project shows its own subtree')
+ click('.entries [data-act=rowMore][data-id="'+child.id+'"]')
+ click('#rowMenu [data-option=delete]')
+ click('#removeChildren')
+ await submitForm()
+ assert(todoProject(projectKey(nested)).parentKey===projectKey(root)&&todoProject(key).parentKey===projectKey(nested),
+  'retaining descendants reparents direct children and preserves deeper relationships')
+ click('.entries [data-act=rowMore][data-id="'+root.id+'"]')
+ click('#rowMenu [data-option=delete]')
+ assert($('#childRemovalNotice').textContent.includes('1 条待办'),'cascade includes deeply nested tasks')
+ await submitForm()
+ assert(!todoProject(key)&&projectTodos('').some(task=>task.name==='多层项目验收'),'cascade removes every descendant and detaches its tasks')
 }
 if(stage==='create')act('new')
 if(stage==='start'||stage==='create'){

@@ -6,6 +6,29 @@ let foregroundTest = profileRun != nil && ProcessInfo.processInfo.environment["N
 let mailSyncTest = profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "mail-sync"
 let testOrigin = "http://127.0.0.1:" + (ProcessInfo.processInfo.environment["NOOK_TEST_PORT"] ?? "")
 
+@MainActor
+private final class TestFileDrag:NSObject,NSDraggingInfo {
+    let draggingPasteboard:NSPasteboard
+    var draggingLocation:NSPoint = .zero
+    var draggingSource:Any?
+    var draggingSourceOperationMask:NSDragOperation = .move
+    var draggingDestinationWindow:NSWindow? { nil }
+    var draggedImageLocation:NSPoint { draggingLocation }
+    nonisolated var draggedImage:NSImage? { nil }
+    var draggingSequenceNumber = 1
+    var draggingFormation:NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 0
+    var springLoadingHighlight:NSSpringLoadingHighlight { .none }
+
+    init(board:NSPasteboard) { draggingPasteboard = board }
+    func slideDraggedImage(to screenPoint:NSPoint) {}
+    func enumerateDraggingItems(options:NSDraggingItemEnumerationOptions,for view:NSView?,classes:[AnyClass],
+                                searchOptions:[NSPasteboard.ReadingOptionKey:Any],
+                                using block:(NSDraggingItem,Int,UnsafeMutablePointer<ObjCBool>)->Void) {}
+    func resetSpringLoading() {}
+}
+
 extension App {
     func smoke() {
         Task { @MainActor in
@@ -436,12 +459,214 @@ extension App {
               try second.entries().isEmpty else { throw VaultFailure.invalid }
     }
 
+    private func failure(_ step:String) -> NSError {
+        NSError(domain:"WorkNook smoke test",code:1,userInfo:[NSLocalizedDescriptionKey:step])
+    }
+
+    private func checkTreeDrag(in fixture:URL) async throws {
+        func evaluate(_ script:String, _ arguments:[String:Any] = [:]) async throws -> Any? {
+            try await withCheckedThrowingContinuation { continuation in
+                ui.callAsyncJavaScript(script,arguments:arguments,in:nil,in:.page) { continuation.resume(with:$0) }
+            }
+        }
+        func point(_ selector:String, after:Bool = false) async throws -> NSPoint {
+            let result = try await evaluate("""
+                const row=document.querySelector(selector)
+                row.scrollIntoView({block:'nearest'})
+                await syncMaterialTarget()
+                const rect=row.getBoundingClientRect()
+                return [rect.left+32,rect.top+rect.height*(after ? .75 : .25)]
+                """,["selector":selector,"after":after])
+            guard let xy = result as? [CGFloat] else { throw failure("Could not locate " + selector) }
+            return ui.convert(NSPoint(x:xy[0],y:ui.isFlipped ? xy[1] : ui.bounds.height-xy[1]),to:nil)
+        }
+        func mouse(_ type:NSEvent.EventType,_ point:NSPoint) {
+            NSApp.sendEvent(NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,
+                eventNumber:1,clickCount:1,pressure:1)!)
+        }
+        let root = ui.materialProject
+        guard let owners = try await evaluate("""
+            const parent=current(),portal=todoProjects().find(p=>p.name==='门户端')
+            return [portal.id,'todo:'+projectTodos(projectKey(parent))[0].id]
+            """) as? [String], owners.count == 2 else { throw failure("Missing test tree owners") }
+        let portal = owners[0], task = owners[1]
+        let original = "验收清单.md", renamed = "验收清单 2.md"
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let drag = TestFileDrag(board:board)
+        func selector(_ owner:String, _ file:String? = nil) -> String {
+            if let file { return ".treeFile[data-owner='\(owner)'][data-file='copy-\(file)']" }
+            return "[data-drop-owner='\(owner)']"
+        }
+        func names(_ owner:String) throws -> [String] {
+            guard let files = try vault.materialTree(root)[owner] else { throw failure("Missing stored tree owner") }
+            return try files.treeEntries().map(\.name)
+        }
+        func drop(_ destination:String, anchor:String? = nil, after:Bool = false) async throws {
+            drag.draggingLocation = try await point(selector(destination,anchor),after:after)
+            let canceled = TestFileDrag(board:board)
+            canceled.draggingSequenceNumber = drag.draggingSequenceNumber
+            canceled.draggingLocation = drag.draggingLocation
+            canceled.draggingSource = drag.draggingSource
+            canceled.draggingSourceOperationMask = drag.draggingSourceOperationMask
+            _ = ui.draggingEntered(canceled)
+            ui.draggingExited(canceled)
+            drag.draggingSequenceNumber += 1
+            let operation = ui.draggingUpdated(drag)
+            ui.draggingEnded(canceled)
+            let indicator = anchor == nil ? "treeDropTarget" : after ? "treeInsertAfter" : "treeInsertBefore"
+            let shown = try await evaluate("return !!document.querySelector('.'+indicator)",["indicator":indicator]) as? Bool
+            guard operation == drag.draggingSourceOperationMask else {
+                throw failure("Drag operation \(operation.rawValue) for \(anchor ?? "heading"), \(ui.materialTreeZones.count) zones, point \(drag.draggingLocation)")
+            }
+            guard shown == true else { throw failure("Missing \(indicator) for \(anchor ?? "heading")") }
+            guard ui.prepareForDragOperation(drag), ui.performDragOperation(drag)
+            else { throw failure("AppKit rejected drop onto \(anchor ?? "heading")") }
+            _ = try await evaluate("""
+                await new Promise(resolve=>setTimeout(resolve,80))
+                for(let i=0;i<30&&$('.materialTree').writing;i++)await new Promise(resolve=>setTimeout(resolve,40))
+                if($('.materialTree').writing||$('.treeDropTarget,.treeInsertBefore,.treeInsertAfter'))throw Error('drop state did not clear')
+                """)
+        }
+        func beginTreeGesture(_ owner:String,_ name:String) async throws -> NSPoint {
+            let start = try await point(selector(owner,name))
+            mouse(.leftMouseDown,start)
+            mouse(.leftMouseDragged,NSPoint(x:start.x+18,y:start.y))
+            for _ in 0..<10 {
+                if try await evaluate("return !$('.treeDragPreview').hidden") as? Bool == true { return start }
+                try await Task.sleep(for:.milliseconds(25))
+            }
+            throw failure("Workspace preview did not appear for " + name)
+        }
+
+        enum CaptureInterruption { case focus, mouseRelease }
+        func move(_ owner:String,_ name:String,to destination:String,anchor:String? = nil,
+                  after:Bool = false, interrupted:CaptureInterruption? = nil) async throws {
+            var items:[NSDraggingItem] = []
+            ui.materialDragSource.testItems = { items = $0 }
+            defer {
+                ui.materialDragSource.testItems = nil
+                ui.materialDragSource.finishTestDrag()
+            }
+            _ = try await beginTreeGesture(owner,name)
+            let target = try await point(selector(destination,anchor),after:after)
+            mouse(.leftMouseDragged,target)
+            let indicator = anchor == nil ? "treeDropTarget" : after ? "treeInsertAfter" : "treeInsertBefore"
+            let shown = try await evaluate("return !!document.querySelector('.'+indicator)",["indicator":indicator]) as? Bool
+            guard shown == true, items.isEmpty, ui.materialDragSource.treeItem == nil
+            else { throw failure("Workspace move did not keep its insertion marker without starting a system drag") }
+            if let interrupted {
+                switch interrupted {
+                case .focus:
+                    windowDidResignKey(Notification(name:NSWindow.didResignKeyNotification,object:window))
+                case .mouseRelease:
+                    // The capture utility consumes the release without changing WorkNook's key window.
+                    let now = ProcessInfo.processInfo.systemUptime
+                    ui.materialDragSource.recoverReleasedDrag(buttonDown:false,now:now)
+                    ui.materialDragSource.recoverReleasedDrag(buttonDown:false,now:now+0.25)
+                }
+                let cleared = try await evaluate("return $('.treeDragPreview').hidden && !document.querySelector('.treeDropTarget,.treeInsertBefore,.treeInsertAfter')") as? Bool
+                guard cleared == true else { throw failure("Capture overlay left a workspace gesture active") }
+                return
+            }
+            mouse(.leftMouseUp,target)
+            _ = try await evaluate("""
+                await new Promise(resolve=>setTimeout(resolve,80))
+                for(let i=0;i<30&&$('.materialTree').writing;i++)await new Promise(resolve=>setTimeout(resolve,40))
+                if($('.materialTree').writing||!$('.treeDragPreview').hidden||
+                   $('.treeDropTarget,.treeInsertBefore,.treeInsertAfter'))throw Error('workspace drop state did not clear')
+                """)
+        }
+
+        func checkDragOut(_ owner:String,_ name:String) async throws {
+            var items:[NSDraggingItem] = []
+            ui.materialDragSource.testItems = { items = $0 }
+            defer {
+                ui.materialDragSource.testItems = nil
+                ui.materialDragSource.finishTestDrag()
+            }
+            let start = try await beginTreeGesture(owner,name)
+            guard items.isEmpty else { throw failure("System drag started before the cursor left the workspace") }
+            mouse(.leftMouseDragged,window.convertPoint(fromScreen:NSPoint(x:window.frame.minX-20,y:window.frame.midY)))
+            mouse(.leftMouseUp,start)
+            guard items.count == 1, let writer = items.first?.item as? NSPasteboardWriting,
+                  let expected = try vault.materialTree(root)[owner]?.folder.appendingPathComponent(name)
+            else { throw failure("Leaving the workspace did not start a file drag for " + name) }
+            guard let preview = items[0].imageComponents?.first?.contents as? NSImage,
+                  preview.accessibilityDescription == name, preview.size.width > 34
+            else { throw failure("Missing named file preview for tree drag of " + name) }
+            board.clearContents()
+            guard board.writeObjects([writer]),
+                  ProjectFiles.files(from:board).first?.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path
+            else { throw failure("Wrong file URL for tree drag of " + name) }
+        }
+        _ = try await evaluate("""
+            const tree=$('.materialTree')
+            tree.treeDrag({sequence:0,active:true,x:-1,y:-1})
+            await tree.refresh()
+            tree.treeDropStart()
+            await syncMaterialTarget()
+            await tree.treeDropFinish({to:current().id,message:'已更新资料'})
+            """)
+        guard !ui.materialTreeWriting, !ui.materialTreeZones.isEmpty
+        else { throw failure("A previous drag prevented resynchronizing the drop locations") }
+        try await checkDragOut(root,original)
+        try await move(root,original,to:portal,anchor:original,interrupted:.focus)
+        try await move(root,original,to:portal,anchor:original,interrupted:.mouseRelease)
+        guard try names(root) == [original], try names(portal) == [original] else { throw failure("Interrupted drag moved a file") }
+        try await move(root,original,to:portal,anchor:original)
+        guard try names(root).isEmpty, try names(portal) == [renamed,original] else { throw failure("Wrong order after moving from parent to child") }
+        try await move(portal,renamed,to:portal,anchor:original,after:true)
+        guard try names(portal) == [original,renamed] else { throw failure("Wrong order after reordering the child") }
+        try await move(portal,renamed,to:task)
+        guard try names(task) == [renamed], try names(portal) == [original] else { throw failure("Wrong files after dropping on the empty task") }
+        _ = try await evaluate("await $('.materialTree').importFiles('paste')")
+
+        let incoming = fixture.appendingPathComponent("外部资料",isDirectory:true)
+        try FileManager.default.createDirectory(at:incoming,withIntermediateDirectories:false)
+        let sameName = incoming.appendingPathComponent(original)
+        let folder = incoming.appendingPathComponent("测试文件夹",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+        try Data("external".utf8).write(to:sameName)
+        try Data("nested".utf8).write(to:folder.appendingPathComponent("文件.txt"))
+        try ProjectFiles.copy([sameName,folder],to:board)
+        try await drop(root,anchor:original)
+        guard try names(root) == [renamed,"测试文件夹",original],
+              !FileManager.default.fileExists(atPath:sameName.path), !FileManager.default.fileExists(atPath:folder.path),
+              let rootFolder = try vault.materialTree(root)[root]?.folder,
+              try Data(contentsOf:rootFolder.appendingPathComponent("测试文件夹/文件.txt")) == Data("nested".utf8)
+        else { throw failure("External move did not preserve order or file contents") }
+        let copy = incoming.appendingPathComponent("外部副本.txt")
+        try Data("copy".utf8).write(to:copy)
+        try ProjectFiles.copy([copy],to:board)
+        drag.draggingSourceOperationMask = .copy
+        try await drop(root,anchor:renamed,after:true)
+        guard try names(root) == [renamed,"外部副本.txt","测试文件夹",original],
+              FileManager.default.fileExists(atPath:copy.path) else { throw failure("Copy-only drop did not preserve the original and position") }
+        drag.draggingSourceOperationMask = .move
+        try await move(task,renamed,to:root,anchor:original,after:true)
+        guard try names(task).isEmpty, try names(root).last == "验收清单 2 2.md" else { throw failure("Wrong order after moving from the task back to the parent") }
+        print("PASS: capture focus interruption, workspace reordering, file URLs outside the window, and external drops")
+    }
+
     // Drive the same main-window selection and profile path across three app processes.
     private func testRestart() async throws -> Bool {
         func runUI(_ code:String) async throws {
             let _:Any? = try await withCheckedThrowingContinuation { continuation in
                 ui.callAsyncJavaScript(code,arguments:["originURL":testOrigin],in:nil,in:.page) { continuation.resume(with:$0) }
             }
+        }
+        func shortcut(_ key:String,_ code:UInt16) async throws {
+            window.focusWorkspace()
+            try await Task.sleep(for:.milliseconds(80))
+            guard ui.materialKeys else { throw VaultFailure.invalid }
+            for type in [NSEvent.EventType.keyDown,.keyUp] {
+                NSApp.sendEvent(NSEvent.keyEvent(with:type,location:.zero,modifierFlags:[.command],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,characters:key,charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!)
+            }
+            try await Task.sleep(for:.milliseconds(250))
         }
         func expect(_ title:String) async throws {
             for _ in 0..<100 {
@@ -532,21 +757,28 @@ extension App {
             }
             print("PASS: scoped search, matched identities and shared filter menu across four modules")
             return false
-        case "todos":
+        case "todos", "tree-paste":
             let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
             try FileManager.default.createDirectory(at:fixture,withIntermediateDirectories:false)
             defer { try? FileManager.default.removeItem(at:fixture) }
             let attachment = fixture.appendingPathComponent("验收清单.md")
             try Data("test".utf8).write(to:attachment)
             testMaterialSelection = [attachment]
+            try ProjectFiles.copy([attachment],to:materialClipboard)
+            defer { materialClipboard.releaseGlobally() }
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
-            for (stage,width,height) in [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778),("todo-project-owner",940,620),("todo-project-tree",1280,778),("todo-tree-materials",940,620),
-                ("todo-material-overview",1280,778),("todo-material-compact",940,620),
-                ("todo-bulk-menu",1280,778),("todo-bulk-transfer",940,620),("todo-bulk-finish",1280,778),("todo-picker-match",940,620),("todo-unlinked-menu",940,620),("todo-status-row-menu",1280,778),("todo-unlinked-delete",940,620),("todo-project-cascade",940,620),("todo-project-cascade-finish",1280,778)] {
+            let stages = [("todos",1280,778),("todo-group-menu",1280,778),("todo-group-status",1280,778),("todo-filter",940,620),("todo-edit",940,620),("todo-finish",1280,778),("todo-project-owner",940,620),("todo-project-tree",1280,778),("todo-tree-materials",940,620),
+                ("todo-material-overview",1280,778),("todo-material-compact",940,620),("todo-material-move",940,620),
+                ("todo-bulk-menu",1280,778),("todo-bulk-transfer",940,620),("todo-bulk-finish",1280,778),("todo-picker-match",940,620),("todo-unlinked-menu",940,620),("todo-status-row-menu",1280,778),("todo-unlinked-delete",940,620),("todo-project-cascade",940,620),("todo-project-cascade-finish",1280,778),
+                ("todo-nested-projects",940,620),("todo-material-paste",1280,778)]
+            let pasteOnly = ProcessInfo.processInfo.environment["NOOK_PHASE"] == "tree-paste"
+            for (stage,width,height) in pasteOnly ? [("todo-material-paste",1280,778)] : stages {
                 window.setContentSize(NSSize(width:width,height:height))
                 try await Task.sleep(for:.milliseconds(150))
+                if stage == "todo-material-paste" { try ProjectFiles.copy([attachment],to:materialClipboard) }
                 try await runUI("const stage='\(stage)'\n" + code)
+                if stage == "todo-material-move" { try await checkTreeDrag(in:fixture) }
                 try await workspaceSnapshot(stage)
                 if stage == "todos" {
                     let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
@@ -554,15 +786,36 @@ extension App {
                     guard Set(names) == ["日志管理助手","AI 工作台","网上留言簿"] else { throw VaultFailure.invalid }
                 }
                 if stage == "todo-material-overview" {
-                    guard ui.materialTarget == nil, !ui.materialKeys, testMaterialOp?.0 == "open",
-                          let file = testMaterialOp?.1.first, file.lastPathComponent == attachment.lastPathComponent,
+                    func failure(_ step:String) -> NSError {
+                        NSError(domain:"Material tree selection test",code:1,userInfo:[NSLocalizedDescriptionKey:step])
+                    }
+                    guard ui.materialTarget != nil, ui.materialTree, testMaterialOp == nil else {
+                        throw failure("Single-click in the material tree should select without opening")
+                    }
+                    try await shortcut("c",8)
+                    let copied = ProjectFiles.files(from:materialClipboard)
+                    guard copied.count == 1, let file = copied.first, file.lastPathComponent == attachment.lastPathComponent,
                           file.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent.hasSuffix(".todo-materials")
-                    else { throw VaultFailure.invalid }
+                    else { throw failure("Command-C should copy only the selected task attachment") }
+                    try ProjectFiles.copy([attachment],to:materialClipboard)
+                    try await runUI("""
+                        const file=$('.treeFile[aria-pressed=true]')
+                        file.querySelector('bdi').dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}))
+                        """)
+                    try await Task.sleep(for:.milliseconds(100))
+                    guard testMaterialOp?.0 == "open",
+                          testMaterialOp?.1.first?.resolvingSymlinksInPath().path == file.resolvingSymlinksInPath().path else {
+                        throw failure("Double-click should open the selected task attachment")
+                    }
+                    try await runUI("""
+                        $('.treeFile[aria-pressed=true]').closest('[data-branch]').querySelector('.treeToggle').click()
+                        """)
                 }
                 if stage == "todo-project-cascade-finish" {
                     let tasks = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".todo-materials")
                     let taskTrash = try FileManager.default.contentsOfDirectory(atPath:tasks.appendingPathComponent("test-trash").path)
-                    guard taskTrash.count == 2, FileManager.default.fileExists(atPath:attachment.path) else { throw VaultFailure.invalid }
+                    // Moving the last attachment away leaves the direct task's empty folder to trash on deletion.
+                    guard taskTrash.count == 3, FileManager.default.fileExists(atPath:attachment.path) else { throw VaultFailure.invalid }
 
                     let root = FileManager.default.temporaryDirectory.appendingPathComponent("local.nook.test." + profileRun!.uuidString + ".materials")
                     let names = try FileManager.default.contentsOfDirectory(atPath:root.path)
@@ -571,7 +824,8 @@ extension App {
                           names.contains("运营端"),names.contains("门户端"),trashed.count == 4 else { throw VaultFailure.invalid }
                 }
             }
-            print("PASS: todo editing, project folders, grouping, detail navigation and persistence")
+            print(pasteOnly ? "PASS: targeted paste into projects, tasks and file gaps" :
+                "PASS: todo editing, project folders, grouping, detail navigation and persistence")
             return false
         case "materials":
             let fm = FileManager.default
@@ -708,6 +962,11 @@ extension App {
                 guard urls.count == items.count, urls.allSatisfy({
                     $0.deletingLastPathComponent().resolvingSymlinksInPath().path == files.folder.resolvingSymlinksInPath().path
                 }) else { throw VaultFailure.invalid }
+                for (item,url) in zip(items,urls) {
+                    guard let preview = item.imageComponents?.first?.contents as? NSImage,
+                          preview.accessibilityDescription == url.lastPathComponent, preview.size.width > 34
+                    else { throw VaultFailure.invalid }
+                }
                 return urls.map(\.lastPathComponent)
             }
             let docSelector = ".materialRow[data-file='copy-技术方案.md']"
@@ -727,17 +986,6 @@ extension App {
                 """)
             guard try await dragOut(docSelector) == ["技术方案.md"] else { throw VaultFailure.invalid }
             print("PASS: single, folder and multi-item drag-out, click threshold and header exclusion")
-            func shortcut(_ key:String,_ code:UInt16) async throws {
-                window.focusWorkspace()
-                try await Task.sleep(for:.milliseconds(80))
-                guard ui.materialKeys else { throw VaultFailure.invalid }
-                for type in [NSEvent.EventType.keyDown,.keyUp] {
-                    NSApp.sendEvent(NSEvent.keyEvent(with:type,location:.zero,modifierFlags:[.command],
-                        timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
-                        context:nil,characters:key,charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!)
-                }
-                try await Task.sleep(for:.milliseconds(250))
-            }
             try await shortcut("c",8)
             guard ProjectFiles.files(from:materialClipboard).first?.resolvingSymlinksInPath().path == stored.resolvingSymlinksInPath().path else {
                 print("FAIL: command-C from",window.firstResponder?.className ?? "-")

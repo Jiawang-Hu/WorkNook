@@ -451,15 +451,11 @@ function rowMore(id,title,group=false){
 }
 function collapsibleGroup(type,id,heading,add,rows,searching){
  const open=searching||!collapsedGroups[type].has(id)
- return `<section class="${type}Group">
-  <div class="groupLine">
-   <button class="groupToggle" data-act="toggleGroup" data-id="${esc(id)}" aria-expanded="${open}">
-    ${icon('down',16,'chevron')}${heading}
-   </button>
-   ${add}
-  </div>
-  <div class="${type}Rows" ${open?'':'hidden'}>${rows}</div>
- </section>`
+ const title=rows?`<button class="groupToggle" data-act="toggleGroup" data-id="${esc(id)}" aria-expanded="${open}">
+  ${icon('down',16,'chevron')}${heading}
+ </button>`:`<div class="groupToggle">${heading}</div>`
+ const content=rows?`<div class="${type}Rows" ${open?'':'hidden'}>${rows}</div>`:''
+ return `<section class="${type}Group"><div class="groupLine">${title}${add}</div>${content}</section>`
 }
 function mailList(groups,selected,searching,query=''){
  return [...groups].map(([service,entries])=>{
@@ -501,11 +497,12 @@ function rowMenu(el){
  const name=names[section]
  if(group){
   menu.className='todoGroupMenu'
-  menu.innerHTML=entry('transfer','transfer','转移全部待办')+entry('delete','trash','删除全部待办')
+  menu.innerHTML=(r?entry('addChild','folderAdd','添加子项目'):'')+
+   (projectTodos(el.dataset.id).length?entry('transfer','transfer','转移全部待办')+entry('delete','trash','删除全部待办'):'')
  }else if(section==='todo'){
   menu.innerHTML=entry('edit','edit','编辑待办')+entry('delete','trash','删除待办')
  }else{
-  menu.innerHTML=(section==='project'&&!r.parentKey?entry('addChild','folderAdd','添加子项目'):'')+
+  menu.innerHTML=(section==='project'?entry('newTodo','plus','新建待办')+entry('addChild','folderAdd','添加子项目'):'')+
    entry('edit','edit','编辑'+name)+entry('delete','trash','移除'+name)
  }
  $('.library').append(menu)
@@ -574,8 +571,7 @@ function list({refresh=false,details=false,task}={}){
  selection[section]=active?.id
  if(projects&&refresh&&active){
   collapsedGroups.project.delete(projectOwner(active))
-  const parent=projectParent(active)
-  if(parent)collapsedProjects.delete(projectKey(parent))
+  for(const parent of projectAncestors(active))collapsedProjects.delete(projectKey(parent))
  }
  $('.entries').innerHTML=projects?projectList(groups,selection.project,searching)||noMatches(!query&&!!filter):
   accountList(groups,entries.length,query,selection.account)
@@ -914,16 +910,13 @@ function mailInputs(r,fillOrigin){
  return `${fields}
    ${input('name','别名（选填）',alias,'留空显示账号')}${custom}`
 }
-function editor(r,{fillOrigin='',owner='',parent}={}){
+function editor(r,{fillOrigin='',owner=''}={}){
  if(section==='todo')return editTodo(r)
  if(section==='mail'&&!r)return chooseProvider()
  if(section==='account')return accountEditor(r)
- if(section==='project'&&r)parent=projectParent(r)
- const content=section==='mail'?mailInputs(r,fillOrigin):
-  projectInputs(r,parent?projectOwner(parent):r?projectOwner(r):owner||$('#filter')?.value||projectOwners[0],parent)
- const extra=!r||section==='mail'&&!r.url?'':section==='mail'?
-  '<button class="reset" type="button" data-act="confirmMailReset">清除登录状态</button>':
-  '<button class="red" type="button" data-act="delete">移除</button>'
+ if(section==='project')return editProject(r,{owner})
+ const content=mailInputs(r,fillOrigin)
+ const extra=r.url?'<button class="reset" type="button" data-act="confirmMailReset">清除登录状态</button>':''
  if(fillOrigin){
   dialog('添加账号和密码',content,'submit','保存并填入登录页')
   $('#dialog').dataset.fillOrigin=fillOrigin
@@ -931,20 +924,17 @@ function editor(r,{fillOrigin='',owner='',parent}={}){
   $('#pass').required=true
   if($('#user').value)$('#pass').focus()
  }else{
-  dialog(parent?(r?'编辑子项目':'添加子项目'):r?'编辑'+names[section]:addText(),content,'submit',r?'保存':'创建',extra)
-  if(parent)$('#dialog').dataset.parentKey=projectKey(parent)
+  dialog('编辑邮箱',content,'submit','保存',extra)
  }
  formItem=r
  if($('#pass'))$('#pass').value=r?.pass||''
 }
 async function submit(r){
+ if(section==='project')return saveProject(r)
  const mail=section==='mail'
  const account=section==='account'
- const parentKey=section==='project'&&$('#dialog').dataset.parentKey
- const parent=parentKey&&projectRecords().find(p=>!p.parentKey&&projectKey(p)===parentKey)
- if(parentKey&&!parent)return notify('所属项目已不存在',true)
  const fillOrigin=mail&&$('#dialog').dataset.fillOrigin
- const user=section==='project'?(parent?projectOwner(parent):$('input[name=owner]:checked').value):$('#user').value.trim()
+ const user=$('#user').value.trim()
  const name=account?user:fillOrigin?r.name:$('#name').value.trim()
  if(!mail&&(!name||!user))return notify('请填写必填项',true)
  let url
@@ -982,15 +972,8 @@ async function submit(r){
    if(duplicate&&!(await confirmDuplicate('account',service,user)))return $('#user').focus()
   }
  }
- if(section==='project'){
-  value.dedicated=true
-  value.note=$('#note').value.trim()
- }
  if(mail&&(user||fresh))delete value.detectedAccount
  if(account||mail)value.pass=fresh?'':$('#pass').value
- if(section==='project'&&resetProfile)value.materialFolder=r.materialFolder||r.id
- if(section==='project'&&!r)value.color=items().length%palette.length
- if(parent)value.parentKey=parentKey
  const previousAddress=mail?mailAddress(r):''
  const editedLogin=mail&&(user!==previousAddress||value.pass!==(r.pass||''))?r.id:null
  const linked=mail&&user&&loginKey(user)!==loginKey(previousAddress)?linkedAccounts(r):[]
@@ -1012,10 +995,7 @@ async function submit(r){
    }
   }else if(mail)updateMailboxLinks(r,value)
   if(r)db.items[db.items.findIndex(x=>x.id===r.id)]=value
-  else if(section==='project')insertProject(value)
   else db.items.unshift(value)
-  if(r?.type==='project'&&projectOwner(r)!==user)
-   for(const child of projectChildren(r))child.user=user
  },{editedLogin})){
   if(fresh||resetProfile)tabGroups.delete(r.id)
   if(fresh||resetProfile)await native('remove',r.id)
@@ -1035,9 +1015,10 @@ function confirmRemoval(r){
  if(section==='todo')return confirmTodoRemoval(r)
  const name=section==='mail'?mailLabel(r).hint:section==='account'?accountLabel(r).service+' · '+accountName(r):
   [projectPath(r),projectOwner(r)+'项目',projectHost(r)].filter(Boolean).join(' · ')
- const children=section==='project'?projectChildren(r):[]
- const childCount=children.length
- const childTodos=children.reduce((count,child)=>count+projectTodos(projectKey(child)).length,0)
+ const descendants=section==='project'?projectDescendants(r):[]
+ const childCount=descendants.length
+ const childTodos=descendants.reduce((count,child)=>count+projectTodos(projectKey(child)).length,0)
+ const parent=section==='project'?projectParent(r):undefined
  const childOption=childCount?`<label class="row projectRemoveChildren"><input type="checkbox" id="removeChildren" checked>同时移除子项目（${childCount} 个）</label>
   <p class="hint childRemovalNotice" id="childRemovalNotice"></p>`:''
  const linked=section==='mail'&&linkedAccounts(r).length
@@ -1048,7 +1029,9 @@ function confirmRemoval(r){
   const checkbox=$('#removeChildren')
   const update=()=>{$('#childRemovalNotice').textContent=checkbox.checked?
    `所属的 ${childCount} 个子项目及其资料文件夹也将移除。${childTodos?`子项目关联的 ${childTodos} 条待办将保留在「未关联项目」中。`:''}`:
-   `所属的 ${childCount} 个子项目将提升为独立项目，保留其资料和待办。`}
+   (parent?`直属子项目将移至「${projectPath(parent)}」下，保留子项目及其资料和待办。`:
+    descendants.length===projectChildren(r).length?`所属的 ${childCount} 个子项目将提升为独立项目，保留其资料和待办。`:
+    '直属子项目将提升为独立项目，保留各自的下级项目、资料和待办。')}
   checkbox.onchange=update
   update()
  }
@@ -1099,7 +1082,8 @@ async function run(action,el){
    if(!row)break
    if(el.dataset.option==='edit')editor(row)
    else if(el.dataset.option==='delete')confirmRemoval(row)
-   else if(el.dataset.option==='addChild'&&!row.parentKey)editor(null,{parent:row})
+   else if(section==='project'&&el.dataset.option==='addChild')editProject(null,{parent:row})
+   else if(section==='project'&&el.dataset.option==='newTodo')editTodo(null,undefined,{project:row})
    break
   }
   case 'clearFilter':clearFilter();break
@@ -1156,7 +1140,13 @@ async function run(action,el){
    }
    break
   case 'todoStatus':todoStatus=id;list();break
+  case 'newProjectTodo':{
+   const project=section==='todo'?todoProject(id):section==='project'?r:undefined
+   if(project)editTodo(null,undefined,{project})
+   break
+  }
   case 'todoSave':await saveTodo();break
+  case 'saveProject':await saveProject(formItem);break
   case 'todoTransfer':await transferProjectTodos();break
   case 'deleteProjectTodos':await removeProjectTodos();break
   case 'deleteTodo':await removeTodo(r);break
@@ -1233,9 +1223,8 @@ async function run(action,el){
   }
   case 'delete':if(r)confirmRemoval(r);break
   case 'deleteItem':{
-   const children=r.type==='project'?projectChildren(r):[]
    const cascade=!!$('#removeChildren')?.checked
-   const removed=[r,...(cascade?children:[])]
+   const removed=[r,...(cascade&&r.type==='project'?projectDescendants(r):[])]
    const removedIDs=new Set(removed.map(item=>item.id))
    let neighbor
    if(section==='project'&&removedIDs.has(selection.project)){
@@ -1247,7 +1236,13 @@ async function run(action,el){
      if(r.type==='mail')updateMailboxLinks(r)
      if(r.type==='project'){
       for(const project of removed)detachTodos(project)
-      if(!cascade)for(const child of children)delete child.parentKey
+      if(!cascade){
+       const parent=projectParent(r)
+       for(const child of projectChildren(r)){
+        if(parent)child.parentKey=projectKey(parent)
+        else delete child.parentKey
+       }
+      }
      }
      db.items=db.items.filter(x=>!removedIDs.has(x.id))
    },r.type==='project'?{removeProjects:[...removedIDs]}:{})){
@@ -1369,15 +1364,24 @@ async function updateMailIdentity(data){
  }
 }
 function receive(command,data){
+ if(command==='materialTreeDrag'||command==='materialTreeDropStart'||command==='materialTreeDropFinish'){
+  const tree=$('.materialTree')
+  if(!tree||tree.dataset.owner!==data.id)return
+  if(command==='materialTreeDrag')tree.treeDrag(data)
+  else if(command==='materialTreeDropStart')tree.treeDropStart()
+  else tree.treeDropFinish(data).catch(report)
+  return
+ }
  if(command==='materialMenu'){
   const panel=$('.materials')
   if(panel&&panel.dataset.owner===data.id&&!$('#dialog'))panel.menuAt(data.x,data.y)
   return
  }
  if(command==='materialDrag'||command==='materialShortcut'){
-  if(data.id!==$('.materials')?.dataset.owner||!materialTarget())return
+  const panel=activeMaterialPanel()
+  if(data.id!==panel?.dataset.owner||!materialTarget(panel))return
   if(command==='materialDrag')return materialDrag(data.state)
-  if(!busy&&materialKeysEnabled())$('.materials')?.handleKey(data.key,true)
+  if(!busy&&materialKeysEnabled())panel.handleKey(data.key,true)
   return
  }
  if(command==='materialError')return notify(data.message,true)
@@ -1453,7 +1457,7 @@ document.addEventListener('wheel',e=>{
 },{passive:false})
 document.addEventListener('keydown',e=>{
  if(e.isComposing||busy||!db||$('.confirmationDialog'))return
- if($('.materials')&&!e.altKey&&!e.ctrlKey&&materialKey(e,e.key.length===1?e.key.toLowerCase():e.key,e.metaKey))return
+ if(!e.altKey&&!e.ctrlKey&&materialKey(e,e.key.length===1?e.key.toLowerCase():e.key,e.metaKey))return
  if($('#rowMenu')){
    if(e.key==='Escape'){
     $('[data-act=rowMore][aria-expanded=true]')?.focus()

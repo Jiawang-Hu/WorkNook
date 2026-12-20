@@ -221,6 +221,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             guard let self else { return }
             self.send("materialDrag",["id":self.ui.materialProject,"state":state])
         }
+        ui.onMaterialTreeDrag = { [weak self] data in self?.send("materialTreeDrag",data) }
+        ui.onMaterialTreeDrop = { [weak self] project,source,items,zone,after in
+            Task { await self?.dropMaterialTree(project,source:source,items:items,zone:zone,after:after) }
+        }
         #if TESTING
         if foregroundTest {
             observeWorkspaceActivation()
@@ -247,14 +251,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         #endif
         alignLights()
         ui.loadFileURL(start,allowingReadAccessTo:start.deletingLastPathComponent())
-        NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp,.rightMouseDown,.keyDown,.scrollWheel]) { [weak self] e in
+        NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp,.rightMouseDown,.keyDown,.flagsChanged,.scrollWheel]) { [weak self] e in
             guard let self, e.window === self.window else { return e }
+            if self.ui.materialDragSource.consumesRecoveryEvent(e) { return nil }
+            if e.type == .keyDown || (e.type == .flagsChanged && !e.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty) {
+                self.ui.materialDragSource.cancelWorkspaceGesture(in:self.ui)
+            }
             if e.type == .leftMouseDown || e.type == .leftMouseDragged || e.type == .leftMouseUp {
-                self.ui.materialDragSource.track(e,in:self)
+                if self.ui.materialDragSource.track(e,in:self) { return nil }
                 if e.type == .leftMouseDragged { return e }
             }
             if e.type == .rightMouseDown, self.current == nil, self.window.attachedSheet == nil,
-               self.ui.materialBatch.isEmpty, let target = self.ui.materialTarget {
+               !self.ui.materialTree, self.ui.materialBatch.isEmpty, let target = self.ui.materialTarget {
                 let point = self.ui.materialPoint(e)
                 if target.contains(point) {
                     self.send("materialMenu",["id":self.ui.materialProject,"x":point.x,"y":point.y])
@@ -271,7 +279,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 // keydown, even for a list that has no text selection.
                 if self.ui.materialKeys, self.window.attachedSheet == nil,
                    e.modifierFlags.intersection([.command,.control,.option,.shift]) == .command,
-                   let key = e.charactersIgnoringModifiers?.lowercased(), ["c","v","a"].contains(key) {
+                   let key = e.charactersIgnoringModifiers?.lowercased(),
+                   key == "v" || key == "c" || (key == "a" && !self.ui.materialTree) {
                     self.send("materialShortcut",["id":self.ui.materialProject,"key":key])
                     return nil
                 }
@@ -356,6 +365,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
     func windowDidResize(_ notification:Notification) { dismissSuggestions(); alignLights() }
     func windowDidBecomeKey(_ notification:Notification) {
+        ui?.materialDragSource.checkButtonRelease()
         siteConnections.prepareStores()
         siteConnections.returned()
         if current == nil { window.focusWorkspace() }
@@ -371,6 +381,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         DispatchQueue.main.async { [weak self] in self?.updates.showPending() }
     }
     func windowDidResignKey(_ notification:Notification) {
+        if let ui { ui.materialDragSource.cancelWorkspaceGesture(in:ui) }
         // WebKit keeps activeElement when switching to another application.
         // Recheck only a pending/open menu, never one dismissed by the user.
         let resume = (waitingForField || suggestions != nil) && window.attachedSheet == nil
@@ -739,6 +750,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 ui.materialProject = ui.materialTarget == nil ? "" : value
                 ui.materialBatch = ui.materialTarget == nil ? "" : data["batch"] as? String ?? ""
                 ui.materialKeys = ui.materialTarget != nil && data["keys"] as? Bool == true
+                ui.materialTree = ui.materialTarget != nil && data["tree"] as? Bool == true
+                ui.materialTreeWriting = ui.materialTree && data["treeWriting"] as? Bool == true
+                ui.materialTreeZones = ui.materialTree ? (data["zones"] as? [[String:Any]] ?? []).compactMap(MaterialTreeDropZone.init) : []
             case "materials":
                 Task { @MainActor in
                     do { reply(try await materialAction(value,data),nil) }

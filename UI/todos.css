@@ -19,6 +19,7 @@
 #todoGroupingMenu [aria-checked=true] .choiceCheck{visibility:visible}
 .todoGroup+.todoGroup{border-top:1px solid var(--line);margin-top:.28em;padding-top:.28em}
 .todoGroup .groupToggle{min-width:0;gap:.56em}
+.todoGroup div.groupToggle{display:flex;align-items:center;padding-left:1.56em}
 .todoGroup .groupToggle .logo{margin-left:0}
 .todoGroup .groupToggle .projectCount{flex:none}
 .todoGroup .groupLine .ib[data-act=rowMore][aria-expanded=true]{background:#d2d9ff;color:#2936e6}

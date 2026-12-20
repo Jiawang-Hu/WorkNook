@@ -92,7 +92,7 @@ test('duplicate projects stay separate across status filters and project removal
   {id:'3',projectKey:'work',name:'整理',status:'done'}
  ]
  const {groups,counts}=ctx.todoGroups(rows,labels,'','','doing','status')
- assert.deepEqual(Array.from(groups,g=>g.id),['personal','work'])
+ assert.deepEqual(Array.from(groups,g=>g.id),['personal','work','api'])
  assert.notEqual(groups[0].title,groups[1].title)
  assert.equal(counts.done,1)
  assert.equal(counts[''],3)
@@ -101,6 +101,37 @@ test('duplicate projects stay separate across status filters and project removal
  ctx.detachTodos(projects[1])
  assert.deepEqual(rows.map(r=>r.projectKey),['','personal',''])
  assert.equal(ctx.todoGroups(rows,labels,'','','','status').groups.length,2)
+})
+
+test('project grouping keeps empty projects available for creating their first todo',()=>{
+ const {ctx,projects,library}=fixture()
+ const child={type:'project',id:'portal',name:'门户端',parentKey:'work',user:'公司'}
+ library.items.push(child)
+ const labels=ctx.todoProjectLabels([...projects,child])
+ const {groups,counts}=ctx.todoGroups([],labels,'','','','project')
+ assert.deepEqual(Array.from(groups,g=>g.id),['personal','work','api','portal'])
+ assert.deepEqual({...counts},{'':0,pending:0,doing:0,done:0})
+ const html=ctx.todoListGroup(groups[3],false,false)
+ assert.match(html,/博客 \/ 门户端/)
+ assert.match(html,/class="projectCount">0<\/span>/)
+ assert.match(html,/data-act="newProjectTodo"[^>]+data-id="portal"/)
+ assert.match(html,/data-act="rowMore"[^>]+data-id="portal"[^>]+data-menu="todoGroup"/)
+ assert.doesNotMatch(html,/data-act="toggleGroup"/)
+ const rows=[
+  {id:'api-1',projectKey:'api',name:'接口验收',status:'done'},
+  {id:'api-2',projectKey:'api',name:'接口文档',status:'doing'},
+  {id:'personal-1',projectKey:'personal',name:'任务甲',status:'done'},
+  {id:'personal-2',projectKey:'personal',name:'任务乙',status:'done'},
+  {id:'work-1',projectKey:'work',name:'接口部署',status:'pending'}
+ ]
+ const groupIds=(query,status='')=>Array.from(ctx.todoGroups(rows,labels,query,'',status,'project').groups,g=>g.id)
+ assert.deepEqual(groupIds(''),['personal','api','work','portal'])
+ assert.deepEqual(groupIds('','pending'),['work','personal','api','portal'])
+ assert.deepEqual(groupIds('接口'),['api','work'])
+ const filtered=ctx.todoGroups(rows,labels,'','api','pending','project').groups
+ assert.equal(filtered.length,1)
+ assert.equal(filtered[0].entries.length,0)
+ assert.match(ctx.todoListGroup(filtered[0],false,false),/data-menu="todoGroup"/)
 })
 
 test('project branches use stable keys and separate the file and jump actions',()=>{

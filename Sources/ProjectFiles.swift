@@ -4,7 +4,7 @@ import AppKit
 // the encrypted record for compatibility with previously linked originals.
 struct ProjectFiles {
     enum Failure: LocalizedError {
-        case unavailable, missing, clipboard, recursive, open, copying, overlap, alreadyStored, incomplete
+        case unavailable, missing, clipboard, recursive, open, copying, overlap, alreadyStored, incomplete, order
         var errorDescription: String? {
             switch self {
             case .unavailable: return "无法访问该条目的资料。"
@@ -16,6 +16,7 @@ struct ProjectFiles {
             case .overlap: return "请勿同时移动文件夹和其中的资料。"
             case .alreadyStored: return "该资料已在此文件夹中。"
             case .incomplete: return "移动未全部完成，请检查原位置和资料列表。已移入的文件仍保存在资料文件夹中。"
+            case .order: return "无法保存资料顺序。"
             }
         }
     }
@@ -23,7 +24,6 @@ struct ProjectFiles {
     let folder: URL
     let directory: ProjectDirectory
     let links: [[String:String]]
-    let isParent:Bool
     private let isTodo:Bool
     private let managedRoots:[URL]
 
@@ -81,12 +81,10 @@ struct ProjectFiles {
     init(library:String, project:String, root:URL, todoRoot:URL? = nil) throws {
         let projects = try Self.projects(in:Self.records(library))
         guard let row = projects.first(where:{ $0.id == project }) else { throw Failure.unavailable }
-        let parent = projects.contains { $0.parentKey == row.key }
-        try self.init(row:row,parent:parent,root:root,todoRoot:todoRoot)
+        try self.init(row:row,root:root,todoRoot:todoRoot)
     }
 
-    private init(row:Project,parent:Bool,root:URL,todoRoot:URL?) throws {
-        isParent = parent
+    private init(row:Project,root:URL,todoRoot:URL?) throws {
         isTodo = false
         managedRoots = [root,todoRoot].compactMap { $0 }
         directory = ProjectDirectory(root:root,key:row.folder,name:row.name)
@@ -97,7 +95,6 @@ struct ProjectFiles {
     // A task keeps its own folder even if moved to another project or unlinked.
     // Only create the folder on the first import, not while browsing the list.
     init(todo:UUID,root:URL,projectRoot:URL) {
-        isParent = false
         isTodo = true
         managedRoots = [root,projectRoot]
         directory = ProjectDirectory(root:root,key:todo,name:todo.uuidString)
@@ -110,16 +107,20 @@ struct ProjectFiles {
     static func tree(library:String,project:String,root:URL,todoRoot:URL) throws -> [String:ProjectFiles] {
         let db = try records(library)
         let rows = try projects(in:db)
-        guard let parent = rows.first(where:{ $0.id == project }),
-              (parent.parentKey ?? "").isEmpty else { throw Failure.unavailable }
-        let children = rows.filter { $0.parentKey == parent.key }
-        guard !children.isEmpty else { throw Failure.unavailable }
-        let branch = [parent] + children
-        let keys = Set(branch.map(\.key))
+        guard let parent = rows.first(where:{ $0.id == project }) else { throw Failure.unavailable }
+        let children = Dictionary(grouping:rows,by:\.parentKey)
+        var branch = [parent], keys = Set([parent.key])
+        var index = 0
+        while index < branch.count {
+            let key = branch[index].key
+            branch.append(contentsOf:(children[key] ?? []).filter { keys.insert($0.key).inserted })
+            index += 1
+        }
+        guard branch.count > 1 else { throw Failure.unavailable }
         let tasks = try todos(in:db)
         var result:[String:ProjectFiles] = [:]
         for row in branch {
-            result[row.id] = try? ProjectFiles(row:row,parent:row.id == project,root:root,todoRoot:todoRoot)
+            result[row.id] = try? ProjectFiles(row:row,root:root,todoRoot:todoRoot)
         }
         for (key,task) in tasks {
             guard let owner = task.projectKey, keys.contains(owner) else { continue }
@@ -195,6 +196,85 @@ struct ProjectFiles {
         return result
     }
 
+    private static let orderAttribute = "com.worknook.material-order"
+
+    private func storedOrder() throws -> [String] {
+        let size = getxattr(folder.path,Self.orderAttribute,nil,0,0,XATTR_NOFOLLOW)
+        if size == -1 && errno == ENOATTR { return [] }
+        guard size >= 0 else { throw Failure.unavailable }
+        var data = Data(count:size)
+        let count = data.withUnsafeMutableBytes {
+            getxattr(folder.path,Self.orderAttribute,$0.baseAddress,size,0,XATTR_NOFOLLOW)
+        }
+        guard count == size else { throw Failure.unavailable }
+        return (try? JSONDecoder().decode([String].self,from:data)) ?? []
+    }
+
+    private func saveOrder(_ ids:[String]) throws {
+        try checkFolder()
+        let data = try JSONEncoder().encode(ids)
+        let result = data.withUnsafeBytes {
+            setxattr(folder.path,Self.orderAttribute,$0.baseAddress,data.count,0,XATTR_NOFOLLOW)
+        }
+        guard result == 0 else { throw Failure.order }
+    }
+
+    func treeEntries() throws -> [Entry] {
+        let rows = try entries()
+        guard !rows.isEmpty else { return rows }
+        let ranks = try Dictionary(storedOrder().enumerated().map { ($0.element,$0.offset) },uniquingKeysWith:min)
+        let locale = Locale(identifier:"zh_CN")
+        return rows.sorted { first,second in
+            let a = ranks[first.id] ?? Int.max, b = ranks[second.id] ?? Int.max
+            if a != b { return a < b }
+            let name = first.name.compare(second.name,options:[.numeric,.caseInsensitive,.diacriticInsensitive],locale:locale)
+            return name == .orderedSame ? first.id < second.id : name == .orderedAscending
+        }
+    }
+
+    func placeInTree(_ id:String, from source:ProjectFiles, anchor:String?, after:Bool) throws {
+        let sameFolder = source.folder == folder
+        guard !sameFolder || (anchor != nil && anchor != id),
+              let entry = try source.selected([id]).first, !entry.linked else { throw Failure.unavailable }
+        let existing = try treeEntries().map(\.id)
+        var order = sameFolder ? existing.filter { $0 != id } : existing
+        let insertion = try insertionIndex(in:order,anchor:anchor,after:after)
+        if sameFolder {
+            _ = try entry.resolve()
+            order.insert(id,at:insertion)
+            if order != existing { try saveOrder(order) }
+            return
+        }
+
+        let previousSourceOrder = try source.storedOrder()
+        let sourceOrder = previousSourceOrder.filter { $0 != id }
+        try importItems([.init(url:try entry.resolve(),move:true)]) { urls in
+            guard let url = urls.first else { throw Failure.missing }
+            order.insert("copy-" + url.lastPathComponent,at:insertion)
+            if sourceOrder != previousSourceOrder { try source.saveOrder(sourceOrder) }
+            do { try saveOrder(order) }
+            catch {
+                if sourceOrder != previousSourceOrder { try? source.saveOrder(previousSourceOrder) }
+                throw error
+            }
+        }
+    }
+
+    func importInTree(_ items:[Import], anchor:String?, after:Bool) throws {
+        var order = try treeEntries().map(\.id)
+        let insertion = try insertionIndex(in:order,anchor:anchor,after:after)
+        try importItems(items) { urls in
+            order.insert(contentsOf:urls.map { "copy-" + $0.lastPathComponent },at:insertion)
+            try saveOrder(order)
+        }
+    }
+
+    private func insertionIndex(in order:[String], anchor:String?, after:Bool) throws -> Int {
+        guard let anchor else { return order.count }
+        guard let index = order.firstIndex(of:anchor) else { throw Failure.unavailable }
+        return index + (after ? 1 : 0)
+    }
+
     struct Import {
         let url:URL
         let move:Bool
@@ -237,7 +317,7 @@ struct ProjectFiles {
         return target
     }
 
-    func importItems(_ items:[Import]) throws {
+    func importItems(_ items:[Import], finish:([URL]) throws -> Void = { _ in }) throws {
         guard !items.isEmpty, items.allSatisfy({ $0.url.isFileURL }) else { throw Failure.clipboard }
         if isTodo && !FileManager.default.fileExists(atPath:folder.path) {
             guard try directory.ensure() == folder else { throw Failure.unavailable }
@@ -283,6 +363,7 @@ struct ProjectFiles {
                 try fm.moveItem(at:source,to:target)
                 published.append((source,target))
             }
+            try finish(published.map { $0.target })
         } catch {
             var incomplete = false
             for item in published.reversed() {
