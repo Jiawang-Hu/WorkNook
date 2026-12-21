@@ -2,8 +2,10 @@ import Foundation
 
 // swiftc Sources/UpdateReminder.swift Sources/UpdateInstall.swift KeyService/Protocol.swift Tests/UpdateCheck.swift -o .build/update-check-test
 private final class ReleaseResponse: URLProtocol {
+    typealias Page = (status: Int, body: String, link: String?)
+    static let endpoint = "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases?per_page=100&page="
     // Tests change the fixture between completed requests.
-    nonisolated(unsafe) static var fixture: (status: Int, body: String)?
+    nonisolated(unsafe) static var pages: [Page] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -11,13 +13,17 @@ private final class ReleaseResponse: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
-        precondition(url.absoluteString == "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases/latest")
+        precondition(url.absoluteString.hasPrefix(Self.endpoint))
+        let page = Int(url.absoluteString.dropFirst(Self.endpoint.count))!
+        precondition(page > 0)
         precondition(request.value(forHTTPHeaderField: "Accept") == "application/vnd.github+json")
-        guard let fixture = Self.fixture else {
+        guard !Self.pages.isEmpty else {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
         }
-        let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: nil, headerFields: nil)!
+        let fixture = Self.pages[page - 1]
+        let response = HTTPURLResponse(url: url, statusCode: fixture.status, httpVersion: nil,
+                                       headerFields: fixture.link.map { ["Link": $0] })!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(fixture.body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -33,54 +39,75 @@ struct UpdateCheckTests {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         let digest = String(repeating: "a", count: 64)
-        let asset = """
-            {"name":"WorkNook-1.17.10-macos-arm64.zip","state":"uploaded","size":123,
-             "digest":"sha256:\(digest)","browser_download_url":"https://example.invalid/"}
+        func asset(_ name: String) -> String {
             """
+            {"name":"\(name)","state":"uploaded","size":123,"digest":"sha256:\(digest)",
+             "browser_download_url":"https://example.invalid/"}
+            """
+        }
+        func release(_ tag: String, assets: [String], draft: Bool = false, prerelease: Bool = false) -> String {
+            """
+            {"tag_name":"\(tag)","draft":\(draft),"prerelease":\(prerelease),"assets":[\(assets.joined(separator: ","))]}
+            """
+        }
+        func page(_ releases: [String], link: String? = nil) -> ReleaseResponse.Page {
+            (200, "[\(releases.joined(separator: ","))]", link)
+        }
+        let macAsset = asset("WorkNook-1.17.10-macos-arm64.zip")
+        let mac = release("v1.17.10", assets: [macAsset, asset("WorkNook-1.17.10-windows-x64.exe")])
+        let windows = release("v2.0.0", assets: [asset("WorkNook-2.0.0-windows-x64.exe")])
+        let windowsTag = release("windows-v2.1.0", assets: [asset("WorkNook-2.1.0-windows-x64.exe")])
+        let olderMac = release("v1.17.9", assets: [asset("WorkNook-1.17.9-macos-arm64.zip")])
+        let nextPage = "<\(ReleaseResponse.endpoint)2>; rel=\"next\", <\(ReleaseResponse.endpoint)2>; rel=\"last\""
+        let previousPage = "<\(ReleaseResponse.endpoint)1>; rel=\"prev\""
 
-        for (tag, draft, prerelease, newer) in [
-            ("v1.17.10", false, false, true),
-            ("v1.17.9", false, false, false),
-            ("v1.16.99", false, false, false),
-            ("v1.18.0", true, false, false),
-            ("v2.0.0-beta.1", false, true, false)
+        for pages in [
+            [page([windows, windowsTag, mac])],
+            [page([windows, windowsTag], link: nextPage), page([mac], link: previousPage)],
+            [page([release("v1.17.2", assets: [asset("WorkNook-1.17.2-macos-arm64.zip")])], link: nextPage),
+             page([mac], link: previousPage)]
         ] {
-            ReleaseResponse.fixture = (200, """
-                {"tag_name":"\(tag)","draft":\(draft),"prerelease":\(prerelease),"assets":[\(asset)]}
-                """)
-            let update = try await WorkNookRelease.newer(than: installed, using: session)
-            precondition((update != nil) == newer, "Unexpected result for \(tag)")
-            if let update {
-                precondition(update.version.description == "1.17.10")
-                precondition(update.download.absoluteString == "https://github.com/Jiawang-Hu/WorkNook/releases/download/\(tag)/WorkNook-1.17.10-macos-arm64.zip")
-                precondition(update.size == 123 && update.sha256 == digest)
-            }
+            ReleaseResponse.pages = pages
+            let update = try await WorkNookRelease.newer(than: WorkNookVersion("1.17.1")!, using: session)
+            precondition(update?.version.description == "1.17.10")
+            precondition(update?.download.absoluteString == "https://github.com/Jiawang-Hu/WorkNook/releases/download/v1.17.10/WorkNook-1.17.10-macos-arm64.zip")
+            precondition(update?.size == 123 && update?.sha256 == digest)
         }
 
-        for fixture in [
-            (200, #"{"tag_name":"../2.0.0","draft":false,"prerelease":false,"assets":[]}"#),
-            (200, "{}"),
-            (403, "{}"),
-            nil
+        let nonUpdates = [windows, windowsTag, olderMac,
+                          release("v1.18.0", assets: [asset("WorkNook-1.18.0-macos-arm64.zip")], draft: true),
+                          release("v1.19.0", assets: [asset("WorkNook-1.19.0-macos-arm64.zip")], prerelease: true),
+                          release("../2.0.0", assets: [asset("WorkNook-2.0.0-macos-arm64.zip")]),
+                          release("v1.20.0", assets: [asset("WorkNook-1.20.0-macos-arm64.dmg")])]
+        ReleaseResponse.pages = [page(nonUpdates)]
+        let upToDate = try await WorkNookRelease.newer(than: installed, using: session)
+        precondition(upToDate == nil)
+
+        for pages: [ReleaseResponse.Page] in [
+            [(200, "{}", nil)],
+            [(403, "{}", nil)],
+            [],
+            [page([mac], link: nextPage), (500, "{}", nil)]
         ] {
-            ReleaseResponse.fixture = fixture
+            ReleaseResponse.pages = pages
             do {
                 _ = try await WorkNookRelease.newer(than: installed, using: session)
                 preconditionFailure("Invalid or unavailable release feed was accepted")
             } catch {}
         }
 
-        for assets in ["", asset.replacingOccurrences(of: digest, with: "invalid"),
-                       asset.replacingOccurrences(of: "\"uploaded\"", with: "\"new\""),
-                       asset.replacingOccurrences(of: ":123", with: ":999999999")] {
-            ReleaseResponse.fixture = (200, """
-                {"tag_name":"v1.17.10","draft":false,"prerelease":false,"assets":[\(assets)]}
-                """)
+        for invalidAsset in [macAsset.replacingOccurrences(of: digest, with: "invalid"),
+                             macAsset.replacingOccurrences(of: "\"uploaded\"", with: "\"new\""),
+                             macAsset.replacingOccurrences(of: ":123", with: ":999999999")] {
+            let invalid = release("v1.17.10", assets: [invalidAsset])
+            ReleaseResponse.pages = [page([invalid, olderMac])]
+            let fallback = try await WorkNookRelease.newer(than: WorkNookVersion("1.17.8")!, using: session)
+            precondition(fallback?.version.description == "1.17.9")
             do {
                 _ = try await WorkNookRelease.newer(than: installed, using: session)
                 preconditionFailure("An invalid update package was accepted")
             } catch WorkNookRelease.Failure.missingPackage {}
         }
-        print("PASS: version ordering, trusted download URL, stable releases, package metadata and offline checks")
+        print("PASS: macOS release selection, pagination, trusted download URL, package metadata and offline checks")
     }
 }

@@ -21,7 +21,7 @@ struct WorkNookVersion: Comparable, CustomStringConvertible {
 }
 
 struct WorkNookRelease {
-    private static let endpoint = URL(string: "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases/latest")!
+    private static let endpoint = URL(string: "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases")!
     private static let downloads = URL(string: "https://github.com/Jiawang-Hu/WorkNook/releases/download/")!
     let version: WorkNookVersion
     let download: URL
@@ -40,6 +40,17 @@ struct WorkNookRelease {
             let state: String
             let size: Int64
             let digest: String?
+
+            var uploadedSHA256: String? {
+                guard state == "uploaded", (1...(128 * 1024 * 1024)).contains(size),
+                      let digest, digest.hasPrefix("sha256:") else { return nil }
+                let sha256 = String(digest.dropFirst("sha256:".count)).lowercased()
+                guard sha256.utf8.count == 64,
+                      sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                    return nil
+                }
+                return sha256
+            }
         }
 
         let tag_name: String
@@ -49,28 +60,44 @@ struct WorkNookRelease {
     }
 
     static func newer(than installed: WorkNookVersion, using session: URLSession) async throws -> Self? {
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("WorkNook", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == endpoint else {
-            throw URLError(.badServerResponse)
+        var latest: Self?
+        var hasInvalidPackage = false
+        var page = 1
+        while true {
+            let url = endpoint.appending(queryItems: [
+                URLQueryItem(name: "per_page", value: "100"),
+                URLQueryItem(name: "page", value: String(page))
+            ])
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("WorkNook", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url else {
+                throw URLError(.badServerResponse)
+            }
+
+            // Compare versions across pages because GitHub's listing need not be in version order.
+            let releases = try JSONDecoder().decode([Metadata].self, from: data)
+            for release in releases {
+                guard !release.draft, !release.prerelease,
+                      let version = WorkNookVersion(release.tag_name), version > installed,
+                      latest.map({ version > $0.version }) ?? true else { continue }
+                let name = "WorkNook-\(version)-macos-arm64.zip"
+                guard let asset = release.assets.first(where: { $0.name == name }) else { continue }
+                guard let sha256 = asset.uploadedSHA256 else {
+                    hasInvalidPackage = true
+                    continue
+                }
+                let download = downloads.appendingPathComponent(release.tag_name).appendingPathComponent(name)
+                latest = Self(version: version, download: download, size: asset.size, sha256: sha256)
+            }
+
+            guard http.value(forHTTPHeaderField: "Link")?.contains("rel=\"next\"") == true else { break }
+            page += 1
         }
-        let release = try JSONDecoder().decode(Metadata.self, from: data)
-        guard !release.draft, !release.prerelease else { return nil }
-        guard let version = WorkNookVersion(release.tag_name) else { throw URLError(.cannotParseResponse) }
-        guard version > installed else { return nil }
-        let name = "WorkNook-\(version)-macos-arm64.zip"
-        guard let asset = release.assets.first(where: { $0.name == name && $0.state == "uploaded" }),
-              (1...(128 * 1024 * 1024)).contains(asset.size),
-              let digest = asset.digest, digest.hasPrefix("sha256:") else { throw Failure.missingPackage }
-        let sha256 = String(digest.dropFirst("sha256:".count)).lowercased()
-        guard sha256.utf8.count == 64,
-              sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-            throw Failure.missingPackage
-        }
-        let url = downloads.appendingPathComponent(release.tag_name).appendingPathComponent(name)
-        return Self(version: version, download: url, size: asset.size, sha256: sha256)
+        if let latest { return latest }
+        if hasInvalidPackage { throw Failure.missingPackage }
+        return nil
     }
 }
 
