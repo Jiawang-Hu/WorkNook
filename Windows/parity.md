@@ -6,7 +6,7 @@
 
 | macOS 文件 | Windows 对应实现 | 对照结论 |
 | --- | --- | --- |
-| `Sources/MailIdentity.swift` | `policy.cjs`, `browser.cjs`, `UI/app.js` | 同一标签页登录后确认完整地址，换号时清除旧密码。Windows 增加 QQ 和 Gmail 账号栏、Microsoft 365 官方收件箱跳转域名、Apple 的 iCloud Mail 会话及同源自定义 HTTPS 邮箱账号识别。微软生成的内部标识跳过账号识别。 |
+| `Sources/MailIdentity.swift` | `policy.cjs`, `browser.cjs`, `UI/app.js` | 同一标签页确认登录完成后，按用户本次提交的账号更新。换号时清除旧密码。Windows 也支持 iCloud Mail 和部分自定义 HTTPS 邮箱的会话确认。 |
 | `Sources/MailLocation.swift` | `policy.cjs`, `browser.cjs` | 恢复受认可的收件箱位置，失败后使用入口；额外标签和主标签的保存位置按实际选中页回退。 |
 | `Sources/LoginDestination.swift` | `policy.cjs` | 校验 HTTPS 来源、服务商、端口及嵌入框来源，填充时重新检查。网站账号按共享界面当前流程在外部浏览器打开。 |
 | `Sources/LoginSuggestions.swift` | `browser.cjs`, `mail-preload.js`, `suggestion.html`, `suggestion.cjs` | 紧贴输入框的无激活建议窗口、键盘和鼠标选择、旧邮箱添加并保存填充、管理账号密码。 |
@@ -42,7 +42,7 @@
 | `Sources/WorkspaceWindow.swift` | `main.cjs`, `browser.cjs`, `renderer.js` | 原生窗口、关闭后托盘保留、重开、快捷键、网页和本地视图焦点、建议菜单不抢占输入焦点。 |
 | `Sources/main.swift` | `main.cjs`, `browser.cjs`, `materials.cjs`, `authenticator.cjs`, `connections.cjs` | 逐项核对共享界面所有原生请求及事件，补齐二维码、资料、登录填充、网页调度、切换、清理和退出保存；Windows 使用 Electron IPC。 |
 | `Sources/UpdateReminder.swift` | `main.cjs` | 自动与手动版本检查、前台提醒、稍后忽略、失败后重试；识别 Windows 更新包状态。 |
-| `Sources/UpdateInstall.swift` | `main.cjs`, `update.cjs`, `UpdateInstaller.cs`, `update-progress.html`, `build.mjs` | 发行资源摘要校验、签名发布目录验证、安全解压、进度与取消、等待资料操作完成、替换安装及重启、失败恢复。实际发行需要已有 Windows 签名证书和带 SHA256 摘要的 Windows ZIP，当前本地构建未签名。 |
+| `Sources/UpdateInstall.swift` | `main.cjs`, `update.cjs`, `UpdateInstaller.cs`, `update-progress.html`, `build.mjs` | 发行资源 SHA256 摘要校验、安全解压、解压文件复查、进度与取消、等待资料操作完成、替换安装及重启、失败恢复。Windows 发布 ZIP 支持可选代码签名。 |
 | `Icon.swift`, `Info.plist`, `KeyService/Info.plist`, `build.sh` | `prepare.mjs`, `build.mjs`, `package.json` | 复用品牌图标生成 ICO、打包 Chromium、原生辅助程序及本地资源。Windows 支持配置已有签名证书的 EXE 和 SHA256 文件目录，采用 EXE/ZIP 格式。 |
 
 ## 验证边界

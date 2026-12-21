@@ -559,6 +559,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         if let page = current {
             let view = page.view
             current = nil
+            page.mailSignIn?.cancel()
             window.hidePage(view)
             page.hiddenSince = ProcessInfo.processInfo.systemUptime
             if page.kind == .preview {
@@ -586,7 +587,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 }
             }
         }
-        var lastAccount:String?
+        if box.mailSignIn != nil {
+            box.view.onMailLoginInput = { [weak self, weak box] value in
+                guard let self, let box, self.current === box, box.failure.isEmpty else { return }
+                box.mailSignIn?.begin(value)
+            }
+        }
         var lastURL:URL?
         var lastTitle:String?
         var lastHost:String?
@@ -609,24 +615,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 }
             }
             let origin = box.loginOrigin
-            if origin != nil {
-                lastAccount = nil
-                if box === self.current, box.view.mailDocumentReady { box.mailSignIn?.begin() }
-            } else if !box.view.loading, let host = box.view.address?.host,
-                      host != box.home.host && !(box.home.host == "mail.qq.com" && host == "wx.mail.qq.com") {
-                box.mailSignIn?.cancel()
-            }
-            if box.kind == .mail, origin == nil, error.isEmpty,
-               let title = box.view.mailIdentityTitle,
-               let account = MailIdentity.account(home:box.home,url:box.view.address,title:title),
-               account != lastAccount {
-                lastAccount = account
-                var identity:[String:Any] = ["id":id,"account":account]
-                if profile.browser === box, box.mailSignIn?.finish(account:account) == true {
-                    identity["tab"] = box.tab
-                    identity["signedIn"] = true
-                }
-                self.send("mailIdentity",identity)
+            if box === self.current, profile.browser === box, error.isEmpty,
+               box.view.mailDocumentPublished, MailIdentity.loginComplete(home:box.home,url:box.view.address),
+               let value = box.mailSignIn?.finish() {
+                self.send("mailIdentity",["id":id,"tab":box.tab,"home":box.home.absoluteString,
+                                          "loginInput":value,"signedIn":true])
             }
             guard box === self.current else { return }
             if !error.isEmpty { self.dismissSuggestions() }
@@ -926,8 +919,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 }
             case "home":
                 if let current, current.id == UUID(uuidString:value) { current.navigate(current.home) }
-            case "back": current?.view.previousPage()
-            case "forward": current?.view.nextPage()
+            case "back":
+                current?.mailSignIn?.cancel()
+                current?.view.previousPage()
+            case "forward":
+                current?.mailSignIn?.cancel()
+                current?.view.nextPage()
             case "refresh": current?.refresh()
             case "hide":
                 if data["details"] as? Bool == true, current?.kind == .mail,

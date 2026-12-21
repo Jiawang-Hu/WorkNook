@@ -551,6 +551,10 @@ test('same identity keeps its password and unverified sign-in notifications cann
  assert.equal(model.current().pass,'old secret')
  assert.equal(model.current().user,'before@gmail.com')
  assert.equal(events.length,0)
+ await finish({loginInput:'Before@Gmail.com'})
+ assert.equal(model.current().user,'Before@Gmail.com')
+ assert.equal(model.current().pass,'old secret')
+ assert.equal(events.length,1)
 })
 
 test('confirmed Outlook login keeps the submitted spelling in the list, details and primary tab',async()=>{

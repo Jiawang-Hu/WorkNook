@@ -1903,6 +1903,27 @@ extension App {
             func enterFixture(_ selector:String,_ value:String) async throws {
                 guard let web = current?.view.subviews.first as? WKWebView,
                       web.url?.absoluteString.hasPrefix(testOrigin+"/signin") == true else { throw VaultFailure.invalid }
+                if selector == "input[type=email]" {
+                    guard let view = current?.view, window.isKeyWindow else { throw VaultFailure.invalid }
+                    view.focusPage()
+                    _ = try await web.evaluateJavaScript("document.querySelector('input[type=email]').focus()")
+                    dismissSuggestions()
+                    func sendKey(_ key:String, code:UInt16) {
+                        for type in [NSEvent.EventType.keyDown,.keyUp] {
+                            NSApp.sendEvent(NSEvent.keyEvent(with:type,location:.zero,modifierFlags:[],
+                                timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                                context:nil,characters:key,charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!)
+                        }
+                    }
+                    for character in value { sendKey(String(character),code:0) }
+                    for _ in 0..<100 {
+                        if try await web.evaluateJavaScript("document.querySelector('input[type=email]').value") as? String == value { break }
+                        try await Task.sleep(for:.milliseconds(20))
+                    }
+                    sendKey("\r",code:36)
+                    try await Task.sleep(for:.milliseconds(150))
+                    return
+                }
                 let _:Any? = try await withCheckedThrowingContinuation { continuation in
                     web.callAsyncJavaScript("""
                         const field=document.querySelector(selector)
@@ -1918,7 +1939,7 @@ extension App {
                 """)
             try await expect("signed out")
             visit("inbox")
-            try await expect("Inbox - other@example.com - Gmail")
+            try await expect("Inbox - site-alias@example.com - Gmail")
             visit("signin")
             try await expect("sign in")
             try await enterFixture("input[type=email]","other@example.com")
@@ -1936,18 +1957,18 @@ extension App {
             let start = CACurrentMediaTime()
             visit("inbox?slow")
             for _ in 0..<300 {
-                if inbox.pageTitle == "Inbox - other@example.com - Gmail" { break }
+                if inbox.pageTitle == "Inbox - site-alias@example.com - Gmail" { break }
                 try await Task.sleep(for:.milliseconds(10))
             }
-            guard inbox.pageTitle == "Inbox - other@example.com - Gmail", inbox.loading else {
+            guard inbox.pageTitle == "Inbox - site-alias@example.com - Gmail", inbox.loading else {
                 print("Expected the inbox title while the image was loading")
                 throw VaultFailure.invalid
             }
             let titled = CACurrentMediaTime()
             try await runUI("""
                 await run('details')
-                for(let i=0;i<1200&&(busy||$('.selected b').textContent!=='other');i++)await new Promise(r=>setTimeout(r,10))
-                if(current().user!=='other@example.com'||current().pass||$('.selected b').textContent!=='other'||
+                for(let i=0;i<1200&&(busy||$('.selected b').textContent!=='other@example.com');i++)await new Promise(r=>setTimeout(r,10))
+                if(current().user!=='other@example.com'||current().pass||$('.selected b').textContent!=='other@example.com'||
                    !$('.mailDetail').textContent.includes('other@example.com'))throw Error('inbox identity missing')
                 """)
             let synced = CACurrentMediaTime()
@@ -1967,10 +1988,10 @@ extension App {
             try await enterFixture("input[type=password]","mock-test")
             try await runUI("if(current().user!=='placeholder@example.com')throw Error('login still pending')")
             visit("inbox")
-            try await expect("Inbox - other@example.com - Gmail")
+            try await expect("Inbox - site-alias@example.com - Gmail")
             try await runUI("""
                 for(let i=0;i<50&&(busy||current().user!=='other@example.com');i++)await new Promise(r=>setTimeout(r,30))
-                if(current().user!=='other@example.com'||$('.selected b').textContent!=='other'||current().pass)throw Error('combined login identity')
+                if(current().user!=='other@example.com'||$('.selected b').textContent!=='other@example.com'||current().pass)throw Error('combined login identity')
                 const [saved,other]=JSON.parse(await native('load')).items
                 if(saved.id!==webID||saved.user!=='other@example.com'||saved.pass||other.pass||
                    loginSummary().user!==saved.user||loginSummary().saved)throw Error('mail sync failed')
@@ -2325,14 +2346,13 @@ extension App {
         precondition(!MailIdentity.supportsSignIn(site))
         precondition(!MailIdentity.supportsSignIn(URL(string:"https://mail.google.com.example.org/")!))
         let login = MailSignIn(), other = MailSignIn()
-        login.begin()
-        precondition(!other.finish(account:"new@gmail.com"))
-        precondition(!login.finish(account:"Alex Chen"))
-        precondition(login.finish(account:"new@gmail.com"))
-        precondition(!login.finish(account:"new@gmail.com"))
-        login.begin()
+        login.begin("User.Alias@example.com")
+        precondition(other.finish() == nil)
+        precondition(login.finish() == "User.Alias@example.com")
+        precondition(login.finish() == nil)
+        login.begin("new@gmail.com")
         login.cancel()
-        precondition(!login.finish(account:"new@gmail.com"))
+        precondition(login.finish() == nil)
         precondition(LoginDestination.origin(home:gmail,page:URL(string:"https://accounts.google.com/signin")) != nil)
         for raw in ["https://accounts.google.com.evil.example/", "http://accounts.google.com/", "https://accounts.google.com:444/", "https://login.live.com/", "https://accounts.google.com@evil.example/"] {
             precondition(LoginDestination.origin(home:gmail,page:URL(string:raw)) == nil)
@@ -2342,16 +2362,12 @@ extension App {
         precondition(!LoginDestination.frameOrigins(for:"https://accounts.google.com").contains("https://graph.qq.com"))
         precondition(LoginDestination.origin(home:qq,page:URL(string:"https://graph.qq.com/connect/")) == nil)
         precondition(LoginDestination.origin(home:qq,page:URL(string:"https://mail.qq.com/inbox")) == nil)
-        precondition(MailIdentity.account(home:qq,url:URL(string:"https://wx.mail.qq.com/home/index"),title:"123456@qq.com - QQ邮箱") == "123456@qq.com")
-        let title = "收件箱 (3) - test.box+work@gmail.com - Gmail"
-        precondition(MailIdentity.account(home:gmail,url:inbox,title:title) == "test.box+work@gmail.com")
-        precondition(MailIdentity.account(home:gmail,url:inbox,title:"someone@example.com - Gmail") == nil)
-        precondition(MailIdentity.account(home:gmail,url:outlook,title:title) == nil)
-        precondition(MailIdentity.account(home:gmail,url:gmail,title:title) == nil)
-        precondition(MailIdentity.account(home:outlook,url:outlook,title:"邮件 - 王小明 - Outlook") == "王小明")
-        precondition(MailIdentity.account(home:outlook,url:outlook,title:"Mail - name@outlook.com - Outlook") == "name@outlook.com")
-        precondition(MailIdentity.account(home:outlook,url:outlook,title:"Re: message - subject - Outlook") == nil)
-        precondition(MailIdentity.account(home:outlook,url:OutlookEntry.signIn,title:"Outlook") == nil)
+        precondition(MailIdentity.loginComplete(home:qq,url:URL(string:"https://wx.mail.qq.com/home/index")))
+        precondition(MailIdentity.loginComplete(home:gmail,url:inbox))
+        precondition(!MailIdentity.loginComplete(home:gmail,url:outlook))
+        precondition(!MailIdentity.loginComplete(home:gmail,url:gmail))
+        precondition(MailIdentity.loginComplete(home:outlook,url:outlook))
+        precondition(!MailIdentity.loginComplete(home:outlook,url:OutlookEntry.signIn))
     }
 
     private func checkLocations() {

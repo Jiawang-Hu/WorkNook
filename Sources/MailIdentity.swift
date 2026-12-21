@@ -1,7 +1,5 @@
 import Foundation
 
-// Only use the account slot in a known webmail title. Never forward the
-// full title (which may include a subject or search terms) to the workspace.
 enum MailIdentity {
     static func supportsSignIn(_ home:URL) -> Bool {
         #if TESTING
@@ -11,53 +9,48 @@ enum MailIdentity {
                 "https://outlook.office.com/mail/","https://mail.qq.com/"].contains(home.absoluteString)
     }
 
-    static func account(home:URL, url:URL?, title:String?) -> String? {
+    static func loginComplete(home:URL, url:URL?) -> Bool {
+        guard let url else { return false }
         #if TESTING
-        if mailSyncTest, home.absoluteString == testOrigin + "/", let url,
-           [testOrigin + "/inbox",testOrigin + "/inbox?slow"].contains(url.absoluteString) {
-            return account(home:URL(string:"https://mail.google.com/")!,
-                           url:URL(string:"https://mail.google.com/mail/u/0/#inbox"),title:title)
+        if mailSyncTest, home.absoluteString == testOrigin + "/" {
+            return [testOrigin + "/inbox",testOrigin + "/inbox?slow"].contains(url.absoluteString)
         }
         #endif
-        guard let url, home.scheme == "https", url.scheme == home.scheme,
-              (url.host == home.host || (home.host == "mail.qq.com" && url.host == "wx.mail.qq.com")),
-              home.port == nil, url.port == nil, url.user == nil, url.password == nil,
-              let title, title.utf8.count < 2048 else { return nil }
-        let parts = title.components(separatedBy:" - ").map { $0.trimmingCharacters(in:.whitespaces) }
-        guard parts.count >= 3 || (home.host == "mail.qq.com" && parts.count == 2) else { return nil }
-        let value = parts[parts.count-2]
-        guard !value.isEmpty, value.count <= 240 else { return nil }
-        let email = value.range(of:#"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$"#,options:.regularExpression) != nil
-        switch home.host {
-        case "mail.google.com":
-            guard url.path.range(of:#"^/mail/u/[0-9]+/?$"#,options:.regularExpression) != nil,
-                  parts.last == "Gmail", email else { return nil }
-        case "outlook.live.com","outlook.office.com":
-            guard url.path == "/mail" || url.path.hasPrefix("/mail/"), parts.last == "Outlook" else { return nil }
-            // Outlook often uses the account holder's display name instead of an address.
-            if !email {
-                guard parts.count == 3, ["Mail","邮件","郵件","Inbox","收件箱","收件匣"].contains(parts[0]),
-                      value.range(of:#"^[\p{L}\p{M}\p{N} .’'·_-]{1,64}$"#,options:.regularExpression) != nil else { return nil }
-            }
-        case "mail.qq.com":
-            guard parts.last == "QQ邮箱" || parts.last == "QQ 邮箱",
-                  email, value.lowercased().hasSuffix("@qq.com") else { return nil }
-        default: return nil
+        guard supportsSignIn(home), url.scheme == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443 else { return false }
+        switch (home.host,url.host) {
+        case ("mail.google.com","mail.google.com"):
+            return url.path.range(of:#"^/mail/u/[0-9]+/?$"#,options:.regularExpression) != nil
+        case ("outlook.live.com","outlook.live.com"),
+             ("outlook.office.com","outlook.office.com"),
+             ("outlook.office.com","outlook.office365.com"),
+             ("outlook.office.com","outlook.cloud.microsoft"):
+            return (url.path == "/mail" || url.path.hasPrefix("/mail/")) &&
+                !(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.contains { $0.name == "prompt" } ?? false)
+        case ("mail.qq.com","mail.qq.com"):
+            return url.path == "/cgi-bin/frame_html"
+        case ("mail.qq.com","wx.mail.qq.com"):
+            return ["/cgi-bin/frame_html","/home","/home/index"].contains(url.path)
+        default: return false
         }
-        return value
     }
 }
 
-// Only a foreground login in this tab can promote a title to a saved address.
 @MainActor
 final class MailSignIn {
-    private var deadline:TimeInterval = 0
+    private var input:(value:String, expires:TimeInterval)?
 
-    func begin() { deadline = ProcessInfo.processInfo.systemUptime + 900 }
-    func cancel() { deadline = 0 }
-    func finish(account:String) -> Bool {
-        guard account.contains("@"), deadline > ProcessInfo.processInfo.systemUptime else { return false }
-        cancel()
-        return true
+    func begin(_ value:String) {
+        guard !value.isEmpty, value.utf16.count <= 240,
+              value.rangeOfCharacter(from:CharacterSet.whitespacesAndNewlines.union(.controlCharacters)) == nil else { return }
+        input = (value,ProcessInfo.processInfo.systemUptime + 900)
+    }
+
+    func cancel() { input = nil }
+
+    func finish() -> String? {
+        defer { cancel() }
+        guard let input, input.expires > ProcessInfo.processInfo.systemUptime else { return nil }
+        return input.value
     }
 }

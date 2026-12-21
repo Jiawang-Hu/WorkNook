@@ -14,14 +14,17 @@ private final class PageEdits:NSObject,WKScriptMessageHandler {
     }
 }
 
-// Only the isolated login script can report focus. No credentials or field
-// values travel through this handler, and it has no workspace commands.
+// Only the isolated login scripts can report focus or a submitted identifier.
 private final class LoginFrameFocus:NSObject,WKScriptMessageHandler {
     weak var owner:BrowserView?
     func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
-        guard let owner, let origin = message.body as? String else { return }
+        guard let owner, let value = message.body as? String else { return }
         let frame = message.frameInfo
-        owner.loginFocus(origin) { [weak page = message.webView] script,done in
+        if message.name == "mailLoginInput" {
+            owner.mailLoginInput(value,frame:frame)
+            return
+        }
+        owner.loginFocus(value) { [weak page = message.webView] script,done in
             guard let page else { done(nil); return }
             page.evaluateJavaScript(script,in:frame,in:.defaultClient) { result in done(try? result.get()) }
         }
@@ -59,6 +62,16 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
     var focusedFrame:(origin:String,execute:FrameExecutor)?
     enum FocusChange { case focus, blur, ready }
     var onLoginFocus:((FocusChange)->Void)?
+    var onMailLoginInput:((String)->Void)?
+    fileprivate func mailLoginInput(_ value:String, frame:WKFrameInfo) {
+        guard kind == .mail, !closed, canShow, window?.isKeyWindow == true, window?.attachedSheet == nil,
+              let page = committedMailURL, let frameURL = frame.request.url,
+              let parent = LoginDestination.origin(home:home,page:page),
+              let recipient = LoginDestination.accountOrigin(home:frameURL,page:frameURL),
+              LoginDestination.frameOrigins(for:parent).contains(recipient),
+              !frame.isMainFrame || recipient == parent else { return }
+        onMailLoginInput?(value)
+    }
     func loginFocus(_ signal:String, execute:@escaping FrameExecutor) {
         guard !closed else { return }
         if signal == "qqMode" {
@@ -143,10 +156,7 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
         return committedMailURL.scheme == address.scheme && committedMailURL.host == address.host &&
             committedMailURL.port == address.port
     }
-    var mailIdentityTitle:String? {
-        guard mailDocumentReady, receivedMailTitle || !loading else { return nil }
-        return pageTitle
-    }
+    var mailDocumentPublished:Bool { mailDocumentReady && (receivedMailTitle || !loading) }
     var progress:Double { web?.estimatedProgress ?? 1 }
     var backAvailable:Bool { web?.canGoBack ?? false }
     var forwardAvailable:Bool { web?.canGoForward ?? false }
@@ -305,6 +315,12 @@ final class BrowserView:NSView, BrowserSurface, WKNavigationDelegate, WKUIDelega
             }
             let focus = Self.focusScript + report
             controller.addUserScript(WKUserScript(source:focus,injectionTime:.atDocumentStart,forMainFrameOnly:false,in:.defaultClient))
+            if kind == .mail && MailIdentity.supportsSignIn(home) {
+                controller.add(observer,contentWorld:.defaultClient,name:"mailLoginInput")
+                let capture = Self.script("mail-login-input")
+                let script = "(\(capture))(\(Self.fields),s=>webkit.messageHandlers.mailLoginInput.postMessage(s))"
+                controller.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:false,in:.defaultClient))
+            }
         }
         if kind == .mail {
             controller.addUserScript(WKUserScript(source:Self.passkeys,injectionTime:.atDocumentStart,forMainFrameOnly:false))

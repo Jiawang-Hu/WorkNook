@@ -51,6 +51,13 @@ test('restore only recognized inbox positions and addresses',()=>{
   assert.equal(locationFor(home,page),page)
   for (const raw of [home+'mail/u/0/?token=abc#inbox',home+'mail/u/0/#search/term','https://evil.test/inbox']) assert.equal(locationFor(home,raw),undefined)
   assert.equal(mailboxLoginComplete(home,page),true)
+  assert.equal(mailboxProvider(home,home+'mail/?authuser=1#inbox'),'gmail')
+  assert.equal(mailboxLoginComplete(home,home+'mail/?authuser=1#inbox'),false)
+  for (const raw of [home+'mail/',home+'mail/?authuser=1',home+'mail/#login',
+      home+'mail/login#inbox','https://mail.google.com.evil.test/mail/#inbox',
+      'https://mail.google.com:9443/mail/#inbox','http://mail.google.com/mail/#inbox']) {
+    assert.equal(mailboxLoginComplete(home,raw),false,raw)
+  }
   assert.equal(mailboxLoginComplete(home,'https://other.test/mail/u/0/'),false)
   const outlook='https://outlook.live.com/mail/'
   assert.equal(mailboxLoginComplete(outlook,outlook),true)

@@ -269,11 +269,11 @@ class Inbox(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             script = """
             document.write('<main>Inbox</main><img src="/inbox-image">')
-            document.title='Inbox - other@example.com - Gmail'
+            document.title='Inbox - site-alias@example.com - Gmail'
             """
         elif name == 'inbox' and self.server.phase == 'mail-sync':
             self.send_response(200)
-            script = "document.title='Inbox - other@example.com - Gmail'"
+            script = "document.title='Inbox - site-alias@example.com - Gmail'"
         elif name == 'signin-other-account':
             self.send_response(200)
             script = """

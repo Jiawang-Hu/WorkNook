@@ -29,6 +29,14 @@ public static class MaterialPicker
     {
         try
         {
+            // A detached updater has pipes but no console whose code page we can set.
+            if (args.Length == 1 && args[0] == "--install-update")
+            {
+                using (var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true)))
+                using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)))
+                    UpdateInstaller.Run(new JavaScriptSerializer().Deserialize<UpdateInstaller.Request>(input.ReadToEnd()), output);
+                return 0;
+            }
             Console.OutputEncoding = new UTF8Encoding(false);
             SetCurrentProcessExplicitAppUserModelID("WorkNook.MaterialPicker");
             if (args.Length == 1 && args[0] == "--clipboard-sequence")
@@ -69,12 +77,6 @@ public static class MaterialPicker
             {
                 Console.InputEncoding = new UTF8Encoding(false);
                 ShellAssociations.Open(new JavaScriptSerializer().Deserialize<ShellAssociations.OpenRequest>(Console.In.ReadToEnd()));
-                return 0;
-            }
-            if (args.Length == 1 && args[0] == "--install-update")
-            {
-                Console.InputEncoding = new UTF8Encoding(false);
-                UpdateInstaller.Run(new JavaScriptSerializer().Deserialize<UpdateInstaller.Request>(Console.In.ReadToEnd()));
                 return 0;
             }
             if (args.Length == 1 && args[0] == "--watch-network")
@@ -118,8 +120,13 @@ public static class MaterialPicker
             }
             return 0;
         }
-        catch
+        catch (Exception error)
         {
+            if (args.Length == 1 && args[0] == "--install-update")
+            {
+                using (var diagnostic = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)))
+                    diagnostic.WriteLine(error.Message);
+            }
             return 1;
         }
     }

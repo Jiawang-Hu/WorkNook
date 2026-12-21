@@ -1,5 +1,99 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<style>
-body{font:15px "Segoe UI","Microsoft YaHei UI",sans-serif;color:#172e58;margin:30px;background:#f3f5ff}h2{font-size:20px;margin:0 0 15px}progress{width:100%;height:12px;accent-color:#5148f5}p{min-height:24px}footer{text-align:right}button{font:inherit;border:1px solid #9aa6e7;border-radius:8px;background:#fff;color:#25336c;padding:8px 20px;cursor:pointer}button:disabled{opacity:.5;cursor:default}
-</style></head><body><h2>正在更新 WorkNook</h2><p id="status" role="status">正在准备下载…</p><progress id="progress" value="0" max="100"></progress><footer><button id="cancel">取消</button></footer></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'">
+  <title>软件更新</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --surface: #f8f9ff;
+      --footer: #fff;
+      --ink: #202948;
+      --muted: #525b75;
+      --border: #e1e4f1;
+      --accent: #5146d9;
+      --accent-hover: #4036bb;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --surface: #21253a;
+        --footer: #272c43;
+        --ink: #f1f2ff;
+        --muted: #bcc3dc;
+        --border: #414861;
+        --accent: #6959e8;
+        --accent-hover: #7869f1;
+      }
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: 1fr auto;
+      background: var(--surface);
+      color: var(--ink);
+      font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr);
+      align-content: start;
+      gap: 15px;
+      padding: 25px 24px 15px;
+    }
+    img { width: 48px; height: 48px; object-fit: contain }
+    h1 { font-size: 19px; line-height: 1.35; font-weight: 650; margin: 0 0 6px }
+    p { margin: 0; overflow-wrap: anywhere }
+    #version, #detail { color: var(--muted) }
+    #detail { margin-top: 8px }
+    #transfer { margin-top: 13px }
+    #status { font-size: 13px; margin-bottom: 4px }
+    progress { display: block; width: 100%; height: 8px; accent-color: var(--accent) }
+    footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 9px;
+      padding: 13px 24px;
+      border-top: 1px solid var(--border);
+      background: var(--footer);
+    }
+    button {
+      min-width: 84px;
+      min-height: 34px;
+      padding: 5px 14px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      color: var(--ink);
+      background: var(--footer);
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover:enabled { background: var(--surface) }
+    #primary { color: #fff; background: var(--accent); border-color: transparent; font-weight: 600 }
+    #primary:hover:enabled { background: var(--accent-hover) }
+    button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+    button:disabled { opacity: .55; cursor: default }
+  </style>
+</head>
+<body>
+  <main aria-labelledby="heading">
+    <img src="icon.png" width="48" height="48" alt="">
+    <div>
+      <h1 id="heading"></h1>
+      <p id="version"></p>
+      <p id="detail" hidden></p>
+      <div id="transfer" hidden>
+        <p id="status" role="status"></p>
+        <progress id="progress" max="100" aria-label="下载进度"></progress>
+      </div>
+    </div>
+  </main>
+  <footer>
+    <button id="secondary" type="button" hidden></button>
+    <button id="primary" type="button" hidden></button>
+  </footer>
+</body>
+</html>

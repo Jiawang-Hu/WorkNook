@@ -59,12 +59,13 @@ function mailboxProvider(home,raw) {
   if (h.host==='www.icloud.com' && /^\/mail\/?$/.test(u.pathname)) return 'icloud'
   if (h.host==='mail.qq.com' && (u.pathname==='/cgi-bin/frame_html' ||
       (u.host==='wx.mail.qq.com' && /^\/home(?:\/index)?\/?$/.test(u.pathname)))) return 'qq'
-  if (h.host==='mail.google.com' && /^\/mail\/u\/\d+\/?$/.test(u.pathname)) return 'gmail'
+  if (h.host==='mail.google.com' && (/^\/mail\/u\/\d+\/?$/.test(u.pathname) ||
+      /^\/mail\/?$/.test(u.pathname))) return 'gmail'
   if (['outlook.live.com','outlook.office.com'].includes(h.host) && /^\/mail(?:\/|$)/.test(u.pathname)) return 'outlook'
 }
 function mailboxLoginComplete(home,raw) {
   const provider=mailboxProvider(home,raw)
-  return provider==='gmail' || provider==='qq' ||
+  return (provider==='gmail' && /^\/mail\/u\/\d+\/?$/.test(web(raw).pathname)) || provider==='qq' ||
     (provider==='outlook' && !web(raw).searchParams.has('prompt'))
 }
 module.exports={web,loginOrigin,locationFor,mailboxLoginComplete,outlookPlaceholder,officeMailHosts,mailboxProvider}

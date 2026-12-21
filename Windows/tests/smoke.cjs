@@ -266,45 +266,74 @@ async function test() {
     const picker='https://outlook.live.com/mail/?prompt=select_account'
     const rows=[
       {url:'https://login.example.test/',login:'https://login.example.test/',user:'unit@example.test'},
-      {url:'https://outlook.live.com/mail/',login:'https://login.microsoftonline.com/signin',user:'unit@outlook.com'},
-      {url:'https://mail.google.com/',login:'https://accounts.google.com/signin',user:'unit@gmail.com'},
+      {url:'https://outlook.live.com/mail/',login:'https://login.live.com/login.srf',user:'unit@outlook.com'},
+      {url:'https://outlook.office.com/mail/',login:'https://login.microsoftonline.com/',user:'work@contoso.test'},
+      {url:'https://mail.google.com/',login:'https://accounts.google.com/v3/signin/identifier?service=mail',user:'unit@gmail.com'},
+      {url:'https://www.icloud.com/mail/',login:'https://www.icloud.com/mail/',user:'unit@icloud.com'},
       {url:'https://mail.qq.com/',login:qqFrame,user:'123456789@qq.com'}
     ].map(row=>({...row,type:'mail',id:randomUUID(),pass:'demo-secret'}))
     await run('commit(()=>db.items.push(...'+JSON.stringify(rows)+'))')
-    win.setOpacity(0)
+    // A fully transparent native window can stop receiving compositor frames
+    // on Windows, losing mouse events on a newly navigated page.
+    win.setOpacity(0.03)
     win.show()
     win.focus()
     const reply=html=>new Response(html,{headers:{'content-type':'text/html; charset=utf-8'}})
     const pair='<form method="post" action="/login"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button>Sign in</button></form>'
     const firstStep='<form method="post" action="/signin"><input name="identifier" type="email" autocomplete="username"><button>Next</button></form>'
-    async function enterAccount(wc,frame,value) {
+    async function typeAccount(wc,frame,value) {
       wc.focus()
       await frame.executeJavaScript("(()=>{const field=document.querySelector('input:not([type=hidden])');field.value='';field.focus()})()")
       await wc.insertText(value)
       await until(()=>frame.executeJavaScript("document.activeElement.value").then(text=>text===value),'模拟手动输入未完成')
       await until(()=>!browser.offer,'手动输入后登录建议仍然打开')
+      await frame.executeJavaScript('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))')
+    }
+    async function enterAccount(wc,frame,value) {
+      await typeAccount(wc,frame,value)
       wc.sendInputEvent({type:'keyDown',keyCode:'Return'})
       wc.sendInputEvent({type:'char',keyCode:'Return'})
       wc.sendInputEvent({type:'keyUp',keyCode:'Return'})
     }
+    async function clickLogin(wc,frame,value) {
+      await typeAccount(wc,frame,value)
+      const button=await frame.executeJavaScript("document.querySelector('button').getBoundingClientRect().toJSON()")
+      const x=Math.round(button.x+button.width/2),y=Math.round(button.y+button.height/2)
+      wc.sendInputEvent({type:'mouseDown',x,y,button:'left',clickCount:1})
+      wc.sendInputEvent({type:'mouseUp',x,y,button:'left',clickCount:1})
+    }
     for (const row of rows) {
-      const qq=row.login===qqFrame, twoSteps=!qq && row.login!==row.url
-      const microsoft=row.url==='https://outlook.live.com/mail/',google=row.url==='https://mail.google.com/'
+      const qq=row.login===qqFrame
+      const microsoft=row.url==='https://outlook.live.com/mail/',office=row.url==='https://outlook.office.com/mail/',google=row.url==='https://mail.google.com/',icloud=row.url==='https://www.icloud.com/mail/'
+      const twoSteps=!qq && !office && row.login!==row.url
       const visited=[]
       let signedIn=false,aliasInbox=false
       const redirect=location=>new Response(null,{status:302,headers:{location}})
       const profile=browser.profile(row)
       profile.protocol.handle('https',({url})=>{
         visited.push(url)
+        if (row.url==='https://login.example.test/' && url===row.url+'inbox') return reply('<title>Mailbox - webpage account</title><header><a href="/logout">Sign out</a></header><main>Inbox</main>')
+        if (icloud && url==='https://setup.icloud.com/setup/ws/1/accountLogin') {signedIn=true;return reply('{}')}
+        if (icloud && url==='https://setup.icloud.com/setup/ws/1/validate') return reply(JSON.stringify({dsInfo:{},webservices:{mail:{status:'active'}}}))
+        if (icloud && url===row.url) return signedIn?reply('<title>iCloud Mail</title><header><a href="/logout">Sign out</a></header><main>Inbox</main>'):
+          reply('<title>Sign in</title>'+pair)
         if (qq && url===row.url) return reply('<title>QQ邮箱</title><iframe style="margin:75px 0 0 67px;border:5px solid;transform:scale(.9);transform-origin:top left" src="'+qqFrame+'" width="350" height="300"></iframe>')
         if (qq && url===qqInbox) return reply('<title>QQ邮箱</title><header><span>987654321@qq.com</span></header><main>sender@qq.com</main>')
         if (qq) return reply('<title>QQ登录</title><div class="password-login-panel"><p>账密登录</p><input style="width:240px" name="qq" type="text" autocomplete="off" placeholder="请输入QQ号"><p><input style="width:240px" name="password" type="password" autocomplete="current-password"></p><input type="checkbox"><button>登录</button></div>')
         if (microsoft && url===row.url) return signedIn?reply(aliasInbox?
           '<title>Inbox - outlook_0123456789ABCDEF@outlook.com - Outlook</title><main id="MainModule">Inbox</main>':
           '<title>Inbox - unit@outlook.com - Outlook</title>'):redirect(landing)
+        if (office && url===row.url) return signedIn?reply('<title>Inbox - Work - Outlook</title><main>Inbox</main>'):redirect(row.login)
         if (microsoft && url===picker) return redirect(row.login)
         if (microsoft && url===landing) return reply('<title>Microsoft Outlook</title>产品介绍')
         if (google && url===row.url+'mail/') return redirect(row.url+'mail/u/0/')
+        if (google && url===row.login) return reply(`<title>Gmail</title><h1>登录</h1>
+          <form method="post" action="/v3/signin/identifier">
+            <input name="identifier" id="identifierId" type="text" autocomplete="username">
+            <input type="password" name="hiddenPassword" aria-hidden="true" style="display:none">
+            <button id="identifierNext" name="action"><span>下一步</span></button>
+          </form>`)
+        if (google && url.split('#')[0]===row.url+'mail/?authuser=1') return reply('<title>Sign in</title><input id="identifierId"><a href="https://accounts.google.com/SignOutOptions">Link outside header</a>')
         if (google && url===row.url+'mail/u/0/') {
           if (signedIn) return reply('<title>Inbox - Gmail</title><div id="gb"><a href="https://accounts.google.com/SignOutOptions" aria-label="Google Account (new@gmail.com)">Account</a></div><main>sender@gmail.com</main>')
           const page=browser.current
@@ -317,7 +346,7 @@ async function test() {
       await run('select('+JSON.stringify(row.id)+')')
       if (!browser.current) await run("run('open')")
       const wc=browser.current.wc
-      // The invisible test window must still deliver focus and visibility events.
+      // The test window must still deliver focus and visibility events.
       wc.setBackgroundThrottling(false)
       wc.on('preload-error',(_,file,err)=>console.error(file,err))
       await until(()=>wc.mainFrame.framesInSubtree.some(f=>f.url===row.login),'模拟邮箱未加载 '+row.login)
@@ -378,17 +407,58 @@ async function test() {
       }
       await until(()=>frame.executeJavaScript('document.querySelector("[type=password]").value==="demo-secret"'),'选择建议后密码没有填入 '+row.login)
       assert.equal(await frame.executeJavaScript('submits'),0)
+      if (row.url==='https://login.example.test/') {
+        await frame.executeJavaScript(`document.querySelector('form').addEventListener('submit',event=>{
+          event.preventDefault()
+          location.href=${JSON.stringify(row.url+'inbox')}
+        })`)
+        await clickLogin(wc,frame,'New.Custom.Account')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='New.Custom.Account','自定义邮箱未同步手填账号')
+        await until(()=>run("$('.tabName').textContent.trim()==='New.Custom.Account'"),'自定义邮箱标签未保留手填账号')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+      }
       if (google) {
         // Sign in with a different account without using a credential suggestion.
         await browser.handle({action:'home',value:row.id})
         await until(()=>browser.current.committed && browser.current.titleReady && wc.getURL()===row.login,'未重新打开 Google 登录页')
         await until(()=>wc.executeJavaScript('!!document.querySelector("input")'),'Google 手动登录框未加载')
-        await enterAccount(wc,wc.mainFrame,'NewLogin@gmail.com')
-        await until(()=>browser.current.mailLogin?.value==='NewLogin@gmail.com','Google 未记录手动提交的账号')
         signedIn=true
-        await wc.executeJavaScript('location.href="https://mail.google.com/mail/u/0/";void 0')
+        // A real submit immediately replaces the login document. There must
+        // be no delay or test-only confirmation between the click and redirect.
+        await wc.executeJavaScript(`document.querySelector('form').addEventListener('submit',event=>{
+          event.preventDefault()
+          location.href="https://mail.google.com/mail/u/0/"
+        })`)
+        await typeAccount(wc,wc.mainFrame,'NewLogin@gmail.com')
+        const next=await wc.executeJavaScript("document.querySelector('button').getBoundingClientRect().toJSON()")
+        const x=Math.round(next.x+next.width/2),y=Math.round(next.y+next.height/2)
+        wc.sendInputEvent({type:'mouseDown',x,y,button:'left',clickCount:1})
+        wc.sendInputEvent({type:'mouseUp',x,y,button:'left',clickCount:1})
         await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='NewLogin@gmail.com','手动登录后邮箱地址未同步')
         assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'','换号后不得保留旧密码')
+        // The sign-in UI can handle Next before the click reaches document,
+        // replacing the entire identifier form with a password challenge.
+        await browser.handle({action:'navigate',value:row.id,tab:browser.current.tab,url:row.login})
+        await until(()=>wc.getURL()===row.login && browser.current.titleReady,'未返回 Gmail 账号输入页')
+        await wc.executeJavaScript(`window.addEventListener('click',event=>{
+          if (!event.target.closest('#identifierNext')) return
+          event.preventDefault()
+          event.stopPropagation()
+          history.pushState({},'', '/v3/signin/challenge/pwd')
+          document.body.innerHTML='<form><input type="password" autocomplete="current-password"><button>下一步</button></form>'
+        },true)`)
+        await clickLogin(wc,wc.mainFrame,'Other.Login@gmail.com')
+        await until(()=>wc.getURL().endsWith('/challenge/pwd'),'未进入 Google 密码页')
+        await until(()=>browser.current.mailLogin?.value==='Other.Login@gmail.com','Google 分步登录丢失手填账号')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).user,'NewLogin@gmail.com','密码页不能确认换号')
+        await wc.executeJavaScript('location.href="https://mail.google.com/mail/?authuser=1#inbox";void 0')
+        await until(()=>wc.getURL().endsWith('#inbox') && wc.getTitle()==='Sign in' && !wc.isLoading(),'未进入 Gmail 中间页面')
+        await until(()=>browser.current.mailLogin?.checkedNavigation && !browser.current.readingMailboxSession,'未检查 Gmail 登录状态')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).user,'NewLogin@gmail.com','未登录的 Gmail 入口不能确认换号')
+        await wc.executeJavaScript(`document.body.innerHTML='<div id="gb"><a href="https://accounts.google.com/SignOutOptions?authuser=1">Account</a></div><main>different@example.test</main>'
+          document.title='Inbox - Gmail'`)
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='Other.Login@gmail.com','Gmail 收件箱没有确认换号')
+        await until(()=>run("$('.tabName').textContent.trim()==='Other.Login@gmail.com' && $('.entries').textContent.includes('Other.Login@gmail.com')"),'Gmail 列表或主标签仍显示旧账号')
       }
       if (microsoft) {
         signedIn=true
@@ -411,15 +481,59 @@ async function test() {
           event.preventDefault()
           document.title='Wrong credentials'
         })`)
-        await enterAccount(wc,wc.mainFrame,'ActualLogin@Example.test')
-        await until(()=>browser.current.mailLogin?.value==='ActualLogin@Example.test','Outlook 未记录手动提交的账号')
+        await clickLogin(wc,wc.mainFrame,'Rejected@Example.test')
+        await until(()=>browser.current.mailLogin?.value==='Rejected@Example.test','Outlook 未记录手动提交的账号')
         await until(()=>wc.getTitle()==='Wrong credentials','Outlook 模拟提交未显示错误')
         assert.equal(vault.state.db.items.find(item=>item.id===row.id).user,row.user,'登录失败不应更新账号')
+        // Outlook's personal-account flow can replace the first step directly
+        // on a localized submit control, before showing the password page.
+        await wc.executeJavaScript(`document.body.innerHTML=
+          '<form id="i0281" method="post" action="/ppsecure/post.srf"><input id="i0116" name="loginfmt" type="text" autocomplete="username" placeholder="电子邮件、电话或 Skype"><input type="submit" value="下一步"></form>';
+          document.querySelector('form').addEventListener('submit',event=>{
+            event.preventDefault()
+            document.body.innerHTML='<form><input name="passwd" type="password" autocomplete="current-password"><button>登录</button></form>'
+          })`)
+        await typeAccount(wc,wc.mainFrame,'ActualLogin@Example.test')
+        const submit=await wc.executeJavaScript("document.querySelector('[type=submit]').getBoundingClientRect().toJSON()")
+        const x=Math.round(submit.x+submit.width/2),y=Math.round(submit.y+submit.height/2)
+        wc.sendInputEvent({type:'mouseDown',x,y,button:'left',clickCount:1})
+        wc.sendInputEvent({type:'mouseUp',x,y,button:'left',clickCount:1})
+        await until(()=>browser.current.mailLogin?.value==='ActualLogin@Example.test','Outlook 未采用重试时提交的账号')
+        await until(()=>wc.executeJavaScript("!!document.querySelector('[name=passwd]')"),'未进入 Microsoft 密码步骤')
+        // Switching temporarily to another mailbox while signing in must not
+        // erase this tab's submitted identity.
+        const outlookPage=browser.current
+        await run('select('+JSON.stringify(rows[0].id)+')')
+        assert.notEqual(browser.current,outlookPage)
         await wc.executeJavaScript('location.href='+JSON.stringify(row.url)+';void 0')
         await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='ActualLogin@Example.test','Outlook 内部标识覆盖了登录时手填的账号')
+        await run('select('+JSON.stringify(row.id)+')')
         await wc.executeJavaScript('document.title="Inbox - another@outlook.com - Outlook"')
         await until(()=>run("$('.tabName').textContent.trim()==='ActualLogin@Example.test'"),'Outlook 标签没有同步手填账号')
         assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+      }
+      if (office) {
+        signedIn=true
+        await wc.executeJavaScript(`document.querySelector('form').addEventListener('submit',event=>{
+          event.preventDefault()
+          location.href=${JSON.stringify(row.url)}
+        })`)
+        await clickLogin(wc,frame,'New.Work.Login@contoso.com')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='New.Work.Login@contoso.com','Microsoft 365 未同步手填账号')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+        await until(()=>run("$('.tabName').textContent.trim()==='New.Work.Login@contoso.com'"),'Microsoft 365 标签未保留手填账号')
+      }
+      if (icloud) {
+        await wc.executeJavaScript(`document.querySelector('form').addEventListener('submit',event=>{
+          event.preventDefault()
+          fetch('https://setup.icloud.com/setup/ws/1/accountLogin',{method:'POST'}).then(()=>{
+            location.reload()
+          })
+        })`)
+        await clickLogin(wc,frame,'Actual.Apple.Login@icloud.com')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='Actual.Apple.Login@icloud.com','iCloud 登录后未同步手填账号')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+        await until(()=>run("$('.tabName').textContent.trim()==='Actual.Apple.Login@icloud.com'"),'iCloud 标签未保留手填账号')
       }
       if (qq) {
         assert.equal(await frame.executeJavaScript('document.querySelector("[type=checkbox]").checked'),false)
@@ -464,11 +578,11 @@ async function test() {
     await until(()=>oldPage.executeJavaScript('document.querySelector("input").value==="legacy@example.test" && document.querySelector("[type=password]").value==="mock-legacy"'),'保存旧邮箱账号密码后未填充')
     assert.equal(vault.state.db.items.find(item=>item.id===legacy.id).pass,'mock-legacy')
     win.hide()
-    console.log('Isolated HTTPS login: keyboard, Microsoft, Google, QQ iframe, mouse and destination checks passed')
+    console.log('Isolated HTTPS login: custom mail, Outlook, Microsoft 365, Gmail, iCloud, QQ iframe and destination checks passed')
   }
   console.log('Windows workspace, DPAPI, tasks, files, tabs and session isolation passed')
 }
-const watchdog=setTimeout(()=>app.exit(2),50000)
+const watchdog=setTimeout(()=>app.exit(2),75000)
 let failed=false
 test().catch(err=>{console.error(err);failed=true}).finally(()=>{
   clearTimeout(watchdog)

@@ -26,6 +26,18 @@ function outlookLanding(raw) {
   return url?.origin==='https://www.microsoft.com' && url.pathname.toLowerCase().split('/').includes('outlook')
 }
 
+// The unnumbered /mail/ entry is also reachable before sign-in. Confirm the
+// Google account menu in Gmail's header without reading the displayed account.
+function gmailMailboxReady(expectedURL) {
+  if (location.href!==expectedURL || location.origin!=='https://mail.google.com') return false
+  const visible=el=>el.getClientRects().length && el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
+  if ([...document.querySelectorAll('input[type="password"],#identifierId')].some(visible)) return false
+  return [...document.querySelectorAll('#gb a[href]')].some(link=>{
+    const url=new URL(link.href,location.href)
+    return url.origin==='https://accounts.google.com' && url.pathname==='/SignOutOptions' && visible(link)
+  })
+}
+
 // Check for an authenticated custom webmail page without reading its account.
 function customMailboxReady(expectedURL) {
   if (location.href!==expectedURL) return false
@@ -91,6 +103,23 @@ class Browser {
       this.dismiss()
       if (!this.win.isDestroyed()) this.send('materialError',{message:'无法显示登录建议，请从邮箱详情复制账号。'})
     }))
+    // A submit can navigate immediately and destroy its renderer. Acknowledge
+    // the identifier while its original document and frame are still live.
+    ipcMain.on('mail-login-input',(event,value)=>{
+      event.returnValue=false
+      const page=this.current,frame=event.senderFrame
+      if (!page?.mail || page.wc!==event.sender || !frame || frame.detached ||
+          page.error || page.reconnecting || !page.committed || typeof value!=='string' ||
+          !this.win.isFocused() || !/^[^\s\x00-\x1f\x7f]{1,240}$/.test(value)) return
+      const row=this.record(page.id)
+      const origin=row&&loginOrigin(row.url,page.wc.getURL(),frame.url)
+      if (!origin || origin!==frame.origin || this.selectedTabs.get(page.id)!==page.tab) return
+      page.mailLogin={value,expires:performance.now()+900000}
+      page.iCloudAuthenticated=false
+      page.edited=true
+      page.retry=false
+      event.returnValue=true
+    })
     ipcMain.on('page-edited',event=>{
       const page=[...this.pages.values()].find(page=>page.wc===event.sender)
       if (page && event.senderFrame && valid(event.senderFrame.url)) {
@@ -191,7 +220,8 @@ class Browser {
       ses.webRequest.onCompleted({urls:['https://setup.icloud.com/setup/ws/1/accountLogin*','https://setup.icloud.com.cn/setup/ws/1/accountLogin*']},d=>{
         if (d.method!=='POST' || d.statusCode!==200 || valid(d.url)?.pathname!=='/setup/ws/1/accountLogin') return
         const page=owner(d.webContents)||[...this.pages.values()].find(page=>page.wc.id===d.webContentsId)
-        if (!page || page!==this.current || !page.mailLogin || mailboxProvider(page.home,page.wc.getURL())!=='icloud') return
+        if (!page || this.selectedTabs.get(page.id)!==page.tab || !page.mailLogin ||
+            mailboxProvider(page.home,page.wc.getURL())!=='icloud') return
         page.iCloudAuthenticated=true
         this.readMailboxSession(page)
       })
@@ -543,7 +573,7 @@ class Browser {
   }
   syncMailIdentity(page) {
     const {tab,wc,mailLogin}=page
-    if (!mailLogin || this.current!==page || this.selectedTabs.get(page.id)!==tab ||
+    if (!mailLogin || this.selectedTabs.get(page.id)!==tab ||
         wc.isDestroyed() || !page.committed || page.error || page.reconnecting) return
     const raw=wc.getURL(),url=valid(raw)
     if (!url || valid(page.committedURL)?.origin!==url.origin) return
@@ -560,17 +590,17 @@ class Browser {
     const {wc,mailLogin,navigation}=page
     if (!mailLogin || page.readingMailboxSession || wc.isLoading()) return
     const raw=wc.getURL(),provider=mailboxProvider(page.home,raw)
-    if (provider!=='custom' && !(provider==='icloud' && page.iCloudAuthenticated)) return
+    if (provider!=='custom' && provider!=='gmail' && !(provider==='icloud' && page.iCloudAuthenticated)) return
     const now=performance.now()
     if (now<(mailLogin.nextCheck||0) && mailLogin.checkedNavigation===navigation) return
     mailLogin.nextCheck=now+(provider==='icloud'?10000:1500)
     mailLogin.checkedNavigation=navigation
-    const check=provider==='icloud'?iCloudMailboxReady:customMailboxReady
+    const check=provider==='icloud'?iCloudMailboxReady:provider==='gmail'?gmailMailboxReady:customMailboxReady
     const code=`(${check})(${JSON.stringify(raw)})`
     page.readingMailboxSession=true
     try {
       const ready=await wc.executeJavaScriptInIsolatedWorld(1001,[{code}])
-      if (ready===true && this.current===page && this.selectedTabs.get(page.id)===page.tab &&
+      if (ready===true && this.selectedTabs.get(page.id)===page.tab &&
           page.mailLogin===mailLogin && now<mailLogin.expires && page.committed && !page.error && !page.reconnecting &&
           !wc.isDestroyed() && page.navigation===navigation && wc.getURL()===raw) this.reportMailIdentity(page)
     } catch {} finally { page.readingMailboxSession=false }
@@ -653,7 +683,6 @@ class Browser {
   hide() {
     this.dismiss()
     if (!this.current) return
-    this.current.mailLogin=null
     this.current.hiddenSince=performance.now()
     this.win.contentView.removeChildView(this.current.view)
     this.current=null
@@ -824,14 +853,6 @@ class Browser {
     if (!row || !this.win.isFocused()) return
     const origin=loginOrigin(row.url,page.wc.getURL(),frame.url)
     if (!origin || origin!==frame.origin) return
-    if (typeof d.loginInput==='string') {
-      if (page.committed && /^[^\s\x00-\x1f\x7f]{1,240}$/.test(d.loginInput)) {
-        page.mailLogin={value:d.loginInput,expires:performance.now()+900000}
-        page.iCloudAuthenticated=false
-        page.edited=true
-      }
-      return
-    }
     if (d.remember) return frame.send('mail-remember')
     if (d.failed) return this.send('loginFieldChanged')
     if (d.close) { if (this.offer?.frame===frame) this.dismiss();return }

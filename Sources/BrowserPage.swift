@@ -228,6 +228,7 @@ final class BrowserPage {
         // An initial GET can still be preparing, before WebKit publishes a URL.
         // Refresh must not replace a new tab's destination with its profile home.
         guard !blank else { return }
+        mailSignIn?.cancel()
         if let url = view.failedURL {
             needsHome = false
             view.navigate(url,entry:view.canRetryEntry)

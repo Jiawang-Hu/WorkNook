@@ -1,4 +1,3 @@
-import {assets} from './prepare.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import {createRequire} from 'node:module'
@@ -11,16 +10,21 @@ const require=createRequire(import.meta.url)
 if (process.platform!=='win32'||process.arch!=='x64') throw Error('请在 Windows x64 上构建')
 const root=path.dirname(fileURLToPath(import.meta.url))
 const {name,productName,main,version}=require('./package.json')
-const dist=path.dirname(require('electron'))
 const output=path.resolve(root,'../.build')
 const verification=process.argv.includes('--verification')
+const release=process.argv.includes('--release')
+const signing=process.env.WORKNOOK_SIGNING_CERT_THUMBPRINT?.replace(/\s+/g,'').toUpperCase()
+if (release && verification) throw Error('正式发布不能使用验收模式')
+if (signing && !/^[A-F0-9]{40}$/.test(signing)) throw Error('Windows 签名证书指纹无效')
+const defaultOutput=release?'WorkNook-win-x64-'+version.replaceAll('.','-'):
+  verification?'WorkNook-win-x64-verification':'WorkNook-win-x64'
 const outputName=process.argv.find(arg=>arg.startsWith('--output-name='))?.slice(14)||
-  (verification?'WorkNook-win-x64-verification':'WorkNook-win-x64')
+  defaultOutput
 if (!/^WorkNook-win-x64(?:-[a-z0-9-]+)?$/.test(outputName)) throw Error('构建输出目录名称无效')
 const folder=path.join(output,outputName)
-const signing=process.env.WORKNOOK_SIGNING_CERT_THUMBPRINT?.replace(/\s+/g,'').toUpperCase()
-if (signing && !/^[A-F0-9]{40}$/.test(signing)) throw Error('Windows 签名证书指纹无效')
 if (signing && fs.existsSync(folder)) throw Error('签名发布请使用新的输出目录，避免旧文件混入目录清单')
+const {assets}=await import('./prepare.mjs')
+const dist=path.dirname(require('electron'))
 const staging=fs.mkdtempSync(path.join(output,'windows-package-'))
 const app=path.join(staging,'app')
 fs.mkdirSync(app)
@@ -75,6 +79,8 @@ if (signing) {
     {windowsHide:true,input:JSON.stringify({folder,catalog})})
   sign(catalog)
   fs.renameSync(catalog,path.join(folder,'WorkNook.cat'))
+  const {verifyCatalog}=require('./update.cjs')
+  await verifyCatalog(folder,signing)
 }
 console.log(binary)
 execFileSync('tar.exe',['-a','-cf',folder+'.zip','-C',output,path.basename(folder)],{windowsHide:true})

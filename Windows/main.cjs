@@ -1,6 +1,6 @@
 'use strict'
 const desktop=require('electron')
-const {app,ipcMain,BrowserWindow,Menu,Tray,clipboard,safeStorage,dialog,shell,net,nativeImage}=desktop
+const {app,ipcMain,BrowserWindow,Menu,Tray,clipboard,safeStorage,dialog,net,nativeImage,session}=desktop
 const path=require('node:path')
 const fs=require('node:fs')
 const {pathToFileURL}=require('node:url')
@@ -9,7 +9,7 @@ const {Vault}=require('./vault.cjs')
 const {Materials}=require('./materials.cjs')
 const {Browser,secure}=require('./browser.cjs')
 const {renderQR,readQR}=require('./authenticator.cjs')
-const {checkWindowsRelease,signedInstallation,prepareUpdate,handoff,cleanupUpdate}=require('./update.cjs')
+const {checkWindowsRelease,prepareUpdate,updateDownloadSession,saveUpdateArchive,handoff,cleanupUpdate}=require('./update.cjs')
 const version=require('./package.json').version
 const assets=app.isPackaged || __dirname.endsWith('.asar') ? path.join(__dirname,'assets') : path.join(__dirname,'../.build/windows-assets')
 const index=path.join(assets,'index.html')
@@ -19,6 +19,7 @@ const keys={k:'search','[':'previous',']':'next',n:'new',e:'edit',0:'dashboard',
 
 async function start({testing=false,title='WorkNook'}={}) {
   await app.whenReady()
+  const updateDownloads=updateDownloadSession(session)
   Menu.setApplicationMenu(null)
   const win=new BrowserWindow({
     width:1204,height:726,minWidth:980,minHeight:640,show:false,useContentSize:true,
@@ -34,7 +35,7 @@ async function start({testing=false,title='WorkNook'}={}) {
   const picker=path.join(__dirname.endsWith('.asar')?path.dirname(__dirname):assets,'MaterialPicker.exe')
   const files=new Materials(vault,desktop,win,send,picker)
   const browser=new Browser(win,vault,assets,send,shortcuts,testing)
-  let closing=false, tray, secret, secretSequence, timeout, updates, checking, pendingUpdate, updateShowing=false
+  let closing=false, tray, secret, secretSequence, timeout, updates, checking, pendingUpdate, remindedVersion, updateShowing=false
   function shortcuts(wc) {
     wc.on('before-input-event',(event,input)=>{
       if (input.type!=='keyDown' || input.isComposing || input.alt || input.shift) return
@@ -78,72 +79,127 @@ async function start({testing=false,title='WorkNook'}={}) {
     win.focus()
   }
   async function updateNotice() {
-    const release=await checkWindowsRelease(net,version)
-    if (!release) return null
-    const signer=release.releaseAsset&&app.isPackaged?await signedInstallation(path.dirname(app.getPath('exe'))):null
-    return {...release,signer}
+    return checkWindowsRelease(net,version)
   }
-  async function installUpdate(notice) {
-    const controller=new AbortController()
-    const modal=new BrowserWindow({parent:win,modal:true,show:false,width:410,height:235,resizable:false,minimizable:false,maximizable:false,
-      title:'WorkNook 更新',autoHideMenuBar:true,webPreferences:{...secure,preload:path.join(assets,'update-progress.cjs')}})
-    modal.webContents.on('will-navigate',event=>event.preventDefault())
-    modal.webContents.setWindowOpenHandler(()=>({action:'deny'}))
-    let finalizing=false,finished=false,prepared
-    modal.webContents.ipc.on('update-cancel',()=>{if(!finalizing)controller.abort()})
-    modal.on('close',event=>{if(!finished){event.preventDefault();if(!finalizing)controller.abort()}})
-    await modal.loadFile(path.join(assets,'update-progress.html'))
-    modal.show()
-    const status=(message,progress)=>{
-      if (!modal.isDestroyed()) modal.webContents.send('update-status',{message,progress,finalizing})
-      win.setProgressBar(Number.isFinite(progress)?progress:2)
-    }
+  async function installUpdate(notice,status,signal) {
+    let prepared
     try {
-      prepared=await prepareUpdate({net,release:notice.releaseAsset,installation:path.dirname(app.getPath('exe')),signer:notice.signer,
-        progress:fraction=>status('正在下载… '+Math.floor(fraction*100)+'%',fraction),verifying:()=>status('正在校验和解压更新包…'),signal:controller.signal})
+      prepared=await prepareUpdate({net:updateDownloads,release:notice.releaseAsset,installation:path.dirname(app.getPath('exe')),
+        progress:fraction=>status(downloadLabel(fraction),fraction),verifying:()=>status('正在校验和解压更新包…'),signal})
       while (files.writing) {
         status('正在等待项目资料导入完成…')
-        controller.signal.throwIfAborted()
+        signal.throwIfAborted()
         await new Promise(resolve=>setTimeout(resolve,200))
       }
-      controller.signal.throwIfAborted()
+      signal.throwIfAborted()
       vault.flush()
-      finalizing=true
-      status('正在安装并重新启动…')
+      status('正在安装并重新启动…',null,true)
       await handoff(prepared,picker)
-      finished=true
-      modal.destroy()
-      app.quit()
     } catch (err) {
-      if (prepared) await fs.promises.rm(prepared.stage,{recursive:true,force:true}).catch(()=>{})
-      finished=true
-      if (!modal.isDestroyed()) modal.destroy()
-      if (!controller.signal.aborted) await dialog.showMessageBox(win,{type:'error',title:'更新失败',message:err.message||'更新未完成',detail:'当前版本仍可使用。'})
-    } finally { if (!win.isDestroyed()) win.setProgressBar(-1) }
+      if (prepared) await require('original-fs').promises.rm(prepared.stage,{recursive:true,force:true,maxRetries:3}).catch(()=>{})
+      throw err
+    }
   }
+  const downloadLabel=fraction=>Number.isFinite(fraction)?'正在下载… '+Math.floor(fraction*100)+'%':'正在下载更新包…'
+
+  async function updateWindow(notice) {
+    const {available,version:next,releaseAsset}=notice||{}
+    const canInstall=!!(releaseAsset&&app.isPackaged)
+    const initial={
+      title:available?'WorkNook '+next+' 可更新':notice?'WorkNook 已是最新版本':'尚未找到 Windows 更新包',
+      detail:canInstall?'更新完成后会自动重新启动 WorkNook。':releaseAsset?'开发模式可下载更新包。':
+        available?'该版本暂无可校验的 Windows ZIP。':'',
+      primary:canInstall?'立即更新':releaseAsset?'下载 ZIP':'好',
+      secondary:releaseAsset?'稍后':''
+    }
+    const modal=new BrowserWindow({parent:win,modal:true,show:false,width:448,height:190,useContentSize:true,
+      resizable:false,minimizable:false,maximizable:false,title:'软件更新',icon,autoHideMenuBar:true,backgroundColor:'#f8f9ff',
+      webPreferences:{...secure,preload:path.join(assets,'update-progress.cjs')}})
+    const contents=modal.webContents
+    const file=path.join(assets,'update-progress.html')
+    const trustedUpdate=e=>e.senderFrame===contents.mainFrame && e.senderFrame.url===pathToFileURL(file).href
+    const closed=new Promise(resolve=>modal.once('closed',resolve))
+    let attempt=null,finalizing=false,finished=false,lastMessage=''
+    const render=state=>{
+      if (modal.isDestroyed()) return
+      const height=state.busy?232:190
+      if (modal.getContentSize()[1]!==height) modal.setContentSize(448,height)
+      contents.send('update-status',{current:version,...state})
+    }
+    const status=(message,progress=null,committing=false)=>{
+      if (message===lastMessage && committing===finalizing) return
+      lastMessage=message
+      finalizing=committing
+      render({...initial,busy:true,message,progress,finalizing,primary:'',secondary:'取消'})
+      if (!win.isDestroyed() && win.isVisible()) win.setProgressBar(Number.isFinite(progress)?progress:2)
+    }
+    contents.on('will-navigate',event=>event.preventDefault())
+    contents.setWindowOpenHandler(()=>({action:'deny'}))
+    modal.on('close',event=>{
+      if (!attempt) return
+      event.preventDefault()
+      if (!finalizing) attempt.abort()
+    })
+    contents.ipc.on('update-dismiss',event=>{if (trustedUpdate(event)) modal.close()})
+    contents.ipc.on('update-primary',async event=>{
+      if (!trustedUpdate(event) || attempt) return
+      if (finished || !releaseAsset) {modal.close();return}
+      const controller=new AbortController()
+      attempt=controller
+      lastMessage=''
+      const {signal}=controller
+      try {
+        if (canInstall) {
+          status('正在准备更新…')
+          await installUpdate(notice,status,signal)
+          modal.destroy()
+          app.quit()
+        } else {
+          const destination=await dialog.showSaveDialog(modal,{title:'保存 Windows 更新包',defaultPath:releaseAsset.name,
+            filters:[{name:'ZIP 更新包',extensions:['zip']}]})
+          if (destination.canceled) return
+          signal.throwIfAborted()
+          status('正在准备下载…')
+          await saveUpdateArchive(updateDownloads,releaseAsset,destination.filePath,fraction=>status(downloadLabel(fraction),fraction),signal)
+          finished=true
+          render({title:'下载完成',detail:'更新包已保存。完整解压后可以运行新版 WorkNook。',primary:'好'})
+        }
+      } catch (err) {
+        if (!signal.aborted) render({title:canInstall?'更新未完成':'下载未完成',detail:err.message||'请稍后重试。',
+          primary:'重试',secondary:'关闭'})
+      } finally {
+        attempt=null
+        finalizing=false
+        if (signal.aborted && !modal.isDestroyed()) modal.destroy()
+        if (!win.isDestroyed()) win.setProgressBar(-1)
+      }
+    })
+    try {
+      await modal.loadFile(file)
+      render(initial)
+      modal.show()
+      if (available) remindedVersion=next
+      await closed
+    } finally { if (!modal.isDestroyed()) modal.destroy() }
+  }
+
   async function showUpdate(notice,manual=false) {
     if (updateShowing || closing) return
     if (!manual && (!win.isFocused() || !win.isVisible() || files.writing)) {pendingUpdate=notice;return}
     pendingUpdate=null
     updateShowing=true
-    const {version:next,available,signer,releaseAsset,pageURL}=notice||{}
-    const canInstall=!!(available&&signer&&releaseAsset)
-    try {
-      const response=await dialog.showMessageBox(win,{title:'软件更新',
-        message:available?'可下载 Windows 版 v'+next:notice?'当前 Windows 版已是最新版本':'尚未找到 Windows 正式版更新包',
-        detail:'当前版本 v'+version,buttons:available?[canInstall?'立即更新':'打开发行页面','稍后']:['完成'],cancelId:available?1:0})
-      if (available && vault.state) {vault.state.ignored=next;vault.changed()}
-      if (available && response.response===0) {
-        if (canInstall) await installUpdate(notice)
-        else await shell.openExternal(pageURL)
-      }
-    } finally { updateShowing=false }
+    try { await updateWindow(notice) }
+    finally { updateShowing=false }
   }
   async function check(manual) {
     if (!checking) checking=updateNotice().finally(()=>{checking=null})
     const notice=await checking
-    if (manual || (notice?.available && vault.state?.ignored!==notice.version)) await showUpdate(notice,manual)
+    if (closing) return
+    if (manual || (notice?.available && remindedVersion!==notice.version)) await showUpdate(notice,manual)
     else pendingUpdate=null
+  }
+  function showPendingUpdate() {
+    if (pendingUpdate) showUpdate(pendingUpdate).catch(e=>error(e.message))
   }
   ipcMain.on('drop-files',(e,data)=>{
     if (trusted(e) && !browser.current && Array.isArray(data?.paths)) {
@@ -178,7 +234,8 @@ async function start({testing=false,title='WorkNook'}={}) {
       case 'materialTarget': files.setTarget(d);break
       case 'materials':
         if (browser.current) throw Error('请先返回项目详情')
-        return files.action(d)
+        try {return await files.action(d)}
+        finally {showPendingUpdate()}
       case 'renderAuthenticatorQR': return renderQR(value)
       case 'authenticatorQR': return readQR(d,desktop,win)
       case 'copy':
@@ -210,8 +267,10 @@ async function start({testing=false,title='WorkNook'}={}) {
   win.on('blur',()=>{send('conceal');browser.dismiss()})
   win.on('focus',()=>{
     browser.recover()
-    if (pendingUpdate) showUpdate(pendingUpdate).catch(e=>error(e.message))
+    showPendingUpdate()
   })
+  win.on('show',showPendingUpdate)
+  win.on('restore',showPendingUpdate)
   win.on('close',e=>{
     clearCopy()
     send('conceal')
@@ -243,7 +302,7 @@ async function start({testing=false,title='WorkNook'}={}) {
       try { await check(false) } catch { delay=3600000 }
       if (!closing) updates=setTimeout(auto,delay)
     }
-    updates=setTimeout(auto,10000)
+    void auto()
   }
   await win.loadFile(index)
   return {win,ui,vault,files,browser}

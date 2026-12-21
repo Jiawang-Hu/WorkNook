@@ -52,7 +52,7 @@ ipcRenderer.on('mail-fill',(_,data)=>{
 if (location.protocol==='https:' && location.origin===self.origin) {
   if (location.hostname==='graph.qq.com') qqLogin(inspect)
   watchLogin(inspect)
-  captureMailInput(recognize,loginInput=>ipcRenderer.send('mail-field',{loginInput}))
+  captureMailInput(recognize,loginInput=>ipcRenderer.sendSync('mail-login-input',loginInput))
   document.addEventListener('scroll',moved,true)
   window.addEventListener('resize',moved)
   document.addEventListener('keydown',event=>{ if (event.isTrusted) dismiss() },true)

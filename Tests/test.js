@@ -187,14 +187,14 @@ if(stage==='duplicate-add'){
 if(stage==='search'){
  const record=(type,name,url,user,note='',extra={})=>({id:uuid(),type,name,url,user,note,...extra})
  const mail=record('mail','我的邮箱','https://mail-a.example.test/','first@example.test')
- const detected=record('mail','工作','https://mail-a.example.test/','','待处理的邮件',{detectedAccount:'second@example.test'})
+ const savedMail=record('mail','工作','https://mail-a.example.test/','second@example.test','待处理的邮件',{detectedAccount:'website@example.test'})
  const otherMail=record('mail','备用','https://mail-b.example.test/hidden','third@example.test')
  const account=record('account','我的账号','https://login.example.test/','one@example.test','',{platformName:'我的平台'})
  const otherAccount=record('account','测试账号','https://login.example.test/private','two@example.test','测试的说明',{platformName:'我的平台'})
  const project=record('project','我的项目','https://project.example.test/','个人')
  const otherProject=record('project','Codex','https://other.example.test/private','公司','需要处理的记录')
  const extraProjects=Array.from({length:12},(_,i)=>record('project','项目 '+(i+1),'','个人'))
- db.items=[mail,detected,otherMail,account,otherAccount,project,otherProject,...extraProjects]
+ db.items=[mail,savedMail,otherMail,account,otherAccount,project,otherProject,...extraProjects]
  const task={id:uuid(),name:'得到的',status:'pending',note:'',projectKey:project.id}
  db.todos=[task,{id:uuid(),name:'等等',status:'done',note:'要做的工作',projectKey:otherProject.id}]
  await native('save',JSON.stringify(db))
@@ -218,11 +218,11 @@ if(stage==='search'){
  search('的')
  assert(results()===mail.id,'mail search excludes notes')
  search('second@example.test')
- assert(results()===detected.id&&$('.entries .item small').textContent==='second@example.test','search identified address')
+ assert(results()===savedMail.id&&$('.entries .item small').textContent==='second@example.test','search saved address')
  filterBy('mail-b.example.test')
  assert(!results(),'mail search and filter intersect')
  act('clearFilter')
- assert(results()===detected.id,'clearing filter retains search')
+ assert(results()===savedMail.id,'clearing filter retains search')
  await run('account')
  search('我的平台')
  assert(results()===account.id+','+otherAccount.id,'account search matches the website name')
@@ -1175,7 +1175,7 @@ if(stage==='create'){
 }
 if(stage==='switch'){
  await submitForm()
- assert(current().user==='demo@qq.com'&&webID===current().id&&$('.selected b').textContent==='demo','another QQ')
+ assert(current().user==='demo@qq.com'&&webID===current().id&&$('.selected b').textContent==='demo@qq.com','another QQ')
  assert(new Set(items().map(x=>x.id)).size===2,'separate profiles')
  const saved=JSON.parse(await native('load')).items[0]
  assert(saved.pass==='fake-only'&&saved.id===webID&&loginSummary().saved&&loginSummary().user===saved.user,'available at first login')
@@ -1610,10 +1610,12 @@ if(stage==='labels'){
  const active=current()
  const sample=(name,url,user='')=>({id:uuid(),type:'mail',name,url,user,labelFixture:true})
  const outlook=sample('Outlook 2',providers.Outlook)
- const google=sample('Gmail 2',providers.Gmail)
+ const google=sample('Gmail 2',providers.Gmail,'weekend@gmail.com')
  const qq=sample('123456789',providers['QQ 邮箱'],'123456789@qq.com')
  const personal=sample('个人邮箱',providers.Outlook,'home@outlook.com')
  active.name='Gmail 1'
+ active.user='work.box@gmail.com'
+ list()
  db.items.unshift(outlook,personal,google)
  db.items.splice(4,0,qq)
  const identify=(r,account)=>receive('mailIdentity',{id:r.id,account})
@@ -1621,9 +1623,10 @@ if(stage==='labels'){
  identify(google,'weekend@gmail.com')
  identify(outlook,'Alex Chen')
  identify(qq,'other@qq.com')
- assert(current()===active&&webID===active.id&&active.user===''&&mailAddress(active)==='work.box@gmail.com','same profile and no automatic credential changes')
- assert($$('.entries b').map(x=>x.textContent).slice(0,5).join(',')==='Alex Chen,个人邮箱,weekend,work.box,123456789','distinct old and new account names')
- assert($$('.entries small').map(x=>x.textContent).slice(0,5).join(',')==='Outlook,home@outlook.com,Gmail,Gmail,QQ 邮箱','no repeated handle')
+ list()
+ assert(current()===active&&webID===active.id&&active.user==='work.box@gmail.com'&&mailAddress(active)==='work.box@gmail.com','same profile and no automatic credential changes')
+ assert($$('.entries b').map(x=>x.textContent).slice(0,5).join(',')==='Outlook,个人邮箱,weekend@gmail.com,work.box@gmail.com,123456789@qq.com','distinct old and new account names')
+ assert($$('.entries .item').map(x=>x.title).includes('home@outlook.com'),'preserve manually entered alias')
  assert($('.selected').title==='work.box@gmail.com','full address on hover')
  assert($$('.mailGroup').length===3&&$('.groupToggle strong').textContent==='Outlook','mail grouped by service')
  assert($$('.mailRow .item').every(row=>row.firstElementChild.matches('.logo')),'mail account rows start with the provider logo')
@@ -1646,7 +1649,7 @@ if(stage==='labels'){
  await wait()
  act('rowMore')
  click('#rowMenu [data-option=delete]')
- assert($('#dialog .hint').textContent.includes('Alex Chen')&&formItem===outlook,'confirm removal of the selected row')
+ assert($('#dialog .hint').textContent.includes('Outlook')&&formItem===outlook,'confirm removal of the selected row')
  act('close')
  await wait()
  assert(current()===active&&webID===active.id,'cancel restores previous page')
@@ -1655,11 +1658,11 @@ if(stage==='labels'){
  act('close')
  await wait()
  assert(mailLabel({...qq,name:qq.user}).subtitle==='QQ 邮箱','address as QQ title is not repeated')
- assert(mailLabel({...google,name:'Gmail2',user:'old@gmail.com'}).title==='old','manual address overrides detection')
+ assert(mailLabel({...google,name:'Gmail2',user:'old@gmail.com'}).title==='old@gmail.com','manual address overrides detection')
  assert(mailLabel({...google,name:'team',user:'team@school.edu'}).subtitle==='Gmail · school.edu','workspace domain remains visible')
  $('#q').value='WEEKEND@gmail.com'
  list()
- assert($$('.item').length===1&&$('.item').dataset.id===google.id,'find a detected address')
+ assert($$('.item').length===1&&$('.item').dataset.id===google.id,'find the saved address')
  $('#q').value=''
  list()
  act('details')
@@ -1670,12 +1673,12 @@ if(stage==='labels'){
  assert($('#name').value==='工作'&&$('#dialog'),'background detection keeps editor')
  act('close')
  await wait()
- assert(JSON.parse(await native('load')).items.find(x=>x.id===active.id).detectedAccount==='work.box@gmail.com','detected label persisted')
+ assert(!active.detectedAccount,'website labels have no effect')
  active.user='before@gmail.com'
  active.pass='fixture-old'
  active.name='before'
- await receive('mailIdentity',{id:active.id,tab:active.id.toLowerCase(),account:'after@gmail.com',signedIn:true})
- assert(current()===active&&!webID&&$('.selected b').textContent==='after'&&$('.selected').title===active.user,'signed-in mailbox row updated in place')
+ await receive('mailIdentity',{id:active.id,tab:active.id.toLowerCase(),home:active.url,loginInput:'after@gmail.com',signedIn:true})
+ assert(current()===active&&!webID&&$('.selected b').textContent==='after@gmail.com'&&$('.selected').title===active.user,'signed-in mailbox row updated in place')
  assert($('.mailDetail').textContent.includes('after@gmail.com')&&!$('.mailDetail [data-key=pass],.mailDetail [data-act=reveal]'),'details synchronized without password')
  const synced=JSON.parse(await native('load')).items.find(x=>x.id===active.id)
  assert(synced.user==='after@gmail.com'&&synced.pass===''&&!synced.detectedAccount,'new address persisted without old password')
@@ -1722,7 +1725,7 @@ if(stage==='legacy'){
  db.items.push(legacy)
  render()
  await select(legacy.id)
- assert($('.selected b').textContent==='prior'&&$('.selected small').textContent==='QQ 邮箱 · example.com'&&$('.selected').title===legacy.user,'old mailbox label')
+ assert($('.selected b').textContent==='prior@example.com'&&$('.selected small').textContent==='QQ 邮箱 · example.com'&&$('.selected').title===legacy.user,'old mailbox label')
  assert(!webID&&$('.mailDetail')&&!$('.tabStrip')&&!$('[data-act=reveal]'),'unopened legacy mailbox starts in details without a password control')
  act('edit')
  $('#name').value='个人'
@@ -1730,11 +1733,12 @@ if(stage==='legacy'){
  assert(current()?.id===legacy.id&&current().user===legacy.user,'old profile retained')
  current().name='address.only@qq.com'
  current().user=''
+ delete current().loginInput
  assert(!webID&&$('.mailDetail'),'editing a closed mailbox preserves details')
  act('edit')
  assert($('#user').value==='address.only@qq.com'&&!$('#name').value,'email stored in old name is editable')
  await submitForm()
- assert(current().id===legacy.id&&current().user==='address.only@qq.com'&&$('.selected b').textContent==='address.only','address-only record survives edit')
+ assert(current().id===legacy.id&&current().user==='address.only@qq.com'&&$('.selected b').textContent==='address.only@qq.com','address-only record survives edit')
  click('.mailDetail [data-act=delete]')
  await submitForm()
  assert(items().length===2&&!items().some(r=>r.id===legacy.id)&&current()===first&&webID===(firstTab?first.id:null),'toolbar removal affects only selected mailbox and preserves the next view')
