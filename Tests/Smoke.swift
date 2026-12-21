@@ -34,6 +34,18 @@ extension App {
         Task { @MainActor in
             do {
                 try await Task.sleep(for:.milliseconds(600))
+                if profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "static-exit" {
+                    try await checkStaticExit()
+                    vault.cleanup()
+                    NSApp.terminate(nil)
+                    return
+                }
+                if profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "static-exit-whitelist" {
+                    try await checkStaticExitWhitelist()
+                    vault.cleanup()
+                    NSApp.terminate(nil)
+                    return
+                }
                 // Earlier smoke flows exercise mailbox startup. Enter it from the new home.
                 if ProcessInfo.processInfo.environment["NOOK_PHASE"] != "dashboard" {
                     _ = try await ui.callAsyncJavaScript("await run('mail')", arguments:[:], in:nil, contentWorld:.page)
@@ -147,6 +159,314 @@ extension App {
 }
 
 extension App {
+    private func checkStaticExitWhitelist() async throws {
+        window.ignoresMouseEvents = false
+        window.alphaValue = 0.04
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        _ = try await ui.callAsyncJavaScript("""
+            await run('staticExit')
+            await exitStatusPending
+            await run('exit:bypass')
+            $('#exitBypassText').value='https://Example.cn/path\\n/Applications/WorkNook Fixture.app/'
+            $('#exitBypassText').dispatchEvent(new Event('input',{bubbles:true}))
+            if($('.exitBypassCount').textContent!=='2 条')throw Error('Incorrect whitelist count')
+            """,arguments:[:],in:nil,contentWorld:.page)
+        try await ui.evaluateJavaScript("void run('exit:addBypassApp')")
+        for _ in 0..<60 where window.attachedSheet == nil { try await Task.sleep(for:.milliseconds(50)) }
+        guard let panel = window.attachedSheet as? NSOpenPanel, panel.canChooseFiles,
+              !panel.canChooseDirectories, panel.allowsMultipleSelection
+        else { throw failure("Whitelist application picker did not open") }
+        panel.cancel(nil)
+        for _ in 0..<60 {
+            if try await ui.evaluateJavaScript("!exitWorking") as? Bool == true { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let result = try await ui.callAsyncJavaScript("""
+            if($('#exitBypassText').value!=='https://Example.cn/path\\n/Applications/WorkNook Fixture.app/')throw Error('Picker cancellation changed entries')
+            await run('exit:saveBypass')
+            await run('exit:bypass')
+            if($('#exitBypassText').value!=='example.cn\\n/Applications/WorkNook Fixture.app')throw Error('Canonical entries were not saved')
+            $('#exitBypassText').value='*.com'
+            await run('exit:saveBypass')
+            if(!$('#dialog')||$('.exitFormError').hidden)throw Error('Invalid whitelist was saved')
+            dismiss()
+            await run('exit:bypass')
+            $('#toast').className=''
+            return $('#exitBypassText').value==='example.cn\\n/Applications/WorkNook Fixture.app'&&$('.exitBypassCount').textContent==='2 条'
+            """,arguments:[:],in:nil,contentWorld:.page)
+        guard result as? Bool == true else { throw failure("Whitelist did not retain the original saved entries") }
+        try await Task.sleep(for:.milliseconds(250))
+        let image = try await ui.takeSnapshot(configuration:nil)
+        let png = NSBitmapImageRep(data:image.tiffRepresentation!)!.representation(using:.png,properties:[:])!
+        try png.write(to:URL(fileURLWithPath:".build/static-exit-whitelist.png"))
+        print("Static exit whitelist editor, application picker and validation passed")
+    }
+
+    private func checkStaticExit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:directory, withIntermediateDirectories:true)
+        defer {
+            testOpenPanel = nil
+            try? FileManager.default.removeItem(at:directory)
+        }
+        // Two requests on one private socket. The test bundle never installs a
+        // daemon, requests elevation, or uses the production service identity.
+        let task = Process(), output = Pipe()
+        task.executableURL = URL(fileURLWithPath:"/bin/sh")
+        task.arguments = ["-c", """
+            for n in 1 2; do
+              echo '{"operation":"status"}' >&2
+              IFS= read -r response <&2 || exit 1
+              echo "$response"
+            done
+            """]
+        task.standardOutput = output
+        try ExitNetworkService.launch(task)
+        for _ in 0..<100 where task.isRunning { try await Task.sleep(for:.milliseconds(30)) }
+        guard !task.isRunning else { task.terminate(); throw failure("Network bridge blocked") }
+        let messages = String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).split(separator:"\n")
+        guard task.terminationStatus==0, messages.count==2, messages.allSatisfy({$0.contains("安装网络服务")}) else {
+            throw failure("Network bridge did not return two isolated replies")
+        }
+        let yaml = directory.appendingPathComponent("模拟订阅.yaml")
+        let csv = directory.appendingPathComponent("模拟出口.csv")
+        try "proxies: [{name: 模拟中转, type: socks5, server: relay.example, port: 1080}]".write(to:yaml, atomically:true, encoding:.utf8)
+        let verge = directory.appendingPathComponent("Verge")
+        let profiles = verge.appendingPathComponent("profiles")
+        try FileManager.default.createDirectory(at:profiles,withIntermediateDirectories:true)
+        try FileManager.default.copyItem(at:yaml,to:profiles.appendingPathComponent("example.yaml"))
+        try "current: local1\nitems: [{type: local, uid: local1, name: 本地迁移, file: example.yaml}]".write(to:verge.appendingPathComponent("profiles.yaml"),atomically:true,encoding:.utf8)
+        func writeCSV(_ name:String, password:String) throws {
+            let content = "ip:port,username,password,remark,expired\nexit.example:1080,simulated,\(password),\(name),2035-01-01 10:00:00"
+            try content.write(to:csv, atomically:true, encoding:.utf8)
+        }
+        try writeCSV("初次导入", password:"first-password")
+        func clickImport(_ action:String) async throws {
+            let location = try await ui.callAsyncJavaScript("""
+                const root=action==='importYAML'?$('#exitSubscriptionMenu'):document
+                const button=root.querySelector('[data-act="exit:'+action+'"]')
+                button.scrollIntoView({block:'nearest'})
+                const rect=button.getBoundingClientRect()
+                return [rect.left+rect.width/2,rect.top+rect.height/2]
+                """,arguments:["action":action],in:nil,contentWorld:.page)
+            guard let xy = location as? [CGFloat] else { throw failure("Missing import button " + action) }
+            let point = ui.convert(NSPoint(x:xy[0],y:ui.isFlipped ? xy[1] : ui.bounds.height-xy[1]),to:nil)
+            for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                NSApp.sendEvent(NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,
+                    eventNumber:1,clickCount:1,pressure:1)!)
+            }
+        }
+        window.ignoresMouseEvents = false
+        window.alphaValue = 0.04
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+        try await ui.evaluateJavaScript("void run('staticExit')")
+        try await Task.sleep(for:.milliseconds(300))
+        try await clickImport("csv")
+        for _ in 0..<60 where window.attachedSheet == nil { try await Task.sleep(for:.milliseconds(50)) }
+        guard let panel = window.attachedSheet as? NSOpenPanel else {
+            throw failure("CSV did not present NSOpenPanel")
+        }
+        panel.cancel(nil)
+        for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for:.milliseconds(50)) }
+        for (action,url,condition) in [
+            ("verge",verge,"exitSource()?.name==='本地迁移'&&exitDraft.relay==='模拟中转'"),
+            ("importYAML",yaml,"exitLibrary().subscriptions.some(row=>row.name==='模拟订阅')&&exitSource()?.name==='本地迁移'"),
+            ("csv",csv,"exitLibrary().exits[0]?.name==='初次导入'"),
+            ("csv",csv,"exitLibrary().exits[0]?.name==='模拟出口'")
+        ] {
+            if action == "importYAML" {
+                try await clickImport("subscriptionMenu")
+                for _ in 0..<30 {
+                    if try await ui.evaluateJavaScript("!!$('#exitSubscriptionMenu')") as? Bool == true { break }
+                    try await Task.sleep(for:.milliseconds(50))
+                }
+            }
+            testOpenPanel = { panel in
+                if url == verge { return panel.canChooseDirectories && !panel.canChooseFiles ? [url] : nil }
+                return panel.canChooseFiles && !panel.canChooseDirectories && !panel.allowsMultipleSelection ? [url] : nil
+            }
+            try await clickImport(action)
+            var imported = false
+            for _ in 0..<80 {
+                try await Task.sleep(for:.milliseconds(50))
+                if try await ui.evaluateJavaScript("!exitWorking && !$('#dialog') && " + condition) as? Bool == true {
+                    imported = true
+                    break
+                }
+            }
+            guard imported else { throw failure("File import failed at " + action) }
+            if url == csv { try writeCSV("模拟出口", password:"fixture-password") }
+        }
+        testOpenPanel = nil
+        let script = """
+        await run('staticExit')
+        const coreReady=(await exitNative('status')).coreReady
+        const bundledSetup=coreReady&&!document.querySelector('[data-act="exit:chooseCore"],[data-act="exit:downloadCore"]')&&
+         !!document.querySelector('[data-act="exit:connect"]')&&
+         ($('.exitServiceNotice').hidden===!$('[data-act="exit:connect"]').disabled)
+        const order=Array.from(document.querySelectorAll('.exitSettings [role=switch]'),field=>field.name).join(',')
+        const follow=$('[name="followTimezone"]')
+        follow.checked=true
+        await run('exit:followTimezone',follow)
+        if($('[name="networkScope"]')||$('.exitEngine')||$('.exitSettingsMenu')||$('.exitPageTitle [data-act="checkForUpdates"]')||!exitDraft.system)throw Error('Unexpected header settings')
+        await run('settings')
+        await exitStatusPending?.catch(()=>{})
+        const install=$('.settingsStaticExit [data-act="exit:installNetworkService"]')
+        if(!install||!$('#settingsGeneralTitle')||!$('#settingsExitTitle')||!$('.settingsUpdate [data-act="releaseNotes"]'))throw Error('Central settings missing')
+        const actualStatus=exitStatus
+        exitStatus={state:'disconnected',serviceInstalled:true}
+        paintExitSettings()
+        if(!install.disabled||$('.settingsServiceStatus').textContent!=='已安装')throw Error('Installed service can be reinstalled')
+        exitStatus={state:'disconnected',serviceInstalled:false}
+        paintExitSettings()
+        if(install.disabled)throw Error('Missing service cannot be installed')
+        exitStatus={state:'disconnected',serviceInstalled:false,serviceNeedsUpdate:true}
+        paintExitSettings()
+        if(install.disabled||install.textContent!=='更新网络服务')throw Error('Outdated service cannot be updated')
+        exitStatus={state:'connected',serviceInstalled:false}
+        paintExitSettings()
+        if(!install.disabled)throw Error('Can install during a connection')
+        exitStatus=actualStatus
+        dismiss()
+        paintExitStatus()
+        const picker=$('.exitNodeTrigger'),nodes=$('#exitNodeList'),relay=exitDraft.relay
+        const press=key=>picker.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+        picker.click()
+        if(nodes.hidden||!nodes.querySelector('[aria-selected=true]')?.textContent.includes(relay)||
+           !$('[name=relay]').hidden)throw Error('Relay list not embedded')
+        press('Home')
+        press('Escape')
+        if(!nodes.hidden||exitDraft.relay!==relay)throw Error('Cancelling changed relay')
+        picker.click()
+        nodes.firstElementChild.click()
+        if(exitDraft.relay||!nodes.hidden)throw Error('Relay click failed')
+        picker.click()
+        press('ArrowDown')
+        press('Enter')
+        if(exitDraft.relay!==relay||!nodes.hidden)throw Error('Relay keyboard selection failed')
+        const job=exitLatencyJob
+        exitLatencyJob={id:exitDraft.subscription,relay:'',count:1,background:false}
+        paintExitStatus()
+        if(!$('.exitSpinner')||!$('.exitNodeMeasurement').textContent.includes('测速中')||
+           !$('[data-act="exit:cancelLatency"]'))throw Error('Missing latency progress')
+        exitLatencyJob=job
+        paintExitStatus()
+        if($('.exitSpinner'))throw Error('Stale latency progress')
+        const original=exitStatus
+        exitStatus={state:'connected',system:true,dns:true,coreReady:true,serviceInstalled:true,ip:'8.8.8.8',verifiedAt:Date.now(),location:{country:'US',timezone:'America/Los_Angeles'}}
+        appliedExitDraft=exitConfigurationKey(exitDraft)
+        paintExitStatus()
+        if($('.exitBadge').textContent!=='已连接'||!$('.exitStatus').textContent.includes('已实测')||
+           !$('.exitRecheck')||!$('.exitDisconnect')||$('.exitZoneLabel').textContent!=='已设为 America/Los_Angeles'||
+           !$('.exitServiceNotice').hidden||$('.exitRouteSummary').textContent.includes('TUN'))throw Error('Connected view mismatch')
+        exitStatus=original
+        appliedExitDraft=undefined
+        paintExitStatus()
+        await run('exit:bypass')
+        $('#exitBypassText').value='*.example.cn\\n/Applications/WorkNook Fixture.app/'
+        $('#exitBypassText').dispatchEvent(new Event('input',{bubbles:true}))
+        const appShown=$('.exitBypassCount').textContent==='2 条'&&
+         $('#exitBypassText').value.includes('/Applications/WorkNook Fixture.app/')&&
+         $('[data-act="exit:addBypassApp"]').closest('.foot')&&$('#dialog [type=submit]').textContent==='保存'
+        await run('exit:saveBypass')
+        await run('exit:bypass')
+        if($('#exitBypassText').value!=='example.cn\\n/Applications/WorkNook Fixture.app')throw Error('Whitelist values were not normalized')
+        $('#exitBypassText').value='*.com'
+        await run('exit:saveBypass')
+        if(!$('#dialog')||$('.exitFormError').hidden||$('#exitBypassText').value!=='*.com')throw Error('Invalid whitelist was not retained for correction')
+        dismiss()
+        await run('exit:subscriptionMenu',$('[data-act="exit:subscriptionMenu"]'))
+        const menu=$('#exitSubscriptionMenu')
+        const addChoices=menu?Array.from(menu.querySelectorAll('button'),button=>button.textContent).join(','):''
+        const opensMenuFirst=!$('#dialog')&&addChoices==='添加订阅链接,导入本地 YAML'
+        await run('exit:addSubscription',menu.querySelector('[data-act="exit:addSubscription"]'))
+        const packageForm=$('#dialog'),link=$('#exitSourceURL'),submit=packageForm.querySelector('[type=submit]')
+        const linkOnly=!$('#exitSourceName')&&!packageForm.querySelector('input[type=file]')&&link.type==='password'&&submit.disabled
+        link.value='http://subscription.example/test'
+        link.dispatchEvent(new Event('input',{bubbles:true}))
+        const submitEnabled=!submit.disabled
+        dismiss()
+        let linkImportWorks=true
+        if(fixture){
+         await run('exit:addSubscription')
+         const input=$('#exitSourceURL')
+         input.value=fixture+'?reject=1'
+         input.dispatchEvent(new Event('input',{bubbles:true}))
+         await run('exit:saveSubscriptionLink')
+         const retained=$('#exitSourceURL')===input&&!$('.exitFormError').hidden&&$('.exitFormError').textContent.includes('HTTP 403')
+         input.value=fixture
+         input.dispatchEvent(new Event('input',{bubbles:true}))
+         await run('exit:saveSubscriptionLink')
+         linkImportWorks=retained&&!$('#dialog')&&subscriptionRow(exitLibrary().subscriptions.at(-1),false).includes('模拟服务商')&&exitSource().name==='本地迁移'
+        }
+        const importedRow=$('.exitTable tbody tr')
+        await run('exit:manageProfile',importedRow.querySelector('[data-act="exit:manageProfile"]'))
+        await run('exit:profile',$('#exitSubscriptionMenu [data-act="exit:profile"]'))
+        const preserved=$('#exitPassword').value===''&&$('#exitExpires').value==='2035-01-01'
+        $('#exitName').value='模拟出口'
+        $('#exitServer').value='exit.example'
+        $('#exitPort').value='1080'
+        $('#exitExpected').value='8.8.4.4'
+        $('#exitUser').value='simulated'
+        await run('exit:saveProfile')
+        const row=$('.exitTable tbody tr')
+        await run('exit:selectProfile',row.querySelector('[data-act="exit:selectProfile"]'))
+        const takesEffect=exitDraft.useStatic&&$('.exitTable tbody tr').classList.contains('selected')
+        const saving=run('exit:saveChoice')
+        $('#saveExitChoice [data-choice=confirm]').click()
+        await saving
+        const savedChoice=exitLibrary().connection.useStatic&&$('.exitEntryName').textContent.includes('已保存')
+        const search=$('[name="exitQuery"]')
+        search.value='missing-fixture'
+        search.dispatchEvent(new Event('input',{bubbles:true}))
+        const filtered=$('.exitTableEmpty').textContent.includes('没有匹配')
+        search.value=''
+        search.dispatchEvent(new Event('input',{bubbles:true}))
+        await run('dashboard')
+        await run('staticExit')
+        const checks={bundledSetup,opensMenuFirst,linkOnly,submitEnabled,preserved,linkImportWorks,appShown,takesEffect,savedChoice,filtered}
+        for(const [name,passed] of Object.entries(checks))if(!passed)throw Error('Static exit check failed: '+name)
+        return order==='useStatic,followTimezone,routeChinaThroughExit,chromeLanguage'&&
+         exitDraft.system&&$('.exitBypass').textContent.includes('2 条 · example.cn、WorkNook Fixture')&&
+         $('[name="followTimezone"]').checked&&$('.exitSources').textContent.includes('模拟订阅') &&
+         $('.exitTable').textContent.includes('模拟出口') &&
+         $('.exitConnection').textContent.includes('当前公网出口') &&
+         !$('.staticExit').innerHTML.includes('fixture-password')
+        """
+        let fixture = ProcessInfo.processInfo.environment["NOOK_EXIT_SUBSCRIPTION_FIXTURE"] ?? ""
+        let result = try await ui.callAsyncJavaScript(script,arguments:["fixture":fixture],in:nil,contentWorld:.page)
+        guard result as? Bool == true,
+              let saved = try vault.read()?.data(using:.utf8),
+              let data = try JSONSerialization.jsonObject(with:saved) as? [String:Any],
+              let config = data["staticExit"] as? [String:Any],
+              let connection = config["connection"] as? [String:Any], connection["followTimezone"] as? Bool == true,
+              connection["apps"] as? [String] == ["/Applications/WorkNook Fixture.app"],
+              let exits = config["exits"] as? [[String:Any]], exits.count == 1,
+              exits.first?["password"] as? String == "fixture-password" else { throw VaultFailure.invalid }
+        if ProcessInfo.processInfo.environment["NOOK_EXIT_SNAPSHOT"] == "1" {
+            _ = try await ui.callAsyncJavaScript("""
+                await exitStatusPending
+                clearTimeout(exitPoll)
+                $('#toast').className=''
+                exitStatus={state:'connected',system:true,dns:true,coreReady:true,serviceInstalled:true,ip:'203.0.113.120',verifiedAt:Date.now(),location:{country:'US',region:'California',city:'Los Angeles',timezone:'America/Los_Angeles'}}
+                exitLatencies.set(exitDraft.subscription,new Map([[exitDraft.relay,{ok:true,delay:146}]]))
+                exitDraft.chinaDirect=false
+                db.staticExit.connection.chinaDirect=false
+                appliedExitDraft=exitConfigurationKey(exitDraft)
+                drawStaticExit()
+                $('.exitOverview').scrollTop=0
+                """,arguments:[:],in:nil,contentWorld:.page)
+            try await Task.sleep(for:.milliseconds(250))
+            let image = try await ui.takeSnapshot(configuration:nil)
+            let png = NSBitmapImageRep(data:image.tiffRepresentation!)!.representation(using:.png,properties:[:])!
+            try png.write(to:URL(fileURLWithPath:".build/static-exit-verified.png"))
+        }
+        print("Static exit UI, native bridge and vault passed")
+    }
+
     private func checkEnvironments() async throws {
         let hosts = ["chatgpt.com","auth.openai.com","github.com","claude.ai","claude.com","console.anthropic.com",
                      "mail.google.com","mail.qq.com","accounts.google.com","outlook.live.com","outlook.office.com",

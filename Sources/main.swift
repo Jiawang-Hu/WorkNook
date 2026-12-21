@@ -3,13 +3,14 @@ import WebKit
 
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     var window:WorkspaceWindow!
     var ui:Desktop!
     var importingProjects = Set<UUID>()
     #if TESTING
     lazy var materialClipboard = NSPasteboard.withUniqueName()
     var testMaterialSelection:[URL]?
+    var testOpenPanel: ((NSOpenPanel) -> [URL]?)?
     var testMaterialOp:(String,[URL])?
     var testMaterialMenu:((NSMenu)->Void)?
     #else
@@ -20,6 +21,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     private var opening: UUID?
     var profiles:[UUID:BrowserProfile] = [:]
     let siteConnections = SiteConnections()
+    private let staticExit = StaticExitBridge()
     private(set) var environments = BrowserEnvironments()
 
     private func profileFor(_ id:UUID,kind:PageKind,url:URL) -> BrowserProfile {
@@ -216,6 +218,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         ui.autoresizingMask = [.width,.height]
         ui.underPageBackgroundColor = w.backgroundColor
         ui.navigationDelegate = self
+        ui.uiDelegate = self
         ui.registerForDraggedTypes(ui.registeredDraggedTypes + [.fileURL])
         ui.onMaterialDrag = { [weak self] state in
             guard let self else { return }
@@ -251,6 +254,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         #endif
         alignLights()
         ui.loadFileURL(start,allowingReadAccessTo:start.deletingLastPathComponent())
+        Task { @MainActor in await staticExit.recoverSettings(window: window) }
         NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp,.rightMouseDown,.keyDown,.flagsChanged,.scrollWheel]) { [weak self] e in
             guard let self, e.window === self.window else { return e }
             if self.ui.materialDragSource.consumesRecoveryEvent(e) { return nil }
@@ -463,6 +467,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     // Closing the window should preserve the live pages, including sessions
     // scoped to the current browser lifetime. Explicit Quit still terminates.
     func applicationWillTerminate(_ notification:Notification) {
+        staticExit.stop()
         updates.stop()
         NetworkChanges.shared.stop()
         BrowserData.cleanup()
@@ -525,7 +530,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let workspace = NSMenu(title:"工作空间")
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = workspace
-        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("驾驶舱","0","dashboard"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
+        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("驾驶舱","0","dashboard"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("静态出口","5","staticExit"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
             let item = workspace.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
             item.target = self
             item.representedObject = command
@@ -649,6 +654,22 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
         decisionHandler(action.request.url == start && action.targetFrame?.isMainFrame == true ? .allow:.cancel)
     }
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard webView === ui, frame.isMainFrame, frame.request.url == start,
+              !quitting, window.attachedSheet == nil else { completionHandler(nil); return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = !parameters.allowsDirectories
+        panel.allowsMultipleSelection = !parameters.allowsDirectories && parameters.allowsMultipleSelection
+        panel.prompt = "导入"
+        #if TESTING
+        if let testOpenPanel { completionHandler(testOpenPanel(panel)); return }
+        #endif
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
         cancelPendingLibrary()
         opening = nil
@@ -713,6 +734,17 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 return
             case "appVersion":
                 reply(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,nil)
+                return
+            case "staticExit":
+                Task { @MainActor in
+                    do {
+                        let result = try await staticExit.perform(value,data:data,window:window)
+                        if !quitting && (value == "connect" || value == "disconnect") {
+                            siteConnections.networkChanged()
+                        }
+                        reply(result,nil)
+                    } catch { reply(nil,error.localizedDescription) }
+                }
                 return
             case "selectMail":
                 if UUID(uuidString:value) != nil && UserDefaults.standard.string(forKey:"lastMail") != value {

@@ -308,13 +308,18 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .settingsDialog{position:relative;width:590px;padding:27px 22px 25px;border-radius:24px;background:linear-gradient(135deg,#fffeff,#f9f8fc)}
 .settingsDialog h2{margin:0 13px 23px;font-size:25px}
 .settingsClose{position:absolute;top:23px;right:22px;color:var(--sub);border-radius:10px}
+.settingsGroup+.settingsGroup{margin-top:20px}
+.settingsGroupTitle{margin:0 10px 8px;color:var(--sub);font-size:14px;font-weight:600}
 .settingsPanel{padding:0 20px;border-radius:18px;background:#eff0fb}
 .settingsRow{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;gap:17px;padding:18px 0}
+.settingsRow+.settingsRow{border-top:1px solid var(--line)}
 .settingsIcon{display:grid;place-items:center;width:44px;height:44px;border-radius:11px;color:#504ae5;background:#e0e3fb}
 .settingsUpdate .settingsIcon{color:#5a65aa}
 .settingsCopy h3{font-size:17px;font-weight:640;line-height:1.3}
 .settingsCopy p{margin-top:4px;color:var(--sub);line-height:1.5}
 .settingsVersion{margin-inline-start:.35em;font-variant-numeric:tabular-nums}
+.settingsRelease{margin-top:7px;justify-content:flex-start;text-align:left;font-size:13px}
+.settingsStaticExit select{width:auto;margin:0}
 .settingsDialog .foot{margin-top:34px}
 .settingsDialog :is(.outline,.foot button){min-width:96px;border-radius:11px}
 .settingsDialog .outline{border:1px solid #c6cce4;background:#f5f6fd}

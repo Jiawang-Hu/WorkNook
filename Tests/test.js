@@ -29,7 +29,7 @@ const attachFile=async(label='待办资料')=>{
  assert($('.materialName bdi')?.textContent==='验收清单.md','attach file')
 }
 const navItems=$$('aside.sidebar nav [data-act=nav]')
-assert(navItems.map(item=>item.dataset.id).join() === 'dashboard,mail,account,project,todo'&&!$('header [data-act=nav]'),'all modules in sidebar')
+assert(navItems.slice(0,5).map(item=>item.dataset.id).join() === 'dashboard,mail,account,project,todo'&&!$('header [data-act=nav]'),'core modules are ordered in the sidebar')
 assert(navItems[0].getBoundingClientRect().bottom<navItems[1].getBoundingClientRect().top,'vertical navigation')
 if(stage==='dashboard'){
  assert(section==='dashboard'&&$('.dashboard')&&!webID,'dashboard is the first screen')
@@ -1089,14 +1089,19 @@ if(stage==='todo-nested-projects'){
  await wait()
  assert(current()===todoProject(key)&&$('.projectChildren .projectChildren .projectChildren .item.selected'),'jump through all ancestor levels')
  const selectProject=project=>click('.entries .item[data-id="'+project.id+'"]')
+ selectProject(child)
+ assert($('.materials')?.dataset.owner===child.id&&!$('.materialTree'),'an intermediate project shows its own material list')
+ await attachFile('项目资料')
+ selectProject(nested)
+ assert($('.materials')?.dataset.owner===nested.id&&!$('.materialTree'),'each nested parent shows its own material list')
+ await $('.materials').refresh()
+ assert(!$('.materialRow'),'nested project does not show files from its parent')
  selectProject(root)
  await $('.materialTree').refresh()
- assert($('.materialCount').textContent==='3 个子项目 · 1 条待办 · 0 项资料'&&
+ assert($('.materialCount').textContent==='3 个子项目 · 1 条待办 · 1 项资料'&&
+  $('.treeList .treeFile[data-owner="'+child.id+'"]')&&
   $('.treeList [data-branch="'+child.id+'"] [data-branch="'+nested.id+'"] [data-branch="'+leaf.id+'"] [data-branch="todo:'+selection.todo+'"]'),
-  'root material tree includes the nested project and its task')
- selectProject(child)
- await $('.materialTree').refresh()
- assert($('.materialCount').textContent==='2 个子项目 · 1 条待办 · 0 项资料','an intermediate project shows its own subtree')
+  'root material tree includes files and tasks from all levels')
  click('.entries [data-act=rowMore][data-id="'+child.id+'"]')
  click('#rowMenu [data-option=delete]')
  click('#removeChildren')
