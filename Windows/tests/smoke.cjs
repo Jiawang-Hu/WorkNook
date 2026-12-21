@@ -284,6 +284,7 @@ async function test() {
       await until(()=>frame.executeJavaScript("document.activeElement.value").then(text=>text===value),'模拟手动输入未完成')
       await until(()=>!browser.offer,'手动输入后登录建议仍然打开')
       wc.sendInputEvent({type:'keyDown',keyCode:'Return'})
+      wc.sendInputEvent({type:'char',keyCode:'Return'})
       wc.sendInputEvent({type:'keyUp',keyCode:'Return'})
     }
     for (const row of rows) {
