@@ -160,28 +160,30 @@ test('material sort uses numeric filename order, kind and timestamps without cha
  assert.deepEqual(files.map(f=>f.name),['a10','a2','b'])
 })
 
-test('parent projects show their add button and a tree scoped by stable keys',t=>{
+test('only top-level projects with children show the full material tree',t=>{
  const parent={...rows[0],id:'new-parent',materialFolder:'a'}
  const child={...rows[2],id:'new-child',materialFolder:'c',parentKey:'a'}
+ const grandchild={type:'project',id:'grandchild',name:'移动端',user:'公司',parentKey:'c'}
  const direct={id:'direct',name:'直属任务',projectKey:'a',status:'done'}
  const task={id:'nested',name:'子任务 <1>',projectKey:'c',status:'pending'}
- ctx.fixture={items:[parent,child,rows[1]],todos:[direct,task,{...task,id:'other',name:'无关任务',projectKey:'b'}]}
+ ctx.fixture={items:[parent,child,grandchild,rows[1]],todos:[direct,task,{...task,id:'other',name:'无关任务',projectKey:'b'}]}
  vm.runInContext('db=fixture',ctx)
  t.after(()=>{vm.runInContext('db={items:[]}',ctx);delete ctx.fixture})
  const overview=projectDetail(parent)
  assert.match(overview,/materialTree/)
  assert.match(overview,/data-owner="new-parent"[\s\S]*addMaterials/)
  assert.doesNotMatch(overview,/batchMaterials/)
- for(const project of [child,rows[1]]){
-  assert.match(projectDetail(project),new RegExp('data-owner="'+project.id+'"'))
+ for(const project of [child,grandchild,rows[1]]){
+  assert.match(projectDetail(project),new RegExp('class="sheet materials" data-owner="'+project.id+'"'))
   assert.doesNotMatch(projectDetail(project),/materialTree/)
  }
  const file={name:'<文档>.md',id:'copy-"',kind:'Markdown 文档'}
- const files={[parent.id]:[],[child.id]:[file],'todo:nested':[file],'todo:direct':[],b:[file]}
+ const files={[parent.id]:[],[child.id]:[file],[grandchild.id]:[],'todo:nested':[file],'todo:direct':[],b:[file]}
  const branchStates=new Map([[child.id,false]])
  const render=()=>ctx.materialTreeContents(parent,files,branchStates)
  const {html,summary}=render()
- assert.equal(summary,'1 个子项目 · 2 条待办 · 2 项资料')
+ assert.equal(summary,'2 个子项目 · 2 条待办 · 2 项资料')
+ assert.match(html,/data-branch="new-child"[\s\S]*data-branch="grandchild"/)
  assert.match(html,/data-branch="new-child"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="false"[\s\S]*data-owner="new-child"[\s\S]*data-branch="todo:nested"[\s\S]*data-owner="todo:nested"/)
  assert.match(html,/data-branch="todo:nested"><button type="button" class="treeHeading treeToggle"[^>]*aria-expanded="false"/)
  branchStates.set('todo:nested',true)
@@ -204,6 +206,6 @@ test('parent projects show their add button and a tree scoped by stable keys',t=
  task.projectKey='b'
  assert.doesNotMatch(render().html,/子任务/)
  assert.doesNotMatch(render().html,/aria-label="(?:项目资料|待办事项)"/)
- ctx.fixture.items.splice(1,1)
- assert.match(projectDetail(parent),/addMaterials/)
+ ctx.fixture.items.splice(1,2)
+ assert.match(projectDetail(parent),/class="sheet materials" data-owner="new-parent"/)
 })

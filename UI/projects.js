@@ -151,7 +151,8 @@ function projectList(groups,selected,searching){
 }
 function projectDetail(r){
  const owner=projectOwner(r)
- const breadcrumb=projectAncestors(r).reverse().map(parent=>
+ const ancestors=projectAncestors(r).reverse()
+ const breadcrumb=ancestors.map(parent=>
   ` / <button class="link" data-act="select" data-id="${esc(parent.id)}" title="查看父项目资料">${esc(parent.name)}</button>`).join('')
  const site=r.url?detailField('globe','项目网址',`<button class="link" data-act="open" title="在 WorkNook 中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
  const note=r.note?detailField('note','备注',`<div class="note">${esc(r.note)}</div>`):''
@@ -169,7 +170,7 @@ function projectDetail(r){
    </div>
    ${site||note?`<div class="projectFields">${site}${note}</div>`:''}
   </section>
-  ${projectChildren(r).length?materialTreePanel(r.id):materialPanel(r.id,r.materials?.length)}
+  ${!ancestors.length&&projectChildren(r).length?materialTreePanel(r.id):materialPanel(r.id,r.materials?.length)}
  </div>`
 }
 
