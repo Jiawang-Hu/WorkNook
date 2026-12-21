@@ -434,10 +434,12 @@ function mountMaterialImports(panel,{updateBar,reveal=()=>{},paste}){
   updateBar()
   try{
    if(source==='paste'&&paste)return await paste()
-   await request(source)
+   const result=await request(source)
    if(active()){
     reveal()
-    notify((source==='drop'?'已移动到':'已复制到')+label)
+    const moved=source==='drop'&&result?.moved!==0
+    if(result?.moved&&result?.copied)notify(`已移动 ${result.moved} 项、复制 ${result.copied} 项资料`)
+    else notify((moved?'已移动到':'已复制到')+label)
    }
   }finally{
    panel.writing=false

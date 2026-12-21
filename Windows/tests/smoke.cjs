@@ -9,15 +9,18 @@ const assert=require('node:assert/strict')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'worknook-test-'))
 app.setPath('userData',temp)
 app.setPath('sessionData',temp)
-const {start}=process.argv.includes('--packaged')?
-  require('../../.build/WorkNook-win-x64/resources/app.asar/main.cjs'):require('../main.cjs')
+const packaged=process.argv.find(arg=>arg.startsWith('--packaged='))?.slice('--packaged='.length) ||
+  (process.argv.includes('--packaged')?path.join(__dirname,'../../.build/WorkNook-win-x64'):null)
+const {start}=packaged?require(path.resolve(packaged,'resources/app.asar/main.cjs')):require('../main.cjs')
 const {Vault}=require('../vault.cjs')
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 async function until(fn,message) {
   for(let i=0;i<100;i++) { if(await fn()) return; await sleep(60) }
   throw Error(message)
 }
+let temporaryFailure=true
 const server=http.createServer((req,res)=>{
+  if (req.url==='/reconnect' && temporaryFailure) return req.socket.destroy()
   res.setHeader('Content-Type','text/html; charset=utf-8')
   res.end('<title>WorkNook 本地测试</title><h1>项目入口</h1><input placeholder="草稿">')
 })
@@ -95,6 +98,19 @@ async function test() {
   await run("run('open')")
   assert.equal(browser.current,web)
   assert.equal(await web.wc.executeJavaScript('document.querySelector("input").value'),'draft')
+  await web.wc.executeJavaScript('document.querySelector("input").dispatchEvent(new Event("input",{bubbles:true}))')
+  await until(()=>web.edited,'未记录网页中的输入')
+  box.hiddenSince=-Infinity
+  await browser.releaseIdle()
+  assert.ok(browser.sleeping.has(mail),'闲置且无输入的后台页应可回收')
+  assert.equal(browser.current,web)
+  await run("run('mail')")
+  if (!browser.current) await run("run('open')")
+  await until(()=>browser.current?.wc.getTitle().includes('本地测试'),'回收后的邮箱标签未恢复')
+  await run("run('details')")
+  await run("run('project')")
+  await run("run('open')")
+  assert.equal(await web.wc.executeJavaScript('document.querySelector("input").value'),'draft')
   await run("run('newTab')")
   const extra=browser.current
   await browser.handle({action:'navigate',value:other,tab:extra.tab,url:'http://127.0.0.1:1/'})
@@ -102,6 +118,24 @@ async function test() {
   await until(()=>run("!!$('.connectionError')"),'未显示重试按钮')
   await browser.handle({action:'navigate',value:other,tab:extra.tab,url})
   await until(()=>extra.wc.getTitle().includes('本地测试'),'失败后改址未恢复')
+  const isVisible=win.isVisible
+  win.isVisible=()=>true // Exercise foreground recovery while the smoke-test window stays hidden.
+  browser.load(extra,url+'reconnect',true)
+  await until(()=>extra.error && extra.reconnecting,'临时网络错误没有等待重连')
+  await until(()=>run("!!$('.connectionWaiting') && !$('.connectionError')"),'重连期间过早显示失败页')
+  temporaryFailure=false
+  await until(()=>!extra.error && !extra.reconnecting && extra.wc.getURL()===url+'reconnect','自动重连未恢复网页')
+  await until(()=>run("!$('.connectionWaiting') && !$('.connectionError')"),'重连成功后等待提示未消失')
+  temporaryFailure=true
+  browser.load(extra,url+'reconnect',true)
+  await until(()=>extra.error && extra.reconnecting,'重连状态未开始')
+  await browser.handle({action:'navigate',value:other,tab:extra.tab,url})
+  await until(()=>!extra.error && !extra.reconnecting && extra.wc.getURL()===url,'改址未取消重连状态')
+  browser.load(extra,url+'reconnect',true)
+  extra.attempt=3 // Exercise the exhausted retry budget without waiting through all backoff delays.
+  await until(()=>extra.error && !extra.reconnecting,'重连次数用完后未结束等待')
+  await until(()=>run("!!$('.connectionError') && !$('.connectionWaiting')"),'重连失败后未显示错误页')
+  win.isVisible=isVisible
   await run("run('closeActiveTab')")
   await run("run('dashboard')")
   browser.close(mail,mail,false)
@@ -127,33 +161,309 @@ async function test() {
   await run("$('.lights button').click()")
   assert.ok(await run("$('#root').classList.contains('compact')"))
   await run("$('.lights button').click()")
+  // Validate the shared native QR bridge with a fictitious provisioning URI.
+  const uri='otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP'
+  const qr=await run('native("renderAuthenticatorQR",'+JSON.stringify(uri)+')')
+  assert.equal(await run('native("authenticatorQR",'+JSON.stringify(qr)+',{source:"drop"})'),uri)
+  // A tree drag should move the selected attachment into another owner using
+  // the same gesture and insertion-zone code used by the real UI.
+  const child=randomUUID(),childKey=randomUUID(),leaf=randomUUID(),sibling=randomUUID()
+  const hierarchy=[
+    {type:'project',id:child,name:'资料子项目',user:'个人',parentKey:project.id,materialFolder:childKey},
+    {type:'project',id:leaf,name:'末级项目',user:'个人',parentKey:childKey},
+    {type:'project',id:sibling,name:'同级项目',user:'个人',parentKey:project.id}
+  ]
+  await run('commit(()=>db.items.push(...'+JSON.stringify(hierarchy)+'))')
+  fs.writeFileSync(path.join(files.folder(project.id),'树测试.txt'),'tree fixture')
+  fs.writeFileSync(path.join(files.folder(child),'child.txt'),'child fixture')
+  fs.writeFileSync(path.join(files.folder(leaf),'leaf.txt'),'leaf fixture')
+  await run("run('project')")
+  for (const [selected,attachment] of [[child,'child.txt'],[leaf,'leaf.txt']]) {
+    await run(`$('.entries [data-act="select"][data-id="${selected}"]').click()`)
+    assert.equal(await run("$('.materialTree')===null"),true,'子项目应直接显示自己的资料列表')
+    assert.equal(await run("$('.materials').dataset.owner"),selected)
+    await until(()=>run("!!$('.materialList [data-file]')"),'子项目资料列表未载入')
+    assert.deepEqual(await run("$$('.materialList [data-file]').map(row=>row.dataset.file)"),[attachment])
+  }
+  const listRow='.materialList [data-file="leaf.txt"]'
+  const leafFolder=files.folder(leaf),siblingFolder=files.folder(sibling)
+  const fileClipboard=files.fileClipboard
+  let clipboardPaths=[]
+  files.fileClipboard=async paths=>{
+    if (!paths) return clipboardPaths
+    clipboardPaths=paths
+    return true
+  }
+  try {
+    await run(`$('${listRow}').click()`)
+    ui.sendInputEvent({type:'keyDown',keyCode:'C',modifiers:['control']})
+    ui.sendInputEvent({type:'keyUp',keyCode:'C',modifiers:['control']})
+    await until(()=>clipboardPaths[0]===path.join(leafFolder,'leaf.txt'),'资料列表 Ctrl+C 未复制所选资料')
+    ui.sendInputEvent({type:'keyDown',keyCode:'V',modifiers:['control']})
+    ui.sendInputEvent({type:'keyUp',keyCode:'V',modifiers:['control']})
+    await until(()=>run(`!!$('.materialList [data-file="leaf (2).txt"]') && !$('.materials').writing`),'资料列表 Ctrl+V 未创建副本')
+    assert.ok(fs.existsSync(path.join(leafFolder,'leaf.txt')),'粘贴应保留原件')
+  } finally { files.fileClipboard=fileClipboard }
+  ui.sendInputEvent({type:'keyDown',keyCode:'A',modifiers:['control']})
+  ui.sendInputEvent({type:'keyUp',keyCode:'A',modifiers:['control']})
+  await until(()=>run(`$$('.materialList [aria-selected="true"]').length===2`),'资料列表未选中两份资料')
+  const listFrom=await center(listRow),listTo=await center(`.entries [data-act="select"][data-id="${sibling}"]`)
+  ui.sendInputEvent({type:'mouseDown',...listFrom,button:'left',clickCount:1})
+  ui.sendInputEvent({type:'mouseMove',x:listFrom.x,y:listFrom.y+8,modifiers:['leftButtonDown']})
+  await until(()=>run("$('.listDragPreview')?.textContent.includes('2 项')"),'资料列表未显示跟随鼠标的拖动预览')
+  const previewLeft=await run("$('.listDragPreview').style.left")
+  ui.sendInputEvent({type:'mouseMove',...listTo,modifiers:['leftButtonDown']})
+  await until(()=>run(`$('.listDragPreview')?.style.left!==${JSON.stringify(previewLeft)}`),'资料列表的拖动预览未跟随鼠标')
+  ui.sendInputEvent({type:'mouseUp',...listTo,button:'left',clickCount:1})
+  await until(()=>run("!$('.listDragPreview')"),'结束拖动后未移除预览')
+  assert.equal(await run("$('.materials').dataset.owner"),leaf)
+  assert.deepEqual(fs.readdirSync(leafFolder).sort(),['leaf (2).txt','leaf.txt'])
+  assert.deepEqual(fs.readdirSync(siblingFolder),[])
+  await run(`$('.entries [data-act="select"][data-id="${project.id}"]').click()`)
+  const treeAttachment=owner=>`.materialTree .treeFile[data-owner="${owner}"][data-file="树测试.txt"]`
+  const rootAttachment=treeAttachment(project.id)
+  await until(()=>run(`!!$('${rootAttachment}')`),'顶层父项目的资料树未显示附件')
+  assert.equal(await run("$('.treeList > li').dataset.branch"),project.id)
+  assert.equal(await run(`!!$('.treeList [data-branch="${leaf}"]') && !!$('.treeList [data-branch="${sibling}"]') && !$('.treeList [data-branch="${other}"]')`),true)
+  assert.equal(await run("!!$('.treeList [data-branch^=\"todo:\"]')"),true)
+  const from=await center(rootAttachment),to=await center('[data-drop-owner="'+child+'"]')
+  ui.sendInputEvent({type:'mouseDown',...from,button:'left',clickCount:1})
+  ui.sendInputEvent({type:'mouseMove',x:from.x,y:from.y+8,modifiers:['leftButtonDown']})
+  ui.sendInputEvent({type:'mouseMove',...to,modifiers:['leftButtonDown']})
+  await until(()=>run("!!$('.treeDropTarget')"),'资料树拖动目标未高亮')
+  ui.sendInputEvent({type:'mouseUp',...to,button:'left',clickCount:1})
+  await until(()=>fs.existsSync(path.join(files.folder(child),'树测试.txt')),'资料树拖动未移动文件')
+  assert.equal(fs.existsSync(path.join(files.folder(project.id),'树测试.txt')),false)
+  await until(()=>run("!!$('.materialTree .treeFile') && !$('.materialTree').writing"),'资料树拖动后未刷新')
+  let dragItem
+  const startDrag=ui.startDrag
+  ui.startDrag=item=>{dragItem=item}
+  try {
+    async function checkDragOut(selector,expected,started) {
+      dragItem=undefined
+      const point=await center(selector)
+      await run("document.addEventListener('pointerdown',e=>window.testPointer=e.pointerId,{once:true,capture:true})")
+      ui.sendInputEvent({type:'mouseDown',...point,button:'left',clickCount:1})
+      ui.sendInputEvent({type:'mouseMove',x:point.x+8,y:point.y,modifiers:['leftButtonDown']})
+      await until(()=>run(started),'资料未进入拖出状态')
+      await run("document.dispatchEvent(new PointerEvent('pointermove',{pointerId:window.testPointer,button:0,buttons:1,clientX:-10,clientY:100,bubbles:true}))")
+      await until(()=>dragItem,'资料拖出未交给 Windows 原生拖放')
+      assert.deepEqual(dragItem.files,[expected])
+      assert.ok(!dragItem.icon.isEmpty())
+      ui.sendInputEvent({type:'mouseUp',...point,button:'left',clickCount:1})
+    }
+    await checkDragOut(treeAttachment(child),path.join(files.folder(child),'树测试.txt'),"!$('.treeDragPreview').hidden")
+    await run(`$('.entries [data-act="select"][data-id="${leaf}"]').click()`)
+    await until(()=>run(`!!$('${listRow}')`),'子项目的资料列表未显示原文件')
+    await checkDragOut(listRow,path.join(leafFolder,'leaf.txt'),"!!$('.listDragPreview')")
+  } finally { ui.startDrag=startDrag }
+  await run("run('dashboard')")
   if (process.argv.includes('--login')) {
-    // A reserved domain served in-memory in the test partition. No real requests.
-    const testMail={type:'mail',id:randomUUID(),url:'https://login.example.test/',user:'unit@example.test',pass:'demo-secret'}
-    await run('commit(()=>db.items.push('+JSON.stringify(testMail)+'))')
-    const profile=browser.profile(testMail)
-    profile.protocol.handle('https',()=>new Response(
-      '<title>Sign in</title><form method="post" action="/login"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button>Sign in</button></form>',
-      {headers:{'content-type':'text/html'}}))
+    // Serve all login documents in-memory inside their own test partitions.
+    const qqFrame='https://graph.qq.com/connect/?appid=102013353&redirect_uri=https%3A%2F%2Fwx.mail.qq.com%2Flist%2Freadtemplate'
+    const qqInbox='https://wx.mail.qq.com/home/index'
+    const landing='https://www.microsoft.com/zh-cn/microsoft-365/outlook/email-and-calendar-software-microsoft-outlook'
+    const picker='https://outlook.live.com/mail/?prompt=select_account'
+    const rows=[
+      {url:'https://login.example.test/',login:'https://login.example.test/',user:'unit@example.test'},
+      {url:'https://outlook.live.com/mail/',login:'https://login.microsoftonline.com/signin',user:'unit@outlook.com'},
+      {url:'https://mail.google.com/',login:'https://accounts.google.com/signin',user:'unit@gmail.com'},
+      {url:'https://mail.qq.com/',login:qqFrame,user:'123456789@qq.com'}
+    ].map(row=>({...row,type:'mail',id:randomUUID(),pass:'demo-secret'}))
+    await run('commit(()=>db.items.push(...'+JSON.stringify(rows)+'))')
     win.setOpacity(0)
     win.show()
     win.focus()
+    const reply=html=>new Response(html,{headers:{'content-type':'text/html; charset=utf-8'}})
+    const pair='<form method="post" action="/login"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button>Sign in</button></form>'
+    const firstStep='<form method="post" action="/signin"><input name="identifier" type="email" autocomplete="username"><button>Next</button></form>'
+    async function enterAccount(wc,frame,value) {
+      wc.focus()
+      await frame.executeJavaScript("(()=>{const field=document.querySelector('input:not([type=hidden])');field.value='';field.focus()})()")
+      await wc.insertText(value)
+      await until(()=>frame.executeJavaScript("document.activeElement.value").then(text=>text===value),'模拟手动输入未完成')
+      await until(()=>!browser.offer,'手动输入后登录建议仍然打开')
+      wc.sendInputEvent({type:'keyDown',keyCode:'Return'})
+      wc.sendInputEvent({type:'keyUp',keyCode:'Return'})
+    }
+    for (const row of rows) {
+      const qq=row.login===qqFrame, twoSteps=!qq && row.login!==row.url
+      const microsoft=row.url==='https://outlook.live.com/mail/',google=row.url==='https://mail.google.com/'
+      const visited=[]
+      let signedIn=false,aliasInbox=false
+      const redirect=location=>new Response(null,{status:302,headers:{location}})
+      const profile=browser.profile(row)
+      profile.protocol.handle('https',({url})=>{
+        visited.push(url)
+        if (qq && url===row.url) return reply('<title>QQ邮箱</title><iframe style="margin:75px 0 0 67px;border:5px solid;transform:scale(.9);transform-origin:top left" src="'+qqFrame+'" width="350" height="300"></iframe>')
+        if (qq && url===qqInbox) return reply('<title>QQ邮箱</title><header><span>987654321@qq.com</span></header><main>sender@qq.com</main>')
+        if (qq) return reply('<title>QQ登录</title><div class="password-login-panel"><p>账密登录</p><input style="width:240px" name="qq" type="text" autocomplete="off" placeholder="请输入QQ号"><p><input style="width:240px" name="password" type="password" autocomplete="current-password"></p><input type="checkbox"><button>登录</button></div>')
+        if (microsoft && url===row.url) return signedIn?reply(aliasInbox?
+          '<title>Inbox - outlook_0123456789ABCDEF@outlook.com - Outlook</title><main id="MainModule">Inbox</main>':
+          '<title>Inbox - unit@outlook.com - Outlook</title>'):redirect(landing)
+        if (microsoft && url===picker) return redirect(row.login)
+        if (microsoft && url===landing) return reply('<title>Microsoft Outlook</title>产品介绍')
+        if (google && url===row.url+'mail/') return redirect(row.url+'mail/u/0/')
+        if (google && url===row.url+'mail/u/0/') {
+          if (signedIn) return reply('<title>Inbox - Gmail</title><div id="gb"><a href="https://accounts.google.com/SignOutOptions" aria-label="Google Account (new@gmail.com)">Account</a></div><main>sender@gmail.com</main>')
+          const page=browser.current
+          assert.ok(page.retry && page.request===url,'Gmail 同源邮箱入口重定向后应保持可重试')
+          return redirect(row.login)
+        }
+        return reply('<title>Sign in</title>'+ (twoSteps?firstStep:pair))
+      })
+      await run("run('mail')")
+      await run('select('+JSON.stringify(row.id)+')')
+      if (!browser.current) await run("run('open')")
+      const wc=browser.current.wc
+      // The invisible test window must still deliver focus and visibility events.
+      wc.setBackgroundThrottling(false)
+      wc.on('preload-error',(_,file,err)=>console.error(file,err))
+      await until(()=>wc.mainFrame.framesInSubtree.some(f=>f.url===row.login),'模拟邮箱未加载 '+row.login)
+      if (microsoft) assert.equal(visited.filter(url=>url===picker).length,1,'Outlook 介绍页应自动转到登录入口一次')
+      if (google) assert.ok(visited.includes(row.url+'mail/')&&!visited.includes(row.url),'Gmail 应直接打开邮箱入口')
+      const frame=wc.mainFrame.framesInSubtree.find(f=>f.url===row.login)
+      await until(()=>frame.executeJavaScript('!!document.querySelector("input")'),'模拟登录框未加载')
+      assert.equal(await frame.executeJavaScript('typeof require+":"+typeof process+":"+typeof window.webkit'),'undefined:undefined:undefined')
+      await frame.executeJavaScript('window.submits=0;document.addEventListener("submit",e=>{e.preventDefault();++submits})')
+      wc.focus()
+      await frame.executeJavaScript('document.querySelector("input").focus()')
+      const checkSuggestion=async()=>{
+        await until(()=>browser.offer?.visible && browser.offer.frame===frame,'登录建议没有出现 '+row.login)
+        const popup=browser.suggestion
+        assert.equal(popup.isFocusable(),false,'填充建议不应抢占登录框焦点')
+        await until(()=>popup.webContents.executeJavaScript('document.querySelector("strong").textContent')
+          .then(label=>label===row.user),'登录建议账号不正确')
+        const field=await frame.executeJavaScript('document.activeElement.getBoundingClientRect().toJSON()')
+        if (qq) {
+          const owner=await wc.executeJavaScript('document.querySelector("iframe").getBoundingClientRect().toJSON()')
+          field.x=owner.x+(5+field.x)*.9
+          field.y=owner.y+(5+field.y)*.9
+          field.width*=.9
+          field.height*=.9
+        }
+        const bounds=browser.current.view.getBounds(),content=win.getContentBounds(),popupBounds=popup.getContentBounds()
+        const width=Math.min(Math.max(200,Math.round(field.width)),420,bounds.width)
+        const expectedX=content.x+bounds.x+Math.max(0,Math.min(Math.round(field.x),bounds.width-width))
+        const expectedY=content.y+bounds.y+Math.round(field.y+field.height)+4
+        assert.ok(Math.abs(popupBounds.x-expectedX)<=3 && Math.abs(popupBounds.y-expectedY)<=3,
+          '建议应紧贴输入框下方 '+row.login+' '+JSON.stringify({popupBounds,expectedX,expectedY}))
+        return popup
+      }
+      const clickSuggestion=async()=>{
+        const popup=await checkSuggestion()
+        popup.webContents.sendInputEvent({type:'mouseDown',x:20,y:20,button:'left',clickCount:1})
+        popup.webContents.sendInputEvent({type:'mouseUp',x:20,y:20,button:'left',clickCount:1})
+      }
+      if (row.login===row.url) {
+        await checkSuggestion()
+        wc.sendInputEvent({type:'keyDown',keyCode:'Return'})
+        wc.sendInputEvent({type:'keyUp',keyCode:'Return'})
+      } else {
+        if (qq) {
+          await checkSuggestion()
+          const previous=browser.offer.id
+          await frame.executeJavaScript('document.querySelector("[type=password]").focus()')
+          await until(()=>browser.offer?.visible && browser.offer.id!==previous,'QQ 密码框建议没有更新')
+        }
+        await clickSuggestion()
+      }
+      const expected=qq?row.user.split('@')[0]:row.user
+      await until(()=>frame.executeJavaScript('document.querySelector("input").value')
+        .then(value=>value===expected),'选择建议后账号没有填入 '+row.login)
+      if (twoSteps) {
+        await frame.executeJavaScript('document.body.innerHTML='+JSON.stringify('<h1>Sign in</h1><form><input type="hidden" name="username" value="'+row.user+'"><input type="password" autocomplete="current-password"><button>Sign in</button></form>')+';document.querySelector("[type=password]").focus()')
+        await clickSuggestion()
+      }
+      await until(()=>frame.executeJavaScript('document.querySelector("[type=password]").value==="demo-secret"'),'选择建议后密码没有填入 '+row.login)
+      assert.equal(await frame.executeJavaScript('submits'),0)
+      if (google) {
+        // Sign in with a different account without using a credential suggestion.
+        await browser.handle({action:'home',value:row.id})
+        await until(()=>browser.current.committed && browser.current.titleReady && wc.getURL()===row.login,'未重新打开 Google 登录页')
+        await until(()=>wc.executeJavaScript('!!document.querySelector("input")'),'Google 手动登录框未加载')
+        await enterAccount(wc,wc.mainFrame,'NewLogin@gmail.com')
+        await until(()=>browser.current.mailLogin?.value==='NewLogin@gmail.com','Google 未记录手动提交的账号')
+        signedIn=true
+        await wc.executeJavaScript('location.href="https://mail.google.com/mail/u/0/";void 0')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='NewLogin@gmail.com','手动登录后邮箱地址未同步')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'','换号后不得保留旧密码')
+      }
+      if (microsoft) {
+        signedIn=true
+        await browser.handle({action:'home',value:row.id})
+        await until(()=>wc.getTitle().startsWith('Inbox'),'已登录 Outlook 应直接保留收件箱')
+        assert.equal(visited.filter(url=>url===picker).length,1,'已有登录不应再次打开账号选择器')
+        await browser.handle({action:'navigate',value:row.id,tab:browser.current.tab,url:landing})
+        await until(()=>wc.getTitle()==='Microsoft Outlook','手动访问介绍页应保留原导航')
+        assert.equal(visited.filter(url=>url===picker).length,1)
+        aliasInbox=true
+        await wc.executeJavaScript('document.title="Inbox - webpage@outlook.com - Outlook"')
+        await wc.executeJavaScript('location.href='+JSON.stringify(row.url)+';void 0')
+        await until(()=>wc.getURL()===row.url && browser.current.titleReady,'Outlook 模拟收件箱未打开')
+        assert.equal(await run("$('.tabName').textContent.trim()"),row.user)
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).user,row.user)
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'demo-secret')
+        await browser.handle({action:'navigate',value:row.id,tab:browser.current.tab,url:row.login})
+        await until(()=>wc.getURL()===row.login && browser.current.titleReady,'未进入 Outlook 换号登录页')
+        await wc.executeJavaScript(`document.querySelector('form').addEventListener('submit',event=>{
+          event.preventDefault()
+          document.title='Wrong credentials'
+        })`)
+        await enterAccount(wc,wc.mainFrame,'ActualLogin@Example.test')
+        await until(()=>browser.current.mailLogin?.value==='ActualLogin@Example.test','Outlook 未记录手动提交的账号')
+        await until(()=>wc.getTitle()==='Wrong credentials','Outlook 模拟提交未显示错误')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).user,row.user,'登录失败不应更新账号')
+        await wc.executeJavaScript('location.href='+JSON.stringify(row.url)+';void 0')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='ActualLogin@Example.test','Outlook 内部标识覆盖了登录时手填的账号')
+        await wc.executeJavaScript('document.title="Inbox - another@outlook.com - Outlook"')
+        await until(()=>run("$('.tabName').textContent.trim()==='ActualLogin@Example.test'"),'Outlook 标签没有同步手填账号')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+      }
+      if (qq) {
+        assert.equal(await frame.executeJavaScript('document.querySelector("[type=checkbox]").checked'),false)
+        const untrusted=qqFrame.replace('102013353','999')
+        await wc.executeJavaScript('document.querySelector("iframe").src='+JSON.stringify(untrusted))
+        await until(()=>wc.mainFrame.frames.some(f=>f.url===untrusted),'模拟非邮箱 QQ 登录框未加载')
+        const bad=wc.mainFrame.frames.find(f=>f.url===untrusted)
+        await until(()=>bad.executeJavaScript('!!document.querySelector("input")'),'模拟非邮箱 QQ 登录框未加载')
+        await bad.executeJavaScript('document.querySelector("input").focus()')
+        await sleep(300)
+        assert.equal(browser.offer,null,'不应为其他 QQ Connect 应用提供邮箱密码')
+        assert.equal(await bad.executeJavaScript('document.querySelector("input").value'),'')
+        await enterAccount(wc,bad,'876543210')
+        assert.equal(browser.current.mailLogin,null)
+        await wc.executeJavaScript('document.querySelector("iframe").src='+JSON.stringify(qqFrame))
+        await until(()=>wc.mainFrame.frames.some(f=>f.url===qqFrame),'QQ 邮箱登录框未重新加载')
+        const qqLogin=wc.mainFrame.frames.find(f=>f.url===qqFrame)
+        await until(()=>qqLogin.executeJavaScript('!!document.querySelector("input")'),'模拟 QQ 邮箱登录框未加载')
+        await enterAccount(wc,qqLogin,'234567890')
+        await until(()=>browser.current.mailLogin?.value==='234567890','QQ 未记录手动提交的号码')
+        await wc.executeJavaScript('location.href='+JSON.stringify(qqInbox)+';void 0')
+        await until(()=>vault.state.db.items.find(item=>item.id===row.id).user==='234567890@qq.com','QQ 邮箱未同步手填号码')
+        await until(()=>run("$('.tabName').textContent.trim()==='234567890'"),'QQ 标签未保留手填号码')
+        assert.equal(vault.state.db.items.find(item=>item.id===row.id).pass,'')
+      }
+    }
+    const legacy={type:'mail',id:randomUUID(),name:'旧邮箱',user:'',pass:'',url:'https://legacy-login.example.test/'}
+    await run('commit(()=>db.items.push('+JSON.stringify(legacy)+'))')
+    browser.profile(legacy).protocol.handle('https',()=>reply('<title>Sign in</title>'+pair))
     await run("run('mail')")
-    await run('select('+JSON.stringify(testMail.id)+')')
+    await run('select('+JSON.stringify(legacy.id)+')')
     if (!browser.current) await run("run('open')")
-    const wc=browser.current.wc
-    wc.on('preload-error',(_,file,err)=>console.error(file,err))
-    await until(()=>wc.getTitle()==='Sign in','模拟邮箱未加载')
-    wc.focus()
-    await wc.executeJavaScript('document.querySelector("input").focus()')
-    await until(()=>browser.offer?.visible,'登录建议没有出现')
-    assert.equal(await wc.executeJavaScript('document.querySelector("[type=password]").value'),'')
-    wc.sendInputEvent({type:'keyDown',keyCode:'Return'})
-    wc.sendInputEvent({type:'keyUp',keyCode:'Return'})
-    await until(()=>wc.executeJavaScript('document.querySelector("[type=password]").value==="demo-secret"'),'选择建议后密码没有填入')
-    assert.equal(await wc.executeJavaScript('document.querySelector("input").value'),testMail.user)
+    const oldPage=browser.current.wc
+    await until(()=>oldPage.executeJavaScript('!!document.querySelector("input")'),'旧邮箱登录页未打开')
+    oldPage.focus()
+    await oldPage.executeJavaScript('document.querySelector("input").focus()')
+    await until(()=>browser.offer?.visible && browser.offer.actions[0]==='prepareLogin','旧邮箱没有添加账号密码入口')
+    browser.suggestion.webContents.sendInputEvent({type:'mouseDown',x:20,y:20,button:'left',clickCount:1})
+    browser.suggestion.webContents.sendInputEvent({type:'mouseUp',x:20,y:20,button:'left',clickCount:1})
+    await until(()=>run("!!$('#dialog')?.dataset.fillOrigin"),'添加账号密码编辑框未打开')
+    await run("$('#user').value='legacy@example.test';$('#pass').value='mock-legacy';run('submit')")
+    await until(()=>oldPage.executeJavaScript('document.querySelector("input").value==="legacy@example.test" && document.querySelector("[type=password]").value==="mock-legacy"'),'保存旧邮箱账号密码后未填充')
+    assert.equal(vault.state.db.items.find(item=>item.id===legacy.id).pass,'mock-legacy')
     win.hide()
-    console.log('Isolated HTTPS login suggestion and confirmed fill passed')
+    console.log('Isolated HTTPS login: keyboard, Microsoft, Google, QQ iframe, mouse and destination checks passed')
   }
   console.log('Windows workspace, DPAPI, tasks, files, tabs and session isolation passed')
 }

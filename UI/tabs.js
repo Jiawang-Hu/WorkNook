@@ -18,7 +18,8 @@ function addTab(r,blank=false,destination){
  selectTab(tab)
  return tab
 }
-function tabLabel(tab){
+function tabLabel(tab,r){
+ if(r?.type==='mail'&&tab.primary&&!tab.blank)return mailLabel(r).account||mailLabel(r).title
  return tab.blank?'新标签页':tab.title||tab.host||'新标签页'
 }
 function tabIcon(r,tab){
@@ -29,7 +30,7 @@ function tabStrip(r,active){
  const tabs=tabsFor(r.id)
  if(!tabs.length)return ''
  const content=tabs.map(tab=>{
-  const title=esc(tabLabel(tab))
+  const title=esc(tabLabel(tab,r))
   return `<div class="accountTab ${active===tab?'active':''}">
    <button class="tabName" data-act="switchTab" data-id="${tab.id}" title="${title}" aria-pressed="${active===tab}">
     ${tabIcon(r,tab)}<span dir="auto">${title}</span></button>
@@ -86,8 +87,16 @@ function updateTabTitle(data){
  const button=$$('.tabName').find(el=>el.dataset.id===data.tab)
  if(!button)return
  if(changed)button.firstElementChild.outerHTML=tabIcon(current(),tab)
- button.title=tabLabel(tab)
+ button.title=tabLabel(tab,current())
  button.lastElementChild.textContent=button.title
+}
+function refreshMailTabLabels(r){
+ for(const button of $$('.tabName')){
+  const tab=tabsFor(r.id).find(t=>t.id===button.dataset.id)
+  if(!tab?.primary)continue
+  button.title=tabLabel(tab,r)
+  button.lastElementChild.textContent=button.title
+ }
 }
 function bindTabAddress(r){
  const input=$('.tabURL'),host=$('.host')

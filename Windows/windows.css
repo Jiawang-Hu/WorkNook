@@ -12,4 +12,7 @@
 .connectionError { height:100%;background:#ffffffde;display:grid;place-content:center;justify-items:center;gap:15px;border-radius:inherit;padding:24px }
 .connectionError p { color:var(--sub);overflow-wrap:anywhere }
 .connectionError div { display:flex;gap:12px;flex-wrap:wrap }
+.connectionWaiting { height:100%;display:grid;place-content:center;color:var(--sub) }
 .loading { transition:width .25s }
+.listDragPreview img { width:1.15em;height:1.15em;object-fit:contain;flex:none }
+.listDragPreview span { white-space:nowrap }

@@ -5,9 +5,10 @@ const fs=require('node:fs')
 const path=require('node:path')
 const os=require('node:os')
 const {randomUUID}=require('node:crypto')
-const {web,loginOrigin,locationFor,mailIdentity}=require('../policy.cjs')
+const {web,loginOrigin,locationFor,mailboxLoginComplete,mailboxProvider}=require('../policy.cjs')
 const {Vault}=require('../vault.cjs')
 const {Materials,branch,safeName}=require('../materials.cjs')
+const {renderQR,decodeQR}=require('../authenticator.cjs')
 
 function tempDir(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'WorkNook-case-'))
@@ -49,9 +50,40 @@ test('restore only recognized inbox positions and addresses',()=>{
   const home='https://mail.google.com/',page=home+'mail/u/0/#inbox'
   assert.equal(locationFor(home,page),page)
   for (const raw of [home+'mail/u/0/?token=abc#inbox',home+'mail/u/0/#search/term','https://evil.test/inbox']) assert.equal(locationFor(home,raw),undefined)
-  assert.equal(mailIdentity(home,page,'Inbox - unit@example.org - Gmail'),'unit@example.org')
-  assert.equal(mailIdentity(home,page,'unit@example.org - Gmail'),undefined)
-  assert.equal(mailIdentity(home,'https://other.test/mail/u/0/','Inbox - unit@example.org - Gmail'),undefined)
+  assert.equal(mailboxLoginComplete(home,page),true)
+  assert.equal(mailboxLoginComplete(home,'https://other.test/mail/u/0/'),false)
+  const outlook='https://outlook.live.com/mail/'
+  assert.equal(mailboxLoginComplete(outlook,outlook),true)
+  assert.equal(mailboxLoginComplete(outlook,outlook+'?prompt=select_account'),false)
+  assert.equal(mailboxLoginComplete(outlook,'https://login.live.com/'),false)
+  const work='https://outlook.office.com/mail/'
+  assert.equal(mailboxLoginComplete(work,work+'inbox'),true)
+  assert.equal(mailboxLoginComplete(work,'https://outlook.cloud.microsoft/mail/inbox'),true)
+  assert.equal(mailboxLoginComplete(work,'https://outlook.office365.com/mail/inbox'),true)
+  assert.equal(mailboxLoginComplete(outlook,work),false)
+  const qq='https://mail.qq.com/'
+  assert.equal(mailboxLoginComplete(qq,qq+'cgi-bin/frame_html'),true)
+  assert.equal(mailboxLoginComplete(qq,'https://wx.mail.qq.com/home/index#/list/1'),true)
+  assert.equal(mailboxLoginComplete(qq,qq+'cgi-bin/loginpage'),false)
+})
+test('session evidence stays on the official Apple mail page or the custom HTTPS origin',()=>{
+  const apple='https://www.icloud.com/mail/'
+  assert.equal(mailboxProvider(apple,apple+'#inbox'),'icloud')
+  assert.equal(mailboxProvider(apple,'https://www.icloud.com.cn/mail/'),'icloud')
+  assert.equal(mailboxProvider(apple,'https://www.icloud.com/photos/'),undefined)
+  assert.equal(mailboxProvider(apple,'https://www.icloud.com.example.test/mail/'),undefined)
+  const custom='https://webmail.example.test:8443/login'
+  assert.equal(mailboxProvider(custom,'https://webmail.example.test:8443/mail'),'custom')
+  assert.equal(mailboxProvider(custom,'https://webmail.example.test/mail'),undefined)
+  assert.equal(mailboxProvider(custom,'https://other.example.test:8443/mail'),undefined)
+  assert.equal(mailboxProvider('http://webmail.example.test/','http://webmail.example.test/mail'),undefined)
+  assert.equal(mailboxLoginComplete(custom,custom),false)
+})
+test('authenticator QR generation and decoding work locally',async()=>{
+  const uri='otpauth://totp/WorkNook%3Aunit?secret=JBSWY3DPEHPK3PXP&issuer=WorkNook'
+  const png=await renderQR(uri)
+  assert.equal(await decodeQR(Buffer.from(png,'base64')),uri)
+  await assert.rejects(renderQR('https://example.test/'),/无法生成二维码/)
 })
 test('file import, collision handling, staged moves, scoped tree, rename and confirmed removal',async t=>{
   const root=tempDir(t), vault=new Vault(path.join(root,'data'),storage)
@@ -79,8 +111,46 @@ test('file import, collision handling, staged moves, scoped tree, rename and con
   assert.ok(fs.existsSync(source))
   await files.action({value:project.id,op:'confirm',batch,ids:staged.map(e=>e.id)})
   assert.ok(!fs.existsSync(source))
-  files.setTarget({value:project.id,batch:''})
-  await files.action({value:project.id,op:'dropTree',to:todo,sourceOwner:project.id,sourceFile:'材料.txt'})
+  const cross=path.join(root,'cross.txt')
+  fs.writeFileSync(cross,'cross-volume fixture')
+  const rename=fs.promises.rename
+  fs.promises.rename=async (from,to)=>{
+    if (from===cross && path.dirname(to)===files.folder(project.id)) {
+      const error=Error('cross volume');error.code='EXDEV';throw error
+    }
+    return rename(from,to)
+  }
+  try {
+    const result=await files.write(project.id,[{path:cross,move:true}])
+    assert.equal(result.moved,1)
+    assert.equal(fs.readFileSync(path.join(files.folder(project.id),'cross.txt'),'utf8'),'cross-volume fixture')
+    assert.equal(fs.existsSync(cross),false)
+  } finally { fs.promises.rename=rename }
+  const original=path.join(files.folder(project.id),'cross.txt')
+  fs.utimesSync(original,1000000000,1000000123)
+  let clipboardPaths=[]
+  files.fileClipboard=async paths=>{
+    if (!paths) return clipboardPaths
+    clipboardPaths=paths
+    return true
+  }
+  await files.action({value:project.id,op:'copy',ids:['cross.txt']})
+  files.setTarget({value:sub.id,batch:''})
+  const copy=await files.action({value:sub.id,op:'paste'})
+  assert.deepEqual(copy,{moved:0,copied:1})
+  const duplicate=path.join(files.folder(sub.id),'cross.txt')
+  assert.equal(fs.readFileSync(duplicate,'utf8'),fs.readFileSync(original,'utf8'))
+  assert.equal(fs.statSync(duplicate).mtimeMs,fs.statSync(original).mtimeMs)
+  assert.ok(vault.state.order[files.orderKey(project.id,files.folder(project.id))].includes('cross.txt'))
+  await files.action({value:sub.id,op:'paste'})
+  assert.ok(fs.existsSync(path.join(files.folder(sub.id),'cross (2).txt')))
+  fs.unlinkSync(duplicate)
+  fs.unlinkSync(path.join(files.folder(sub.id),'cross (2).txt'))
+  const treeDrop={value:project.id,op:'dropTree',to:todo,sourceOwner:project.id,sourceFile:'材料.txt'}
+  files.setTarget({value:project.id,batch:'',tree:false})
+  await assert.rejects(files.action(treeDrop),/请在资料树中操作/)
+  files.setTarget({value:project.id,batch:'',tree:true})
+  await files.action(treeDrop)
   assert.equal((await files.entries(todo)).length,1)
   assert.throws(()=>files.selected(todo,['..\\name']))
   sub.materialFolder=sub.id

@@ -7,7 +7,7 @@ function passwordField(label,placeholder){
  <input id="pass" autocomplete="new-password" type="password" placeholder="${placeholder}" maxlength="2048">${button('formEye','eye','显示或隐藏密码')}</div></div>`
 }
 function mailDetail(r){
- const {title,service,address:user}=mailLabel(r)
+ const {title,service,account:user}=mailLabel(r)
  const copy=(key,label)=>`<button class="mailAction" data-act="copy" data-key="${key}">${icon('copy',16)}<span>复制${label}</span></button>`
  return `<div class="detail sheet mailDetail">
   <div class="heading">${logo(r,44)}<h1>${esc(title)}</h1>
@@ -31,11 +31,11 @@ function qqMailNumber(r){
 function loginSummary(){
  const r=current()
  if(!webID||r?.type!=='mail'||r.id!==webID)return null
- return {id:r.id,user:mailAddress(r),saved:!!r.pass}
+ return {id:r.id,user:mailLabel(r).login,saved:!!r.pass}
 }
 async function fillLogin(r,origin){
  if(r.type!=='mail'||!origin||webID!==r.id||current()!==r)return
- const user=mailAddress(r)
+ const user=mailLabel(r).login
  if(!user)return
  if(origin==='https://graph.qq.com'&&!qqMailNumber(r)){
   notify('这个登录框需要数字 QQ 号，请在邮箱详情中核对账号',true)

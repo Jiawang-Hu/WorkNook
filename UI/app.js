@@ -66,6 +66,13 @@ function validMailAddress(user){
  input.value=user
  return input.validity.valid
 }
+function validMailLogin(user){
+ return typeof user==='string'&&/^[^\s\x00-\x1f\x7f]{1,240}$/.test(user)&&
+   (!user.includes('@')||validMailAddress(user))
+}
+function outlookInternalAddress(value){
+ return typeof value==='string'&&/^outlook_[a-z0-9]{8,}(?:@outlook\.com)?$/i.test(value.trim())
+}
 function mailLabel(r){
  const host=r.url?new URL(r.url).hostname:''
  const service=mailServices[host]||host||r.user?.split('@')[1]?.toLowerCase()||'其他邮箱'
@@ -74,19 +81,22 @@ function mailLabel(r){
  const automatic=[service,host].some(base=>name===base||
    (name.startsWith(base)&&/^\s*\d+$/.test(name.slice(base.length))))
  const namedAddress=/^[^@\s]+@[^@\s]+$/.test(name)?name:''
- const account=r.user?.trim()||namedAddress||r.detectedAccount||''
- const address=/^[^@\s]+@[^@\s]+$/.test(account)?account:''
- const [handle,domain]=account.split('@')
- const alias=automatic||[account,handle].some(x=>x.toLowerCase()===name.toLowerCase())?'':name
+ const rawAccount=r.user?.trim()||namedAddress
+ const internal=!r.loginInput&&['Outlook','Microsoft 365'].includes(service)&&outlookInternalAddress(rawAccount)
+ const login=internal?'':rawAccount
+ const account=r.loginInput||login
+ const address=/^[^@\s]+@[^@\s]+$/.test(login)?login:''
+ const domain=address.split('@')[1]
+ const alias=automatic||[rawAccount,rawAccount.split('@')[0],account,r.detectedAccount||''].some(x=>x.toLowerCase()===name.toLowerCase())?'':name
  let subtitle=service
  if(alias&&account)subtitle=account
  else if(host&&domain&&domain.toLowerCase()!==(defaultDomains[service]||host))subtitle=service+' · '+domain
- if(!alias&&!handle){
+ if(!alias&&!account){
    const stamp=r.updated?new Date(r.updated).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):''
    subtitle=stamp?'待标记 · '+stamp:'待补充账号'
  }
- const title=alias||handle||service
- return {title,subtitle,alias,account,address,service,namedAddress,hint:account||[title,subtitle].join(' · ')}
+ const title=alias||account||service
+ return {title,subtitle,alias,account,address,login,service,hint:account||[title,subtitle].join(' · ')}
 }
 let db,appVersion,section='dashboard',selection={},formItem,timeout,maskTimer,busy=false,webID=null
 const items=()=>section==='todo'?(db.todos||[]):db.items.filter(r=>r.type===section)
@@ -334,8 +344,8 @@ async function saveMailbox(){
      if(!url)throw Error()
    }catch{return notify('请填写有效的网页登录网址',true)}
  }
- let user=$('#user').value.trim()
- if(user)user+=mailboxSuffix(id,user)
+ const loginInput=$('#user').value.trim()
+ const user=loginInput?loginInput+mailboxSuffix(id,loginInput):''
  if(!validMailAddress(user)){
    $('#user').focus()
    return notify(id==='QQ 邮箱'?'请填写 QQ 号或完整邮箱地址':'请填写完整邮箱地址',true)
@@ -347,17 +357,18 @@ async function saveMailbox(){
   return label.service===service&&loginKey(label.address)===login
  })
  if(duplicate&&!(await confirmDuplicate('mail',service,user)))return $('#user').focus()
- await addMailbox(url,user,$('#pass').value)
+ await addMailbox(url,user,$('#pass').value,loginInput)
 }
 function mailboxRecord(url,user,pass=''){
  return {id:uuid(),type:'mail',url,name:'',user,pass,updated:Date.now()}
 }
-async function addMailbox(url,user='',pass=''){
+async function addMailbox(url,user='',pass='',loginInput=user){
  // Complete a single address-only entry without breaking its website links.
  const {byAddress,duplicates}=accountMailboxes(),key=loginKey(user)
  const match=!duplicates.has(key)&&byAddress.get(key)
  const pending=match&&!match.url&&db.items.find(item=>item.id===match.id&&item.type==='mail'&&!item.pass)
  const r=pending?{...pending,url,user,pass,updated:Date.now()}:mailboxRecord(url,user,pass)
+ if(loginInput)r.loginInput=loginInput
  if(await commit(()=>{
    if(pending)db.items[db.items.indexOf(pending)]=r
    else db.items.unshift(r)
@@ -437,7 +448,7 @@ function matchingMail(){
  if(!q)return rows
  return rows.filter(r=>{
    const label=mailLabel(r)
-   return [label.title,label.account].some(text=>text.toLowerCase().includes(q))
+   return [label.alias,label.account,label.address].some(text=>text.toLowerCase().includes(q))
  })
 }
 function listed(){
@@ -908,7 +919,7 @@ function mountSearchPicker(picker,{selected,search,option,onInput,onChoose,empty
 }
 function mailInputs(r,fillOrigin){
  const optional=fillOrigin?'':'（选填）'
- const fields=`${input('user','邮箱地址'+optional,mailAddress(r),'name@example.com','type="email" spellcheck="false"')}
+ const fields=`${input('user','登录账号'+optional,mailLabel(r).account,'name@example.com','spellcheck="false"')}
    ${passwordField('邮箱密码'+optional,'请输入邮箱密码')}`
  if(fillOrigin)return `${fields}<p class="loginHint">先在本机加密保存，再填入 ${esc(new URL(fillOrigin).hostname)} 的登录页。</p>`
  const custom=providerFor(r.url)==='自定义'?input('url',r.url?'网页登录网址':'网页登录网址（选填）',r.url,'mail.example.com',(r.url?'required ':'')+'spellcheck="false"',null):''
@@ -940,7 +951,11 @@ async function submit(r){
  const mail=section==='mail'
  const account=section==='account'
  const fillOrigin=mail&&$('#dialog').dataset.fillOrigin
- const user=$('#user').value.trim()
+ const loginInput=$('#user').value.trim()
+ const previousLogin=mail?mailLabel(r):null
+ const user=mail&&loginInput===previousLogin.account?previousLogin.login:
+   mail&&loginInput?loginInput+mailboxSuffix(providerFor(r.url),loginInput):loginInput
+ if(mail&&loginInput&&(!validMailLogin(loginInput)||!validMailLogin(user)))return notify('请填写有效的登录账号',true)
  const name=account?user:fillOrigin?r.name:$('#name').value.trim()
  if(!mail&&(!name||!user))return notify('请填写必填项',true)
  let url
@@ -978,11 +993,18 @@ async function submit(r){
    if(duplicate&&!(await confirmDuplicate('account',service,user)))return $('#user').focus()
   }
  }
- if(mail&&(user||fresh))delete value.detectedAccount
- if(account||mail)value.pass=fresh?'':$('#pass').value
- const previousAddress=mail?mailAddress(r):''
- const editedLogin=mail&&(user!==previousAddress||value.pass!==(r.pass||''))?r.id:null
- const linked=mail&&user&&loginKey(user)!==loginKey(previousAddress)?linkedAccounts(r):[]
+ if(mail){
+   value.loginInput=loginInput
+   if(user||fresh)delete value.detectedAccount
+ }
+ const previousAddress=previousLogin?.address||''
+ const addressChanged=mail&&loginKey(user)!==loginKey(previousLogin.login)
+ if(account||mail){
+  const password=$('#pass').value
+  value.pass=fresh||(addressChanged&&password===r.pass)?'':password
+ }
+ const editedLogin=mail&&(loginInput!==previousLogin.account||user!==previousLogin.login||value.pass!==(r.pass||''))?r.id:null
+ const linked=addressChanged&&user?linkedAccounts(r):[]
  let syncAccounts=false
  if(linked.length){
   const choice=await confirmationDialog('mailLinkDialog','同步更新关联账号？',
@@ -1301,7 +1323,7 @@ async function run(action,el){
   case 'back':case 'forward':case 'refresh':await native(action);break
   case 'copy':{
    const key=el.dataset.key
-   const value=r.type==='mail'&&key==='user'?mailAddress(r):r[key]
+   const value=r.type==='mail'&&key==='user'?mailLabel(r).account:r[key]
    await native('copy',value,{secret:key==='pass'})
    if(r.type==='mail'){
      const original=el.innerHTML
@@ -1326,50 +1348,40 @@ async function run(action,el){
  }
 }
 async function updateMailIdentity(data){
- if(!db)return
- if(busy||$('.confirmationDialog')||(formItem?.id===data.id&&data.signedIn)){
-   if(data.signedIn||!pendingLabels.get(data.id)?.signedIn)pendingLabels.set(data.id,data)
+ if(!db||!data.signedIn)return
+ const r=db.items.find(x=>x.type==='mail'&&x.id===data.id)
+ const tab=lastTab(data.id)
+ const account=data.loginInput
+ if(!r||r.url!==data.home||!tab||tab.id!==data.tab||!validMailLogin(account))return
+ if(busy||$('.confirmationDialog')||formItem?.id===r.id){
+   pendingLabels.set(r.id,data)
    return
  }
- const r=db.items.find(x=>x.type==='mail'&&x.id===data.id)
- if(!r)return
  const label=mailLabel(r)
- if(data.signedIn){
-   const tab=tabsFor(r.id).find(t=>t.id===data.tab)
-   if(!tab||(lastTab(r.id)&&!tab.selected))return
-   if(!['Gmail','Outlook','Microsoft 365','QQ 邮箱'].includes(providerFor(r.url)))return
-   if(typeof data.account!=='string'||data.account.length>240||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.account))return
-   const changed=label.account.toLowerCase()!==data.account.toLowerCase()
-   if(!changed&&r.user)return
-   const saving=commit(()=>{
-     if(changed)updateMailboxLinks(r)
-     r.name=label.alias
-     r.user=data.account
-     if(changed)r.pass=''
-     r.updated=Date.now()
-     delete r.detectedAccount
-   },{keepDialog:true})
-   savingMailIdentity=saving
-   const saved=await saving
-   if(savingMailIdentity===saving)savingMailIdentity=null
-   if(!saved)return
- }else{
-   // Passive title changes, including Outlook display names, are labels only.
-   if(r.user||r.detectedAccount===data.account||label.namedAddress||(r.pass&&r.detectedAccount))return
-   if(linkedAccounts(r).length){
-    if(!await commit(()=>{
-     updateMailboxLinks(r,{...r,detectedAccount:data.account})
-     r.detectedAccount=data.account
-    },{keepDialog:true}))return
-   }else{
-    r.detectedAccount=data.account
-    native('save',JSON.stringify(db)).catch(report)
-   }
- }
+ const provider=providerFor(r.url)
+ const savedSpelling=account.toLowerCase()===label.account.toLowerCase()
+ const user=provider==='QQ 邮箱'&&/^[1-9]\d{4,11}$/.test(account)?account+'@qq.com':
+   !account.includes('@')&&savedSpelling&&label.address?account+label.address.slice(label.address.indexOf('@')):account
+ const changed=loginKey(label.login)!==loginKey(user)
+ if(user===r.user&&account===label.account)return
+ const saving=commit(()=>{
+   if(changed)updateMailboxLinks(r,{...r,user,loginInput:account})
+   r.name=label.alias
+   r.user=user
+   r.loginInput=account
+   if(changed)r.pass=''
+   r.updated=Date.now()
+   delete r.detectedAccount
+ },{keepDialog:true})
+ savingMailIdentity=saving
+ const saved=await saving
+ if(savingMailIdentity===saving)savingMailIdentity=null
+ if(!saved||db.items.find(item=>item.id===data.id)!==r)return
  // Refresh both views without recreating the browser or closing a dialog.
  if(section==='mail'){
    list()
    if(r===current()&&$('.mailDetail'))$('.mailDetail').outerHTML=mailDetail(r)
+   if(r===current()&&$('.tabStrip'))refreshMailTabLabels(r)
  }else if(section==='account'){
    if(searchQuery())list()
    if($('.accountDetail'))$('.accountDetail').outerHTML=accountDetail(current())

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {Resvg} from '@resvg/resvg-js'
+import {execFileSync} from 'node:child_process'
 
 const here=path.dirname(fileURLToPath(import.meta.url))
 export const assets=path.resolve(here,'../.build/windows-assets')
@@ -15,11 +16,22 @@ for (const name of fs.readdirSync(path.join(here,'../UI'))) {
     let source=read(file).replaceAll('⌘','Ctrl+').replaceAll('废纸篓','回收站')
     if (name==='index.html') source=source.replace('</head>',
       '<link rel="stylesheet" href="windows.css"><script defer src="renderer.js"></script></head>')
+    if (name==='projects.js') source=source.replace(
+      '${projectChildren(r).length?materialTreePanel(r.id)',
+      '${!projectParent(r)&&projectChildren(r).length?materialTreePanel(r.id)')
     if (name==='materials.js') source=source.replace('!event.metaKey','!event.ctrlKey')
+    if (name==='authenticator.js') source=source.replace('e.metaKey&&','e.ctrlKey&&')
     write(name,source)
   }
 }
-for (const name of ['renderer.js','windows.css','suggestion.cjs','suggestion.html']) write(name,read(name))
+for (const name of ['renderer.js','windows.css','suggestion.cjs','suggestion.html','page-preload.cjs','update-progress.html','update-progress.cjs']) write(name,read(name))
+
+// Windows' Explorer dialog needs a custom in-dialog selection button to
+// accept files and folders in the same selection. Build with the inbox .NET compiler.
+const compiler=path.join(process.env.SystemRoot,'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+execFileSync(compiler,['/nologo','/target:exe','/platform:x64','/optimize+','/codepage:65001',
+  '/reference:System.Web.Extensions.dll','/reference:System.Windows.Forms.dll','/out:'+path.join(assets,'MaterialPicker.exe'),path.join(here,'MaterialPicker.cs'),
+  path.join(here,'ShellAssociations.cs'),path.join(here,'UpdateInstaller.cs'),path.join(here,'NetworkWatcher.cs')],{windowsHide:true,stdio:'inherit'})
 
 // Reuse the Mac login policy scripts in Electron's isolated preload context.
 const remember=read('../Sources/RememberLogin.swift').split('return #"""')[1].split('"""#')[0]
@@ -30,6 +42,7 @@ const slots=outlook.split('let slots = [')[1].split('\n    ]')[0]
 const selectors=Array.from(slots.matchAll(/#"{1,3}([\s\S]*?)"{1,3}#/g),m=>m[1])
 const shared=[
   'const recognize='+read('../UI/login-fields.js'),
+  'const captureMailInput='+read('../UI/mail-login-input.js'),
   'const watchLogin='+read('../UI/login-focus.js'),
   'const qqLogin='+read('../UI/qq-mail.js'),
   'const passkeys='+JSON.stringify(read('../UI/passkey-suggestions.js')),
@@ -39,7 +52,7 @@ const shared=[
   read('mail-preload.js')
 ].join(';\n')
 for (const type of ['builtin','custom']) {
-  write(type+'.cjs',"'use strict';const builtinMail="+(type==='builtin')+';\n'+shared)
+  write(type+'.cjs',"'use strict';\n"+shared)
 }
 
 // Use the repository's original sidebar mark for the executable and tray.

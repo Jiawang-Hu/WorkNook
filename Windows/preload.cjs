@@ -9,11 +9,12 @@ contextBridge.exposeInMainWorld('webkit',{messageHandlers:{desktop:{
     return result
   },
   onCommand:callback=>{ ipcRenderer.on('command',(_,cmd,data)=>callback(cmd,data)) },
-  drag:(owner,ids)=>ipcRenderer.send('drag-files',owner,ids)
+  drag:(root,owner,ids)=>ipcRenderer.send('drag-files',root,owner,ids)
 }}})
 document.addEventListener('drop',e=>{
   e.preventDefault()
   if (!e.isTrusted || !e.dataTransfer.files.length) return
   const files=Array.from(e.dataTransfer.files,f=>webUtils.getPathForFile(f)).filter(Boolean)
-  ipcRenderer.send('drop-files',files)
+  const allowed=e.dataTransfer.effectAllowed
+  ipcRenderer.send('drop-files',{paths:files,move:!e.ctrlKey && ['all','move','copyMove','linkMove','uninitialized'].includes(allowed)})
 },true)

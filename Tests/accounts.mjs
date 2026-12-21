@@ -83,7 +83,7 @@ test('a matching mailbox links automatically, including older and duplicate addr
  vm.runInContext('db=data',ctx)
  const before=structuredClone(ctx.data)
  const {resolve}=ctx.accountMailboxes()
- for(const [user,id] of [[account.user,'a'],['second@example.test','b'],['third@example.test','c'],['one'],['工作'],['Some Name'],['']]){
+ for(const [user,id] of [[account.user,'a'],['second@example.test','b'],['third@example.test'],['one'],['工作'],['Some Name'],['']]){
   assert.equal(resolve({user})?.id,id)
  }
  for(const mailId of ['project','','b','missing'])assert.equal(resolve({...account,mailId})?.id,mail.id)

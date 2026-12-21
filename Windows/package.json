@@ -1,7 +1,7 @@
 {
   "name": "worknook",
   "productName": "WorkNook",
-  "version": "1.24.0",
+  "version": "1.24.1",
   "private": true,
   "main": "main.cjs",
   "scripts": {
@@ -12,9 +12,13 @@
     "build": "node build.mjs"
   },
   "devDependencies": {
-    "electron": "45.3.1",
     "@electron/asar": "^3.4.1",
     "@resvg/resvg-js": "^2.6.2",
+    "electron": "45.3.1",
     "resedit": "^2.0.3"
+  },
+  "dependencies": {
+    "parse5": "7.3.0",
+    "zxing-wasm": "3.1.9"
   }
 }

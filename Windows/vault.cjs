@@ -11,12 +11,12 @@ function validate(db) {
   const ids = new Set(), folders = new Set()
   if (!Array.isArray(db.items) || !Array.isArray(db.todos ?? [])) throw Error('资料库格式无效')
   for (const row of [...db.items, ...(db.todos || [])]) {
-    if (!uuid.test(row.id) || ids.has(row.id)) throw Error('条目标识无效')
-    ids.add(row.id)
+    if (!uuid.test(row.id) || ids.has(row.id.toLowerCase())) throw Error('条目标识无效')
+    ids.add(row.id.toLowerCase())
     if (row.type === 'project') {
       const key = projectKey(row)
-      if (!uuid.test(key) || folders.has(key)) throw Error('项目目录重复或无效')
-      folders.add(key)
+      if (!uuid.test(key) || folders.has(key.toLowerCase())) throw Error('项目目录重复或无效')
+      folders.add(key.toLowerCase())
     }
   }
 }
@@ -31,6 +31,10 @@ class Vault {
   }
   async open() {
     if (this.state) return this.state
+    if (!this.opening) this.opening=this.read().finally(()=>{this.opening=null})
+    return this.opening
+  }
+  async read() {
     if (!await this.storage.isAsyncEncryptionAvailable()) throw Error('Windows 无法保护加密密钥，请检查当前用户会话。')
     fs.mkdirSync(this.root, {recursive:true})
     let raw
@@ -54,6 +58,10 @@ class Vault {
       cipher.setAuthTag(raw.subarray(end+12,end+28))
       const state = JSON.parse(Buffer.concat([cipher.update(raw.subarray(end+28)),cipher.final()]))
       validate(state.db)
+      state.recent={mail:[],open:{},...(state.recent||{})}
+      state.locations??={}
+      state.order??={}
+      state.timing??={}
       this.state = state
       return state
     } catch {

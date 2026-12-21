@@ -1,4 +1,4 @@
-((origin, user, password, inspect, account, address, embedded=false, confirmedLogin=false, reviewID='', confirmedMismatch=false) => {
+((origin, user, password, inspect, account, address, embedded=false, confirmedLogin=false, reviewID='', confirmedMismatch=false, capture=false) => {
   if (embedded && (window===top || !document.hasFocus() || self.origin!==origin))return 0
   const qqConnect=embedded && !account && origin==='https://graph.qq.com'
   if(qqConnect && !globalThis.nookQQMailLogin?.())return 0
@@ -100,7 +100,7 @@
       if(host.closest('[inert],[hidden],[aria-hidden=true]'))return false
     return true
   }
-  if(!visible(active)||active.value||active.disabled||active.readOnly)return 0
+  if(!visible(active)||(!capture&&active.value)||active.disabled||active.readOnly)return 0
   const scopes=[context]
   if(root.host){
     // Only descend into component trees for a focused component.
@@ -248,7 +248,7 @@
   const users=controls.filter(el=>kind(el)===1)
   if(users.length>1)return 0
   const field=users[0],secret=passwordBox
-  if(secret&&(kind(secret)!==2||secret.value))return 0
+  if(secret&&(kind(secret)!==2||(!capture&&secret.value)))return 0
   if(qqConnect && (field?.type!=='text' || field.name!=='qq' || secret?.name!=='password' ||
      secret.autocomplete!=='current-password'))return 0
   // The password step can carry the chosen username as hidden or read-only.
@@ -266,6 +266,8 @@
     const passwordless=!!(form||panel)&&/magic link|send (?:me )?(?:a )?(?:sign.in|login) link|发送登录链接|获取短信验证码|邮箱登录|使用邮件继续|send sign.in code/i.test(groupText)
     if(!identifier&&!login&&!next&&!contactStep&&!passwordless&&!/auth|signin|login/i.test(form&&formValue('action')||''))return 0
   }
+  if(capture)return type===1&&field===active&&
+    (pair||login||next||contactStep||loginRoute||qqConnect)?active:null
   // QQ's embedded QQ-number form and the full email form share a mailbox.
   const legacyQQ = ['xui.ptlogin2.qq.com','ssl.ptlogin2.qq.com'].includes(location.hostname)
     && field?.type === 'text' && (field.id === 'u' || field.name === 'u')
