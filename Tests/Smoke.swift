@@ -29,7 +29,40 @@ private final class TestFileDrag:NSObject,NSDraggingInfo {
     func resetSpringLoading() {}
 }
 
+// Simulate a legacy sender delivering a file and a directory after mouse-up.
+private final class TestMaterialPromise:NSFilePromiseReceiver {
+    override var fileNames:[String] { ["聊天附件.txt","聊天目录"] }
+    override func receivePromisedFiles(atDestination folder:URL,options:[AnyHashable:Any],
+                                       operationQueue queue:OperationQueue,reader:@escaping (URL,Error?)->Void) {
+        queue.addOperation {
+            do {
+                let file = folder.appendingPathComponent("聊天附件.txt")
+                let directory = folder.appendingPathComponent("聊天目录",isDirectory:true)
+                try Data("chat".utf8).write(to:file)
+                reader(file,nil)
+                try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+                try Data("nested".utf8).write(to:directory.appendingPathComponent("内容.txt"))
+                reader(directory,nil)
+            } catch { reader(folder,error) }
+        }
+    }
+}
+
 extension App {
+    private func dropOnMaterialPanel(_ board:NSPasteboard,operation:NSDragOperation) async throws {
+        guard let target = ui.materialTarget, !ui.materialTree else { throw VaultFailure.invalid }
+        let drag = TestFileDrag(board:board)
+        drag.draggingSourceOperationMask = operation
+        drag.draggingLocation = ui.convert(NSPoint(x:target.midX,y:ui.isFlipped ? target.midY : ui.bounds.height-target.midY),to:nil)
+        guard ui.draggingEntered(drag) == operation else { throw VaultFailure.invalid }
+        let copy = try await ui.callAsyncJavaScript("return !!document.querySelector('.dragging.copyDrop')",
+                                                   arguments:[:],in:nil,contentWorld:.page)
+        guard copy as? Bool == (operation == .copy), ui.prepareForDragOperation(drag),
+              ui.performDragOperation(drag) else { throw VaultFailure.invalid }
+        ui.draggingEnded(drag)
+        try await Task.sleep(for:.milliseconds(200))
+    }
+
     func smoke() {
         Task { @MainActor in
             do {
@@ -964,7 +997,12 @@ extension App {
         else { throw failure("External move did not preserve order or file contents") }
         let copy = incoming.appendingPathComponent("外部副本.txt")
         try Data("copy".utf8).write(to:copy)
-        try ProjectFiles.copy([copy],to:board)
+        board.clearContents()
+        guard board.setString("https://example.test/",forType:.URL),MaterialDrop.format(board) == nil else {
+            throw failure("Web link intercepted as a file")
+        }
+        board.clearContents()
+        guard board.setString(copy.absoluteString,forType:.URL) else { throw failure("Cannot write file link") }
         drag.draggingSourceOperationMask = .copy
         try await drop(root,anchor:renamed,after:true)
         guard try names(root) == [renamed,"外部副本.txt","测试文件夹",original],
@@ -1179,6 +1217,16 @@ extension App {
                 try await Task.sleep(for:.milliseconds(150))
                 if stage == "todo-material-paste" { try ProjectFiles.copy([attachment],to:materialClipboard) }
                 try await runUI("const stage='\(stage)'\n" + code)
+                if stage == "todo-tree-materials" {
+                    let task = ui.materialProject
+                    guard task.hasPrefix("todo:") else { throw VaultFailure.invalid }
+                    try await dropOnMaterialPanel(materialClipboard,operation:.copy)
+                    let files = try vault.materialFiles(task)
+                    guard try files.entries().count == 2, FileManager.default.fileExists(atPath:attachment.path)
+                    else { throw VaultFailure.invalid }
+                    let duplicate = files.folder.appendingPathComponent("验收清单 2.md")
+                    try FileManager.default.moveItem(at:duplicate,to:fixture.appendingPathComponent("待办副本.md"))
+                }
                 if stage == "todo-material-move" { try await checkTreeDrag(in:fixture) }
                 try await workspaceSnapshot(stage)
                 if stage == "todos" {
@@ -1272,27 +1320,42 @@ extension App {
             guard try files.entries().isEmpty else { throw VaultFailure.invalid }
             guard fm.fileExists(atPath:slides.path) else { throw VaultFailure.invalid }
             testMaterialSelection = [original,slides]
-            ui.droppedFiles = [moved]
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            try ProjectFiles.copy([moved],to:board)
             try ProjectFiles.copy([subdir,slides],to:materialClipboard)
             try await runUI("""
                 if($('.materialDrop .pickFiles')?.textContent.trim()!=='从磁盘选择导入'||$('.pasteFiles')||$('#dialog .primary').textContent!=='确认'||
                    !$('#dialog .primary').disabled)throw Error('batch dialog')
                 await $('.materials').importFiles('paste')
                 if($$('.pendingRow').length!==2||$('.materialRow'))throw Error('early paste')
+                """)
+            try await dropOnMaterialPanel(board,operation:.copy)
+            guard ui.pendingFiles.count == 3, ui.pendingFiles.values.allSatisfy({ !$0.move }) else { throw VaultFailure.invalid }
+            ui.materialDrop = try MaterialDrop(receivers:[TestMaterialPromise()])
+            try await runUI("""
                 await $('.materials').importFiles('drop')
-                if(!$('.pendingList').innerText.includes('移动'))throw Error('missing move notice')
+                if($$('.pendingRow').length!==5||$('.pendingList').innerText.includes('移动'))throw Error('copy-only drop')
+                """)
+            guard let promised = ui.pendingFiles.values.first(where:{ $0.url.lastPathComponent == "聊天目录" })?.url,
+                  try Data(contentsOf:promised.appendingPathComponent("内容.txt")) == Data("nested".utf8)
+            else { throw VaultFailure.invalid }
+            try await runUI("""
                 $('#dialog .cancel').click()
                 """)
             guard try files.entries().isEmpty, ui.pendingFiles.isEmpty, fm.fileExists(atPath:moved.path)
             else { throw VaultFailure.invalid }
-            ui.droppedFiles = [moved]
+            guard !fm.fileExists(atPath:promised.path) else { throw VaultFailure.invalid }
             try await runUI("""
                 $('.addMaterials').click()
                 await $('.pickFiles').onclick()
                 if($$('.pendingRow').length!==2)throw Error('multiselect')
                 $('.pendingRow:last-child button').click()
                 await $('.materials').importFiles('paste')
-                await $('.materials').importFiles('drop')
+                """)
+            try await dropOnMaterialPanel(board,operation:.move)
+            try await runUI("""
+                if(!$('.pendingList').innerText.includes('移动'))throw Error('missing move notice')
                 if($$('.pendingRow').length!==4||!$('.pendingList').innerText.includes('复制')||$('.materialRow')||$('#dialog .primary').disabled)
                     throw Error('batch staging')
                 """)
@@ -1325,9 +1388,8 @@ extension App {
             guard window.contentView?.hitTest(middle) === ui, ui.registeredDraggedTypes.contains(.fileURL) else {
                 throw VaultFailure.invalid
             }
-            ui.droppedFiles = [slides]
-            ui.onMaterialDrag?("drop")
-            try await Task.sleep(for:.milliseconds(300))
+            try ProjectFiles.copy([slides],to:board)
+            try await dropOnMaterialPanel(board,operation:.move)
             try await runUI("""
                 if($$('.materialRow').length!==5||!$('.materialList').innerText.includes('2.pptx'))throw Error('drop or duplicate')
                 $$('.materialRow').find(row=>row.innerText.includes('技术方案.md')).click()
@@ -1498,6 +1560,13 @@ extension App {
                 """)
             guard fm.fileExists(atPath:original.path), fm.fileExists(atPath:child.path),
                   !fm.fileExists(atPath:folder.path) else { throw VaultFailure.invalid }
+            board.clearContents()
+            guard board.setPropertyList([original.path,subdir.path],forType:MaterialDrop.filenames)
+            else { throw VaultFailure.invalid }
+            try await dropOnMaterialPanel(board,operation:.copy)
+            guard try files.entries().count == 5, fm.fileExists(atPath:original.path),
+                  try Data(contentsOf:files.folder.appendingPathComponent("项目文档/进度.txt")) == Data("changed".utf8),
+                  fm.fileExists(atPath:child.path) else { throw VaultFailure.invalid }
             for i in 0..<45 {
                 try Data().write(to:files.folder.appendingPathComponent("长列表测试 \(i).pdf"))
             }

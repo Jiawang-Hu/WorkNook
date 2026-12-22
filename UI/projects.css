@@ -185,6 +185,7 @@ main:has(.projectDetail)>.tabStrip{border-radius:var(--radius)}
 .materials:focus-visible,.materials.dragging,.materialDrop.dragging{box-shadow:inset 0 0 0 2px #686cff}
 .materials.dragging,.materialDrop.dragging{background:#eef0ff}
 .materials.dragging{position:relative}
+.materials.dragging.copyDrop:after{content:"松开以复制到" attr(aria-label)}
 .materials.dragging:after{
  content:"松开以移动到" attr(aria-label);position:absolute;inset:7px;border:2px dashed #8796ee;
  background:#eff3fff2;color:#303ac4;border-radius:calc(var(--radius) - 5px);

@@ -64,19 +64,18 @@ final class Desktop: WKWebView {
     }
 
     var materialProject = "" {
-        didSet { if oldValue != materialProject { materialDragSource.cancel(); droppedFiles = []; materialBatch = "" } }
+        didSet { if oldValue != materialProject { materialDragSource.cancel(); materialDrop = nil; materialBatch = "" } }
     }
-    // The add dialog owns temporary URL handles. No copies are created until
-    // confirmation, and neither a dismissed dialog nor another project can reuse them.
+    // Pending items, including temporary file promises, belong to one dialog.
     var materialBatch = "" {
-        didSet { if oldValue != materialBatch { pendingFiles.removeAll() } }
+        didSet { if oldValue != materialBatch { pendingFiles.removeAll(); materialDrop = nil } }
     }
     var pendingFiles:[String:ProjectFiles.Import] = [:]
-    func stageMaterials(_ urls:[URL], move:Bool) -> [[String:Any]] {
-        urls.map { url in
+    func stageMaterials(_ items:[ProjectFiles.Import]) -> [[String:Any]] {
+        items.map { item in
             let id = UUID().uuidString
-            pendingFiles[id] = .init(url:url,move:move)
-            return ["id":id,"name":url.lastPathComponent,"path":url.path,"move":move]
+            pendingFiles[id] = item
+            return ["id":id,"name":item.url.lastPathComponent,"path":item.url.path,"move":item.move]
         }
     }
     var materialKeys = false
@@ -85,16 +84,24 @@ final class Desktop: WKWebView {
     var materialTreeZones:[MaterialTreeDropZone] = []
     var onMaterialDrag:((_ state:String)->Void)?
     var onMaterialTreeDrag:(([String:Any])->Void)?
-    var onMaterialTreeDrop:((String,MaterialDragSource.TreeItem?,[ProjectFiles.Import],MaterialTreeDropZone,Bool)->Void)?
-    var droppedFiles:[URL] = []
+    var onMaterialTreeDrop:((String,MaterialDragSource.TreeItem?,MaterialDrop?,MaterialTreeDropZone,Bool)->Void)?
+    var materialDrop:MaterialDrop?
     private struct FileDrag {
         let sequence:Int
-        let treeProject:String?
-        let isLocal:Bool
+        let project:String
+        let batch:String
+        let tree:Bool
+        let format:MaterialDrop.Format?
+        var treeProject:String? { tree ? project : nil }
+        var isLocal:Bool { format == nil }
+
+        func moves(_ mask:NSDragOperation) -> Bool {
+            (isLocal || format == .files) && mask.contains(.move)
+        }
     }
     private var fileDrag:FileDrag?
-    private var inside = false {
-        didSet { if oldValue != inside { onMaterialDrag?(inside ? "enter" : "exit") } }
+    private var dragHighlight = "exit" {
+        didSet { if oldValue != dragHighlight { onMaterialDrag?(dragHighlight) } }
     }
 
     // Keep real file URLs, including directories, on the AppKit side. Forward
@@ -112,10 +119,12 @@ final class Desktop: WKWebView {
         guard materialTarget != nil else { return nil }
         let tree = materialTree && materialBatch.isEmpty
         let local = isLocalMaterialDrag(sender)
+        let format = local ? nil : MaterialDrop.format(sender.draggingPasteboard)
         if local {
             guard tree, materialDragSource.treeItem?.root == materialProject else { return nil }
-        } else if sender.draggingPasteboard.types?.contains(.fileURL) != true { return nil }
-        return FileDrag(sequence:sender.draggingSequenceNumber,treeProject:tree ? materialProject : nil,isLocal:local)
+        } else if format == nil { return nil }
+        return FileDrag(sequence:sender.draggingSequenceNumber,project:materialProject,batch:materialBatch,
+                        tree:tree,format:format)
     }
 
     private func treeDragIsAvailable(_ drag:FileDrag) -> Bool {
@@ -155,14 +164,20 @@ final class Desktop: WKWebView {
         guard let point, acceptsWorkspaceTreeDrag(source), let zone = treeZone(at:point,source:source),
               let onMaterialTreeDrop else { return }
         materialTreeWriting = true
-        onMaterialTreeDrop(source.root,source,[],zone,zone.middle.map { point.y >= $0 } ?? false)
+        onMaterialTreeDrop(source.root,source,nil,zone,zone.middle.map { point.y >= $0 } ?? false)
     }
 
-    private func treeOperation(_ sender:NSDraggingInfo) -> NSDragOperation {
+    private func operation(_ sender:NSDraggingInfo, _ drag:FileDrag) -> NSDragOperation {
+        guard drag.project == materialProject, drag.batch == materialBatch,
+              drag.tree == (materialTree && materialBatch.isEmpty) else { return [] }
         let mask = sender.draggingSourceOperationMask
-        if mask.contains(.move) { return .move }
-        if mask.contains(.generic) { return .generic }
-        return mask.intersection(.copy)
+        if drag.isLocal { return mask.intersection(.move) }
+        if drag.moves(mask) {
+            // WorkNook performs staged moves only after the dialog is confirmed.
+            return !materialBatch.isEmpty && mask.contains(.generic) ? .generic : .move
+        }
+        if mask.contains(.copy) { return .copy }
+        return mask.intersection(.generic)
     }
 
     private func finishFileDrag() {
@@ -170,7 +185,7 @@ final class Desktop: WKWebView {
             onMaterialTreeDrag?(["id":root,"sequence":drag.sequence,"active":false])
         }
         fileDrag = nil
-        inside = false
+        dragHighlight = "exit"
     }
 
     func finishLocalMaterialDrag() {
@@ -189,7 +204,7 @@ final class Desktop: WKWebView {
         guard drag.sequence == sender.draggingSequenceNumber else { return [] }
         let point = dragPoint(sender)
         if let root = drag.treeProject {
-            let operation = treeOperation(sender), zone = treeZone(at:point,drag:drag)
+            let operation = operation(sender,drag), zone = treeZone(at:point,drag:drag)
             let active = !operation.isEmpty && treeDragIsAvailable(drag)
             var data:[String:Any] = ["id":root,"sequence":drag.sequence,"active":active,"x":point.x,"y":point.y]
             if let zone, !operation.isEmpty {
@@ -200,14 +215,13 @@ final class Desktop: WKWebView {
             onMaterialTreeDrag?(data)
             return zone == nil ? [] : operation
         }
-        inside = materialTarget?.contains(point) == true
-        guard inside else { return [] }
-        // For staged drops the source must leave the item untouched until
-        // confirmation. WorkNook carries out the move itself in both cases.
-        let mask = sender.draggingSourceOperationMask
-        if !materialBatch.isEmpty && mask.contains(.generic) { return .generic }
-        if mask.contains(.move) { return .move }
-        return mask.intersection(.generic)
+        let operation = operation(sender,drag)
+        guard !operation.isEmpty, materialTarget?.contains(point) == true else {
+            dragHighlight = "exit"
+            return []
+        }
+        dragHighlight = drag.moves(sender.draggingSourceOperationMask) ? "move" : "copy"
+        return operation
     }
     override func draggingExited(_ sender:NSDraggingInfo?) {
         guard let drag = fileDrag else { super.draggingExited(sender); return }
@@ -223,10 +237,10 @@ final class Desktop: WKWebView {
     }
     override func prepareForDragOperation(_ sender:NSDraggingInfo) -> Bool {
         guard let drag = fileDrag else { return isLocalMaterialDrag(sender) ? false : super.prepareForDragOperation(sender) }
-        guard drag.sequence == sender.draggingSequenceNumber else { return false }
+        guard drag.sequence == sender.draggingSequenceNumber, !operation(sender,drag).isEmpty else { return false }
         let point = dragPoint(sender)
         if drag.treeProject != nil {
-            return !treeOperation(sender).isEmpty && treeZone(at:point,drag:drag) != nil
+            return treeZone(at:point,drag:drag) != nil
         }
         return materialTarget?.contains(point) == true
     }
@@ -234,21 +248,26 @@ final class Desktop: WKWebView {
         guard let drag = fileDrag else { return isLocalMaterialDrag(sender) ? false : super.performDragOperation(sender) }
         guard drag.sequence == sender.draggingSequenceNumber else { return false }
         defer { finishFileDrag() }
-        let point = dragPoint(sender)
-        if let root = drag.treeProject {
-            let operation = treeOperation(sender), source = drag.isLocal ? materialDragSource.treeItem : nil
-            guard !operation.isEmpty, let zone = treeZone(at:point,drag:drag), let onMaterialTreeDrop else { return false }
-            let urls = source == nil ? ProjectFiles.files(from:sender.draggingPasteboard) : []
-            guard source != nil || !urls.isEmpty else { return false }
-            let items = urls.map { ProjectFiles.Import(url:$0,move:operation != .copy) }
-            materialTreeWriting = true
-            onMaterialTreeDrop(root,source,items,zone,zone.middle.map { point.y >= $0 } ?? false)
-            return true
+        let point = dragPoint(sender), operation = operation(sender,drag)
+        guard !operation.isEmpty, materialTarget?.contains(point) == true else { return false }
+        let zone = treeZone(at:point,drag:drag)
+        if drag.treeProject != nil && (zone == nil || onMaterialTreeDrop == nil) { return false }
+        let drop:MaterialDrop?
+        do {
+            let move = drag.moves(sender.draggingSourceOperationMask)
+            drop = try drag.format.map { try MaterialDrop.read(sender.draggingPasteboard,format:$0,move:move) }
+        } catch {
+            onMaterialDrag?("error")
+            return false
         }
-        guard materialTarget?.contains(point) == true else { return false }
-        droppedFiles = ProjectFiles.files(from:sender.draggingPasteboard)
-        onMaterialDrag?("drop")
-        return !droppedFiles.isEmpty
+        if let root = drag.treeProject, let zone {
+            materialTreeWriting = true
+            onMaterialTreeDrop?(root,drag.isLocal ? materialDragSource.treeItem : nil,drop,zone,zone.middle.map { point.y >= $0 } ?? false)
+        } else {
+            materialDrop = drop
+            onMaterialDrag?("drop")
+        }
+        return true
     }
 }
 
@@ -271,12 +290,13 @@ extension App {
         try await Task.detached(priority:.userInitiated,operation:perform).value
     }
 
-    func dropMaterialTree(_ project:String, source:MaterialDragSource.TreeItem?, items:[ProjectFiles.Import],
+    func dropMaterialTree(_ project:String, source:MaterialDragSource.TreeItem?, drop:MaterialDrop?,
                           zone:MaterialTreeDropZone, after:Bool) async {
         send("materialTreeDropStart",["id":project])
         var result:[String:Any] = ["id":project,"to":zone.to]
         defer { send("materialTreeDropFinish",result) }
         do {
+            let items = try await drop?.items()
             guard current == nil, ui.materialTree, ui.materialProject == project, ui.materialBatch.isEmpty
             else { throw ProjectFiles.Failure.unavailable }
             let owners = try vault.materialTree(project)
@@ -288,7 +308,7 @@ extension App {
                     try destination.placeInTree(source.file,from:from,anchor:zone.anchor,after:after)
                 }
                 result["message"] = source.owner == zone.to ? "已调整资料顺序" : "已移动资料"
-            } else {
+            } else if let items {
                 try await writeMaterials([destination.directory.key]) {
                     try destination.importInTree(items,anchor:zone.anchor,after:after)
                 }
@@ -337,11 +357,17 @@ extension App {
             }
         case "choose","drop","paste":
             guard ui.materialProject == project, batch == ui.materialBatch else { throw ProjectFiles.Failure.unavailable }
-            let urls:[URL]
-            if op == "choose" {
+            let items:[ProjectFiles.Import]
+            if op == "drop" {
+                guard let drop = ui.materialDrop else { throw ProjectFiles.Failure.drop }
+                ui.materialDrop = nil
+                items = try await drop.items()
+                guard current == nil, ui.materialProject == project, ui.materialBatch == batch
+                else { throw ProjectFiles.Failure.unavailable }
+            } else if op == "choose" {
                 guard !batch.isEmpty else { throw ProjectFiles.Failure.unavailable }
                 #if TESTING
-                if let selection = testMaterialSelection { return ui.stageMaterials(selection,move:false) }
+                if let selection = testMaterialSelection { return ui.stageMaterials(selection.map { .init(url:$0,move:false) }) }
                 #endif
                 let panel = NSOpenPanel()
                 panel.canChooseDirectories = true
@@ -351,15 +377,14 @@ extension App {
                 panel.message = "可多选文件和文件夹。确认后会复制到资料文件夹，原件保留在原位置。"
                 guard await panel.beginSheetModal(for:window) == .OK else { return nil }
                 guard ui.materialProject == project, ui.materialBatch == batch else { return nil }
-                urls = panel.urls
+                items = panel.urls.map { .init(url:$0,move:false) }
             } else {
-                urls = op == "paste" ? ProjectFiles.files(from:materialClipboard) : ui.droppedFiles
-                if op == "drop" { ui.droppedFiles = [] }
-                guard !urls.isEmpty else { throw ProjectFiles.Failure.clipboard }
+                items = ProjectFiles.files(from:materialClipboard).map { .init(url:$0,move:false) }
+                guard !items.isEmpty else { throw ProjectFiles.Failure.clipboard }
             }
-            if !batch.isEmpty { return ui.stageMaterials(urls,move:op == "drop") }
-            let items = urls.map { ProjectFiles.Import(url:$0,move:op == "drop") }
+            if !batch.isEmpty { return ui.stageMaterials(items) }
             try await writeMaterials([files.directory.key]) { try files.importItems(items) }
+            return ["move":items.allSatisfy(\.move)]
         case "confirm":
             guard ui.materialProject == project, !batch.isEmpty, batch == ui.materialBatch,
                   !ids.isEmpty, Set(ids).count == ids.count else { throw ProjectFiles.Failure.unavailable }

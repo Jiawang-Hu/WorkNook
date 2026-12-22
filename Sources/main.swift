@@ -219,14 +219,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         ui.underPageBackgroundColor = w.backgroundColor
         ui.navigationDelegate = self
         ui.uiDelegate = self
-        ui.registerForDraggedTypes(ui.registeredDraggedTypes + [.fileURL])
+        ui.registerForDraggedTypes(ui.registeredDraggedTypes + MaterialDrop.types)
         ui.onMaterialDrag = { [weak self] state in
             guard let self else { return }
             self.send("materialDrag",["id":self.ui.materialProject,"state":state])
         }
         ui.onMaterialTreeDrag = { [weak self] data in self?.send("materialTreeDrag",data) }
-        ui.onMaterialTreeDrop = { [weak self] project,source,items,zone,after in
-            Task { await self?.dropMaterialTree(project,source:source,items:items,zone:zone,after:after) }
+        ui.onMaterialTreeDrop = { [weak self] project,source,drop,zone,after in
+            Task { await self?.dropMaterialTree(project,source:source,drop:drop,zone:zone,after:after) }
         }
         #if TESTING
         if foregroundTest {

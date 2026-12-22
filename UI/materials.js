@@ -404,7 +404,9 @@ function materialDrag(state){
  const panel=activeMaterialPanel(),target=materialTarget(panel)
  if(!panel||!target)return
  const highlight=target.querySelector('.materialDrop')||target
- highlight.classList.toggle('dragging',state==='enter')
+ highlight.classList.toggle('dragging',state==='move'||state==='copy')
+ highlight.classList.toggle('copyDrop',state==='copy')
+ if(state==='error')notify('未能接收文件，请确认文件已下载后重试。',true)
  if(state==='drop')panel.importFiles('drop').catch(report)
 }
 
@@ -434,10 +436,10 @@ function mountMaterialImports(panel,{updateBar,reveal=()=>{},paste}){
   updateBar()
   try{
    if(source==='paste'&&paste)return await paste()
-   await request(source)
+   const result=await request(source)
    if(active()){
     reveal()
-    notify((source==='drop'?'已移动到':'已复制到')+label)
+    notify((result?.move?'已移动到':'已复制到')+label)
    }
   }finally{
    panel.writing=false
@@ -452,7 +454,7 @@ function mountMaterialImports(panel,{updateBar,reveal=()=>{},paste}){
   dialog('添加资料',`<div class="materialDrop">
     <button type="button" class="outline pickFiles">${icon('plus',18)}从磁盘选择导入</button>
     <strong>也可拖入文件或文件夹，或按 ⌘V 粘贴</strong>
-    <span>拖入会移动原件，粘贴或从磁盘导入会创建副本</span></div>
+    <span>从访达拖入会移动原件，确认前可在列表中查看操作</span></div>
     <div class="pendingMaterials" hidden></div>`,'chooseMaterials','确认')
   const modal=$('#dialog'),pick=modal.querySelector('.pickFiles'),pending=modal.querySelector('.pendingMaterials')
   const submit=modal.querySelector('.primary'),cancel=modal.querySelector('.cancel')
@@ -592,7 +594,7 @@ function mountMaterials(){
   const scroll=list.scrollTop
   list.innerHTML=rows.length?rows.map(file=>materialRow(file,selected.has(file.id),batchMode)).join(''):
    `<div class="materialEmpty">${icon('folder',42)}<strong>将文件或文件夹拖到这里</strong>
-    <span>拖入会移动到${label}，⌘V 粘贴或从磁盘导入会创建副本</span></div>`
+    <span>从访达拖入会移动原件，按 ⌘V 粘贴会创建副本</span></div>`
   list.scrollTop=scroll
   if(pointer)panel.hoverAt(pointer.x,pointer.y)
  }

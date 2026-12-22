@@ -4,11 +4,12 @@ import AppKit
 // the encrypted record for compatibility with previously linked originals.
 struct ProjectFiles {
     enum Failure: LocalizedError {
-        case unavailable, missing, clipboard, recursive, open, copying, overlap, alreadyStored, incomplete, order
+        case unavailable, missing, drop, clipboard, recursive, open, copying, overlap, alreadyStored, incomplete, order
         var errorDescription: String? {
             switch self {
             case .unavailable: return "无法访问该条目的资料。"
             case .missing: return "找不到原件，请检查文件位置或磁盘连接。"
+            case .drop: return "未能接收文件，请确认文件已下载后重试。"
             case .clipboard: return "请先在访达或资料列表中复制文件或文件夹。"
             case .recursive: return "无法将文件夹复制到它自身或其子目录。"
             case .open: return "无法打开资料，请尝试其他打开方式。"
@@ -279,6 +280,7 @@ struct ProjectFiles {
         let url:URL
         let move:Bool
         private let identity:FileIdentity?
+        private let temporary:MaterialDropFolder?
 
         // The add dialog may remain open while files change in Finder. Never
         // move an unrelated replacement that appeared at the same path.
@@ -293,7 +295,8 @@ struct ProjectFiles {
             }
         }
 
-        init(url:URL,move:Bool) {
+        init(url:URL,move:Bool,temporary:MaterialDropFolder? = nil) {
+            self.temporary = temporary
             self.url = url
             self.move = move
             identity = move ? FileIdentity(url) : nil
