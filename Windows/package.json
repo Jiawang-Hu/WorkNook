@@ -5,7 +5,7 @@
   "private": true,
   "main": "main.cjs",
   "scripts": {
-    "prestart": "node prepare.mjs",
+    "prestart": "node prepare.mjs && node static-exit-build.mjs",
     "pretest": "node prepare.mjs",
     "start": "electron .",
     "test": "node --test tests/*.test.cjs && electron tests/smoke.cjs && electron tests/update-reminder.cjs",

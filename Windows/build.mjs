@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url'
 import * as PE from 'resedit'
 import {createPackage} from '@electron/asar'
 import {execFileSync} from 'node:child_process'
+import {buildStaticExit} from './static-exit-build.mjs'
 
 const require=createRequire(import.meta.url)
 if (process.platform!=='win32'||process.arch!=='x64') throw Error('请在 Windows x64 上构建')
@@ -24,12 +25,13 @@ if (!/^WorkNook-win-x64(?:-[a-z0-9-]+)?$/.test(outputName)) throw Error('构建�
 const folder=path.join(output,outputName)
 if (signing && fs.existsSync(folder)) throw Error('签名发布请使用新的输出目录，避免旧文件混入目录清单')
 const {assets}=await import('./prepare.mjs')
+const staticExit=await buildStaticExit()
 const dist=path.dirname(require('electron'))
 const staging=fs.mkdtempSync(path.join(output,'windows-package-'))
 const app=path.join(staging,'app')
 fs.mkdirSync(app)
 fs.cpSync(assets,path.join(app,'assets'),{recursive:true,filter:source=>path.basename(source)!=='MaterialPicker.exe'})
-for (const file of ['main','browser','policy','preload','vault','materials','authenticator','connections','update']) {
+for (const file of ['main','browser','policy','preload','vault','materials','authenticator','connections','update','static-exit']) {
   fs.copyFileSync(path.join(root,file+'.cjs'),path.join(app,file+'.cjs'))
 }
 for (const [location,metadata] of Object.entries(require('./package-lock.json').packages)) {
@@ -45,6 +47,17 @@ for (const file of fs.readdirSync(dist)) {
 }
 fs.mkdirSync(path.join(folder,'resources'),{recursive:true})
 fs.copyFileSync(path.join(assets,'MaterialPicker.exe'),path.join(folder,'resources/MaterialPicker.exe'))
+const exitResources=path.join(folder,'resources/static-exit')
+fs.mkdirSync(path.join(exitResources,'geodata'),{recursive:true})
+for (const file of ['WorkNookStaticExit.exe','mihomo.exe','geodata/geosite.dat','geodata/Country.mmdb'])
+  fs.copyFileSync(path.join(staticExit,file),path.join(exitResources,file))
+const exitNotices=path.join(exitResources,'notices')
+fs.mkdirSync(exitNotices,{recursive:true})
+for (const file of fs.readdirSync(path.join(staticExit,'notices'))) {
+  const dest=path.join(exitNotices,file)
+  if (fs.existsSync(dest)) fs.chmodSync(dest,0o666)
+  fs.copyFileSync(path.join(staticExit,'notices',file),dest)
+}
 await createPackage(app,path.join(folder,'resources/app.asar'))
 fs.rmSync(staging,{recursive:true})
 const exe=PE.NtExecutable.from(fs.readFileSync(path.join(dist,'electron.exe')),{ignoreCert:true})
@@ -71,6 +84,7 @@ if (signing) {
     ...(process.env.WORKNOOK_TIMESTAMP_URL?['/tr',process.env.WORKNOOK_TIMESTAMP_URL,'/td','SHA256']:[]),file],{windowsHide:true,stdio:'inherit'})
   sign(binary)
   sign(path.join(folder,'resources','MaterialPicker.exe'))
+  sign(path.join(folder,'resources','static-exit','WorkNookStaticExit.exe'))
   const catalog=path.join(output,'.WorkNook-'+path.basename(folder)+'.cat')
   if (fs.existsSync(catalog)) throw Error('签名目录已存在，请先核对构建产物')
   const ps=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')

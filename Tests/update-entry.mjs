@@ -3,33 +3,44 @@ import {readFileSync} from 'node:fs'
 import vm from 'node:vm'
 import test from 'node:test'
 
-function fixture(){
+function fixture(windows=false){
  const requests=[]
  const label={textContent:'检查更新'}
  const attributes={}
  const button={dataset:{},querySelector:()=>label,setAttribute:(key,value)=>attributes[key]=value}
- const fields={'[data-act="checkForUpdates"]':button,'#dialog [type=submit]':{focus(){}}}
+ const install={},serviceLabel={}
+ const panel={querySelector:selector=>selector==='.settingsServiceStatus'?serviceLabel:install}
+ const fields={'[data-act="checkForUpdates"]':button,'#dialog [type=submit]':{focus(){}},'.settingsDialog':{},'.settingsStaticExit':panel}
  const settings={}
+ let serviceState={state:'disconnected',coreReady:true,serviceInstalled:true}
  let finish
  const postMessage=msg=>{
   if(msg.action==='load')return new Promise(()=>{})
+  if(msg.action==='staticExit'&&msg.value==='status')return Promise.resolve(serviceState)
   requests.push(msg)
+  if(msg.action==='external')return Promise.resolve(true)
+  if(msg.action==='staticExit'&&msg.value==='installNetworkService'){
+   serviceState={...serviceState,serviceInstalled:true,serviceNeedsUpdate:false}
+   return Promise.resolve(serviceState)
+  }
   return new Promise((resolve,reject)=>{finish={resolve,reject}})
  }
- const ctx=vm.createContext({URL,window:{webkit:{messageHandlers:{desktop:{postMessage}}}},
+ const window=windows?{worknookDesktop:{request:postMessage}}:{webkit:{messageHandlers:{desktop:{postMessage}}}}
+ const ctx=vm.createContext({URL,clearTimeout(){},setTimeout(){},window,
   openDialog:(title,content,action)=>Object.assign(settings,{title,content,action}),
-  document:{querySelector:selector=>fields[selector],addEventListener(){}}})
- for(const file of ['icons','app'])vm.runInContext(readFileSync(new URL(`../UI/${file}.js`,import.meta.url),'utf8'),ctx)
- vm.runInContext('db={items:[]};appVersion="8.6.4";dialog=openDialog',ctx)
+  document:{querySelector:selector=>fields[selector],querySelectorAll:selector=>fields[selector]?[fields[selector]]:[],addEventListener(){}}})
+ for(const file of ['icons','static-exit','app'])vm.runInContext(readFileSync(new URL(`../UI/${file}.js`,import.meta.url),'utf8'),ctx)
+ vm.runInContext('db={items:[]};appVersion="8.6.4";dialog=openDialog;notify=()=>{}',ctx)
  const render=()=>vm.runInContext('sidebar()',ctx)
  const openSettings=()=>vm.runInContext('run("settings")',ctx)
  const click=()=>vm.runInContext('run("checkForUpdates")',ctx)
- return {ctx,requests,label,attributes,button,settings,render,openSettings,click,finish:()=>finish}
+ return {ctx,requests,label,attributes,button,settings,render,openSettings,click,finish:()=>finish,
+  install,serviceLabel,setService:state=>serviceState={state:'disconnected',coreReady:true,...state}}
 }
 
 test('settings is always visible and contains a separate update button',async()=>{
  const {ctx,render,settings,openSettings}=fixture()
- for(const section of ['mail','account','project']){
+ for(const section of ['dashboard','mail','account','project','todo','staticExit']){
   vm.runInContext(`section='${section}'`,ctx)
   assert.match(render(),/data-act="settings" aria-label="设置"/)
   assert.doesNotMatch(render(),/data-act="checkForUpdates"/)
@@ -40,10 +51,55 @@ test('settings is always visible and contains a separate update button',async()=
   assert.match(settings.content,/当前版本 <span class="settingsVersion">v8\.6\.4<\/span>/)
   assert.match(settings.content,/data-act="close"[^>]*aria-label="关闭设置"/)
   assert.match(settings.content,/软件更新[\s\S]*<button type="button"[^>]*data-act="checkForUpdates"/)
+  assert.match(settings.content,/通用设置[\s\S]*data-act="releaseNotes"/)
+  assert.match(settings.content,/静态出口设置[\s\S]*data-act="exit:installNetworkService" disabled/)
  }
  vm.runInContext('db.accountAutofill=false',ctx)
  await openSettings()
  assert.doesNotMatch(settings.content,/accountAutofill|登录填充建议|role="switch"/)
+})
+
+test('service setup from other modules only enables installation when the current service is missing',async()=>{
+ const {ctx,requests,openSettings,install,serviceLabel,setService}=fixture()
+ vm.runInContext("section='project'",ctx)
+ await openSettings()
+ assert.equal(install.disabled,true)
+ assert.equal(serviceLabel.textContent,'已安装')
+ await vm.runInContext('run("exit:installNetworkService")',ctx)
+ assert.deepEqual(requests,[])
+ setService({serviceInstalled:false,state:'connected'})
+ await openSettings()
+ assert.equal(install.disabled,true)
+ setService({serviceInstalled:false})
+ await openSettings()
+ assert.equal(install.disabled,false)
+ await vm.runInContext('run("exit:installNetworkService")',ctx)
+ assert.equal(requests.length,1)
+ assert.equal(requests[0].value,'installNetworkService')
+ assert.equal(install.disabled,true)
+ assert.equal(serviceLabel.textContent,'已安装')
+ await vm.runInContext('run("releaseNotes")',ctx)
+ assert.equal(requests[1].action,'external')
+ assert.match(requests[1].value,/WorkNook\/releases$/)
+})
+
+test('Windows renders the same settings as Mac and supports installation and update states',async()=>{
+ const mac=fixture(),windows=fixture(true)
+ await mac.openSettings()
+ await windows.openSettings()
+ assert.equal(windows.settings.content,mac.settings.content)
+ assert.match(windows.settings.content,/静态出口设置[\s\S]*网络服务[\s\S]*data-act="exit:installNetworkService"/)
+ assert.doesNotMatch(windows.settings.content,/networkScope|chooseCore|checkNetworkService/)
+ assert.equal(windows.serviceLabel.textContent,'已安装')
+ assert.equal(windows.install.disabled,true)
+ assert.deepEqual(windows.requests,[])
+ windows.setService({serviceInstalled:false,serviceNeedsUpdate:false})
+ await windows.openSettings()
+ assert.equal(windows.install.disabled,false)
+ assert.equal(windows.install.textContent,'安装网络服务')
+ windows.setService({serviceInstalled:false,serviceNeedsUpdate:true})
+ await windows.openSettings()
+ assert.equal(windows.install.textContent,'更新网络服务')
 })
 
 test('settings shows update progress across reopening and allows retries after a failure',async()=>{

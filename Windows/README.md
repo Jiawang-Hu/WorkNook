@@ -39,11 +39,17 @@ Gmail、Outlook、Microsoft 365、QQ 邮箱、iCloud 和部分自定义 HTTPS �
 
 更新检查会同时请求 GitHub API 和公开发布页，采用先完成的有效结果。GitHub API 限流期间只查询公开发布页。同一版本的自动提醒在本次运行中只显示一次，点「稍后」后下次完全退出并重新启动时仍会检查和提醒。
 
+## 静态出口
+
+从侧栏打开「静态出口」，也可以按 `Ctrl+5`。Windows x64 包内置 Mihomo 和国内分流数据。可独立添加订阅、保存静态 IP、导入 CSV 和迁移 Clash Verge 配置。资料保存在现有的加密资料库里。操作细节见[静态出口使用指南](../docs/guide.md#静态出口)。
+
+首次使用时在应用设置中安装「网络服务」，安装或更新服务时由 Windows UAC 请求一次授权。服务使用 Program Files 中受管理员保护的 WorkNook 组件和校验过的 Mihomo，授权的 Windows 用户可按需启动服务。此后「开始连接」使用系统级 TUN，无需重复 UAC 授权。关窗到托盘会保持当前连接，退出或安装更新时会清理连接并恢复时区。启动后需要手动连接。
+
 [Mac 原生源码逐文件对照记录](parity.md)列出了对应实现和平台差异。
 
 ## 构建和验证
 
-在 Windows x64 使用 Node.js 22.12 或更高版本，并使用系统 .NET Framework 4.x 的 C# 编译器构建原生资料选择器。仓库根目录运行以下 PowerShell 命令。
+在 Windows x64 使用 Node.js 22.12 和 Go 1.24 或更新版本，并使用系统 .NET Framework 4.x 的 C# 编译器构建原生资料选择器。Go 可通过 PATH 查找，也可用 `WORKNOOK_GO` 指定 `go.exe`。仓库根目录运行以下 PowerShell 命令。
 
 ```powershell
 node --test Tests/*.mjs
@@ -58,9 +64,20 @@ npm.cmd start
 npm.cmd test
 npm.cmd run build
 .\node_modules\.bin\electron.cmd tests/smoke.cjs --packaged --login
+.\node_modules\.bin\electron.cmd tests/static-exit.cjs
 ```
 
-构建输出为 `.build/WorkNook-win-x64/WorkNook.exe` 和同级 ZIP。构建时从共享界面、登录脚本和 Swift 中的保持登录及 Outlook 规则生成 Windows 资源，编译原生文件选择器，再将应用及本地二维码引擎打包进 `resources/app.asar`。保留 `resources/MaterialPicker.exe` 等同级文件。输出目录只应放构建产物。
+默认构建输出为 `.build/WorkNook-win-x64/WorkNook.exe` 和同级 ZIP。日常更新先确认正在使用的程序路径，使用 `node build.mjs --output-name=现有目录名` 覆盖该目录和同名 ZIP。构建时从共享界面、登录脚本和 Swift 中的保持登录及 Outlook 规则生成 Windows 资源，编译原生文件选择器及静态出口组件，再将应用和本地二维码引擎打包进 `resources/app.asar`。保留 `resources/MaterialPicker.exe` 和 `resources/static-exit/`。静态出口目录包含 Go 组件、经校验的 Mihomo 本地构建、分流数据、许可证及源码链接。
+
+Windows x64 的 Mihomo 使用 Go 1.27.5、Mihomo v1.19.35 和 sing-tun v0.4.30。构建脚本会选用固定工具链，首次构建需要下载缺少的 Go 模块。Windows 补丁见 `tun-core-build.mjs` 和 `tun-idle.go.in`。构建和服务安装均校验内核 SHA-256。切换路由时只复用本次会话创建的网卡，停用时结束数据包会话、移除路由并清空该网卡的地址和 DNS。
+
+真实网卡测试会临时切换系统路由，测试期间其他外网流量会中断。取得用户同意并关闭其他 VPN 和正在运行的 WorkNook 后，将 `WORKNOOK_TEST_NETWORK_SERVICE` 设为匹配已安装版本的 `WorkNookStaticExit.exe` 绝对路径，`WORKNOOK_TEST_LOCAL_TUN` 设为 `warm`，在 StaticExit 中运行 `go test -run TestWindowsLocalTunnelTiming -v -count=1`。测试通过本机 SOCKS 和临时 HTTPS 服务验证实测路径，检查网卡复用以及断开后原路由和 DNS 的恢复。
+
+静态出口测试使用临时资料库和模拟服务回包，覆盖安装与更新状态、CSV 加密入库、旧版资料兼容以及系统出口和 DNS 验证。真实系统接管可在已安装网络服务和具备测试出口的机器上检查首次安装 UAC、后续免 UAC 连接、DNS、第三方应用流量、`.exe` 直连、断开或退出后的时区和路由恢复。在 `StaticExit/` 中运行 `go test ./...` 可测试共享后端，设置 `WORKNOOK_TEST_MIHOMO` 为构建产物中 `mihomo.exe` 的绝对路径可运行真实内核用例。
+
+已安装网络服务且未连接时，以普通用户身份设置 `WORKNOOK_TEST_NETWORK_SERVICE` 为当前安装版本对应的打包 `WorkNookStaticExit.exe` 的绝对路径，再运行 `go test -run TestWindowsInstalledServiceReconnect -count=1`，可验证重复建立和关闭网络服务会话无需管理员权限，也无需订阅或出口账号。
+
+在 `StaticExit/` 中运行 `go test -run '^$' -bench BenchmarkWindows -benchtime=1x -count=5` 可分别测量系统网卡、DNS 和默认路由读取，以及 256 个节点的并发调度。设置 `WORKNOOK_TEST_MIHOMO` 后还会测量真实内核冷启动并通过同一本机模拟代理测试 256 个节点的总耗时。这些基准不修改系统路由，不读取订阅，无法代表真实公网线路的完整连接时间。
 
 可直接运行 `node build.mjs --output-name=WorkNook-win-x64-<名称>` 创建独立输出目录。`--verification` 构建独立验收 EXE，启动后生成三条示例项目、导入来源和拖出目标，数据均位于新建的系统临时目录。正式 EXE 也可通过 `--verify-materials` 使用相同的独立验收模式。
 

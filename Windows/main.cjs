@@ -8,6 +8,7 @@ const {execFileSync}=require('node:child_process')
 const {Vault}=require('./vault.cjs')
 const {Materials}=require('./materials.cjs')
 const {Browser,secure}=require('./browser.cjs')
+const {StaticExit}=require('./static-exit.cjs')
 const {renderQR,readQR}=require('./authenticator.cjs')
 const {checkWindowsRelease,prepareUpdate,updateDownloadSession,saveUpdateArchive,handoff,cleanupUpdate}=require('./update.cjs')
 const version=require('./package.json').version
@@ -15,7 +16,7 @@ const assets=app.isPackaged || __dirname.endsWith('.asar') ? path.join(__dirname
 const index=path.join(assets,'index.html')
 const icon=path.join(assets,'icon.ico')
 const keys={k:'search','[':'previous',']':'next',n:'new',e:'edit',0:'dashboard',1:'mail',
-  2:'account',3:'project',4:'todo',',':'settings',l:'editAddress',t:'newTab',w:'closeActiveTab'}
+  2:'account',3:'project',4:'todo',5:'staticExit',',':'settings',l:'editAddress',t:'newTab',w:'closeActiveTab'}
 
 async function start({testing=false,title='WorkNook'}={}) {
   await app.whenReady()
@@ -35,7 +36,10 @@ async function start({testing=false,title='WorkNook'}={}) {
   const picker=path.join(__dirname.endsWith('.asar')?path.dirname(__dirname):assets,'MaterialPicker.exe')
   const files=new Materials(vault,desktop,win,send,picker)
   const browser=new Browser(win,vault,assets,send,shortcuts,testing)
+  const staticExit=new StaticExit({dialog,win,userData:app.getPath('userData'),
+    resources:__dirname.endsWith('.asar')?path.join(path.dirname(__dirname),'static-exit'):path.join(__dirname,'../.build/windows/amd64')})
   let closing=false, tray, secret, secretSequence, timeout, updates, checking, pendingUpdate, remindedVersion, updateShowing=false
+  let quitReady=false
   function shortcuts(wc) {
     wc.on('before-input-event',(event,input)=>{
       if (input.type!=='keyDown' || input.isComposing || input.alt || input.shift) return
@@ -82,7 +86,7 @@ async function start({testing=false,title='WorkNook'}={}) {
     return checkWindowsRelease(net,version)
   }
   async function installUpdate(notice,status,signal) {
-    let prepared
+    let prepared,stoppedExit=false
     try {
       prepared=await prepareUpdate({net:updateDownloads,release:notice.releaseAsset,installation:path.dirname(app.getPath('exe')),
         progress:fraction=>status(downloadLabel(fraction),fraction),verifying:()=>status('正在校验和解压更新包…'),signal})
@@ -94,8 +98,11 @@ async function start({testing=false,title='WorkNook'}={}) {
       signal.throwIfAborted()
       vault.flush()
       status('正在安装并重新启动…',null,true)
+      stoppedExit=true
+      await staticExit.close()
       await handoff(prepared,picker)
     } catch (err) {
+      if (stoppedExit && !closing) await staticExit.reopen().catch(()=>{})
       if (prepared) await require('original-fs').promises.rm(prepared.stage,{recursive:true,force:true,maxRetries:3}).catch(()=>{})
       throw err
     }
@@ -222,6 +229,7 @@ async function start({testing=false,title='WorkNook'}={}) {
     switch (action) {
       case 'appVersion': return version
       case 'recentPages': return vault.state.recent
+      case 'staticExit': return staticExit.handle(d)
       case 'save': {
         const before=vault.state.db.items.filter(row=>row.url && ['mail','project'].includes(row.type))
         const result=await files.save(d)
@@ -277,7 +285,9 @@ async function start({testing=false,title='WorkNook'}={}) {
     if (!closing && tray) {e.preventDefault();win.hide()}
   })
   app.on('second-instance',show)
-  app.on('before-quit',()=>{
+  app.on('before-quit',event=>{
+    if (quitReady) return
+    event.preventDefault()
     if (closing) return
     closing=true
     clearTimeout(updates)
@@ -285,6 +295,10 @@ async function start({testing=false,title='WorkNook'}={}) {
     browser.shutdown()
     try {vault.flush()} catch { if (!testing) dialog.showErrorBox('WorkNook','无法保存最后的浏览记录。') }
     tray?.destroy()
+    void staticExit.close().finally(()=>{
+      quitReady=true
+      app.quit()
+    })
   })
   if (!testing) {
     tray=new Tray(icon)
@@ -304,8 +318,9 @@ async function start({testing=false,title='WorkNook'}={}) {
     }
     void auto()
   }
+  void staticExit.recover()
   await win.loadFile(index)
-  return {win,ui,vault,files,browser}
+  return {win,ui,vault,files,browser,staticExit}
 }
 if (require.main===module) {
   const verification=process.argv.includes('--verify-materials')||require('./package.json').verification===true

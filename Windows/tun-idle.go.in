@@ -1,0 +1,148 @@
+// WorkNook changes for sing-tun v0.4.30, Windows only.
+// The worker chooses the device name, never a subscription or UI field.
+package tun
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/metacubex/sing-tun/internal/winipcfg"
+	"github.com/metacubex/sing-tun/internal/winsys"
+	"github.com/metacubex/sing-tun/internal/wintun"
+	"golang.org/x/sys/windows"
+)
+
+var standby struct {
+	sync.Mutex
+	name            string
+	device          *wintun.Adapter
+	registrationOff *wintun.Adapter
+}
+
+func workNookRegistrationDisabled(adapter *wintun.Adapter) bool {
+	return adapter == standby.registrationOff
+}
+
+// Called once after parsing CLI flags, before starting the controller.
+// No packet session, route, firewall filter or DNS setting exists yet.
+func PrepareWorkNookDevice() {
+	name := os.Getenv("WORKNOOK_IDLE_ADAPTER")
+	if !strings.HasPrefix(name, "WorkNook-") || len(name) != 19 {
+		return
+	}
+	standby.name = name
+	standby.device, _ = wintun.CreateAdapter(name, TunnelType, generateGUIDByDeviceName(name))
+	if standby.device != nil {
+		// Apply the same DAD setting as configure, before assigning addresses.
+		luid := winipcfg.LUID(standby.device.LUID())
+		if luid.DisableDNSRegistration() == nil {
+			standby.registrationOff = standby.device
+		}
+		for _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {
+			if row, err := luid.IPInterface(family); err == nil {
+				row.DadTransmits = 0
+				_ = row.Set()
+			}
+		}
+	}
+}
+
+func acquireWorkNookDevice(name string) (*wintun.Adapter, error) {
+	standby.Lock()
+	defer standby.Unlock()
+	if name == standby.name && standby.device != nil {
+		d := standby.device
+		standby.device = nil
+		return d, nil
+	}
+	return wintun.CreateAdapter(name, TunnelType, generateGUIDByDeviceName(name))
+}
+
+func ReleaseWorkNookDevice() {
+	standby.Lock()
+	defer standby.Unlock()
+	if standby.device != nil {
+		standby.device.Close()
+		standby.device = nil
+	}
+}
+
+// EndSession has already stopped forwarding. Undo only this device's changes.
+// If cleanup fails, destroy the device as in the upstream implementation.
+func (t *NativeTun) parkWorkNookDevice() {
+	closeFilters := func() error {
+		if t.fwpmSession != 0 {
+			return winsys.FwpmEngineClose0(t.fwpmSession)
+		}
+		return nil
+	}
+	if t.options.Name != standby.name || standby.name == "" {
+		t.adapter.Close()
+		_ = closeFilters()
+		return
+	}
+	luid := winipcfg.LUID(t.adapter.LUID())
+	ranges, err := t.options.BuildAutoRouteRanges(false)
+	for _, prefix := range ranges {
+		next := t.options.Inet4GatewayAddr()
+		if prefix.Addr().Is6() {
+			next = t.options.Inet6GatewayAddr()
+		}
+		if e := luid.DeleteRoute(prefix, next); e != nil && !errors.Is(e, windows.ERROR_NOT_FOUND) {
+			err = e
+		}
+	}
+	// Keep strict-route filters until forwarding has stopped and the
+	// routes have been removed. The remaining writes are independent.
+	if err != nil {
+		t.adapter.Close()
+		_ = closeFilters()
+		return
+	}
+	cleanup := parallelNetworkChanges(
+		closeFilters,
+		func() error { return luid.FlushIPAddresses(windows.AF_UNSPEC) },
+		func() error { return luid.FlushDNS(windows.AF_INET) },
+		func() error { return luid.FlushDNS(windows.AF_INET6) })
+	if cleanup != nil {
+		t.adapter.Close()
+		return
+	}
+	standby.Lock()
+	defer standby.Unlock()
+	if standby.device != nil {
+		t.adapter.Close()
+		return
+	}
+	standby.device = t.adapter
+}
+
+// Join every write before returning, including on failures.
+func parallelNetworkChanges(ops ...func() error) error {
+	done := make(chan error, len(ops))
+	for _, op := range ops {
+		go func(do func() error) { done <- do() }(op)
+	}
+	var err error
+	for range ops {
+		if e := <-done; e != nil {
+			err = e
+		}
+	}
+	return err
+}
+
+var wfp = windows.NewLazySystemDLL("fwpuclnt.dll")
+var beginFilters = wfp.NewProc("FwpmTransactionBegin0")
+var commitFilters = wfp.NewProc("FwpmTransactionCommit0")
+var abortFilters = wfp.NewProc("FwpmTransactionAbort0")
+
+func filterOperation(proc *windows.LazyProc, engine uintptr, flags ...uintptr) error {
+	code, _, _ := proc.Call(append([]uintptr{engine}, flags...)...)
+	if code != 0 {
+		return os.NewSyscallError(proc.Name, windows.Errno(code))
+	}
+	return nil
+}
