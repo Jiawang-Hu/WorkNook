@@ -102,9 +102,11 @@ class Inbox(http.server.BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
-        elif name.startswith('startup-') and name[8:].isalnum():
-            if name.startswith('startup-account'):
-                self.server.requests.append(name)
+        elif name.startswith(('startup-account', 'startup-project', 'project-should-not-load', 'account-should-not-load')):
+            self.server.requests.append(name)
+            self.send_error(404, 'Unexpected embedded navigation')
+            return
+        elif name.startswith('startup-mail') and name[8:].isalnum():
             if self.server.phase == 'startup-timing':
                 time.sleep(1)
             elif self.server.phase == 'startup-restore':
@@ -398,8 +400,8 @@ with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Inbox) as server:
         command = [bundle + '/Contents/MacOS/Nook']
         try:
             subprocess.run(command, env=dict(env, NOOK_PHASE=phase), check=True, timeout=45)
-            if phase.startswith('startup-') and server.requests:
-                raise RuntimeError(f'Unexpected account requests: {server.requests}')
+            if (phase.startswith('startup-') or phase == 'sites') and server.requests:
+                raise RuntimeError(f'Unexpected embedded navigations: {server.requests}')
             if phase == 'recovery':
                 server.release.set()
                 counts = {key: len(values) for key, values in server.arrivals.items()}

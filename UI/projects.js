@@ -154,7 +154,7 @@ function projectDetail(r){
  const ancestors=projectAncestors(r).reverse()
  const breadcrumb=ancestors.map(parent=>
   ` / <button class="link" data-act="select" data-id="${esc(parent.id)}" title="查看父项目资料">${esc(parent.name)}</button>`).join('')
- const site=r.url?detailField('globe','项目网址',`<button class="link" data-act="open" title="在 WorkNook 中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
+ const site=r.url?detailField('globe','项目网址',`<button class="link" data-act="open" title="在默认浏览器中打开"><bdi dir="ltr">${esc(r.url)}</bdi></button>`,button('copy','copy','复制网址','',18,'data-key="url"')):''
  const note=r.note?detailField('note','备注',`<div class="note">${esc(r.note)}</div>`):''
  return `<div class="projectDetail">
   <section class="sheet projectOverview">
@@ -165,7 +165,7 @@ function projectDetail(r){
     <div class="actions">
      <button class="outline" data-act="newProjectTodo">${icon('plus',16)}新建待办</button>
      <button class="${site?'outline':'primary'}" data-act="edit">${icon('edit',16)}编辑项目</button>
-     ${site?`<button class="primary" data-act="open" title="在 WorkNook 中打开网站">访问网站${icon('open',16)}</button>`:''}
+     ${site?`<button class="primary" data-act="open" title="在默认浏览器中打开">访问网站${icon('open',16)}</button>`:''}
     </div>
    </div>
    ${site||note?`<div class="projectFields">${site}${note}</div>`:''}

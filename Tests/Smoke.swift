@@ -564,13 +564,13 @@ extension App {
         let entries = ids.dropLast().map { id -> BrowserEnvironments.Entry in
             let entry = plan.entries[id]!
             if entry.kind == .mail { return entry }
-            return BrowserEnvironments.Entry(["id":id.uuidString,"type":"project","url":entry.home.absoluteString])!
+            return BrowserEnvironments.Entry(["id":id.uuidString,"type":"mail","url":entry.home.absoluteString])!
         }
         for i in [0,1,6,7,8] {
             scheduler.recordDelay(0.2,entry:entries[i])
             scheduler.recordVisit(ids[i])
         }
-        scheduler.recordDelay(9,entry:entries[2]) // single project
+        scheduler.recordDelay(9,entry:entries[2]) // single site
         scheduler.recordDelay(8,entry:entries[9]) // mailbox
         scheduler.recordDelay(12,entry:entries[10]) // mailbox with a retired setting
         scheduler.recordDelay(2,entry:entries[3])
@@ -580,9 +580,9 @@ extension App {
         guard scheduler.pendingIDs == [10,2,9,4,3,5,11].map({ids[$0]}) else { throw VaultFailure.invalid }
         let trials = SiteConnections()
         trials.suspend()
-        let duplicate = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"project",
+        let duplicate = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"mail",
                                                     "url":"https://CHATGPT.com:443/path?private#fragment"])!
-        let otherPort = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"project",
+        let otherPort = BrowserEnvironments.Entry(["id":UUID().uuidString,"type":"mail",
                                                     "url":"https://chatgpt.com:8443/"])!
         let candidates = [entries[0],entries[0],duplicate,otherPort] + Array(entries[1...6])
         trials.schedule(candidates)
@@ -1628,16 +1628,17 @@ extension App {
             return false
         case "connections":
             try await checkEnvironments()
-            // Start with one project, then add projects and mailboxes on
+            // Start with one mailbox, then add more mailboxes on
             // the same origin. Hinting must not request a page or open tabs.
             try await runUI("""
-                db.items=[{id:uuid(),type:'project',name:'Fixture 0',user:'个人',
+                db.items=[{id:uuid(),type:'mail',name:'Fixture 0',user:'fixture0',
                            url:originURL+'/connection-0?fixture=1#fragment'}]
                 await native('save',JSON.stringify(db))
+                await warmPages(await native('recentPages'))
                 """)
             guard let first = environments.order.first.flatMap({environments.entries[$0]}),
                   siteConnections.count == 1, siteConnections.isPrepared(first.id) else {
-                print("Expected the first project hint, found",siteConnections.count,"offline",NetworkChanges.shared.offline)
+                print("Expected the first mailbox hint, found",siteConnections.count,"offline",NetworkChanges.shared.offline)
                 throw VaultFailure.invalid
             }
             siteConnections.recordDelay(3,entry:first)
@@ -1646,13 +1647,12 @@ extension App {
             guard window.isMiniaturized || !window.isVisible else { throw VaultFailure.invalid }
             try await runUI("""
                 for(let i=1;i<=9;i++)db.items.push({
-                    id:uuid(),type:i<4?'project':'mail',name:'Fixture '+i,user:'fixture'+i,restore:i!==9,
+                    id:uuid(),type:'mail',name:'Fixture '+i,user:'fixture'+i,restore:i!==9,
                     url:originURL+'/connection-'+i+'?fixture=1#fragment'
                 })
                 await native('save',JSON.stringify(db))
-                await warmPages({mail:[],open:{[db.items[1].id]:false}})
-                await native('preconnect','',{ids:db.items.map(r=>r.id)})
-                if(db.items.some(r=>r.id!==db.items[1].id&&tabsFor(r.id).length))throw Error('unexpected tab')
+                await warmPages({mail:[],open:{}})
+                if(db.items.some(r=>tabsFor(r.id).length))throw Error('unexpected tab')
                 """)
             for _ in 0..<40 where siteConnections.count < 10 { try await Task.sleep(for:.milliseconds(50)) }
             for _ in 0..<40 where siteConnections.pool.standbyIDs.count < 5 { try await Task.sleep(for:.milliseconds(50)) }
@@ -1672,7 +1672,7 @@ extension App {
             guard let standby = siteConnections.pool.standby(first.store), standby.url == nil,
                   standby.backForwardList.currentItem == nil else { throw VaultFailure.invalid }
             _ = try await URLSession.shared.data(from:URL(string:testOrigin+"/before-open")!)
-            try await runUI("await run('project'); await select(db.items[0].id); await run('open')")
+            try await runUI("await render(); await select(db.items[0].id); await run('open')")
             try await expect("connected")
             guard let page = current, page.view.subviews.first === standby,
                   page.view.address?.fragment == "fragment", !page.view.backAvailable,
@@ -1700,7 +1700,7 @@ extension App {
             guard siteConnections.count == 4, siteConnections.isPrepared(slow.id) else { throw VaultFailure.invalid }
             try await Task.sleep(for:.milliseconds(800))
             _ = try await URLSession.shared.data(from:URL(string:testOrigin+"/before-mail")!)
-            try await runUI("await run('closeActiveTab');await run('mail');await select(db.items[6].id);await run('open')")
+            try await runUI("await run('closeActiveTab');await select(db.items[6].id);await run('open')")
             try await expect("connected")
             guard current?.id == slow.id, siteConnections.visits(slow.id) == 2,
                   (siteConnections.lastCommit[slow.id] ?? 8) < 8,
@@ -1720,7 +1720,7 @@ extension App {
             handleMemoryPressure(.critical)
             guard siteConnections.pool.standbyIDs.isEmpty else { throw VaultFailure.invalid }
             print("PASS: spare views and preconnects prepared while minimized, renewed after closing the window and retained through memory warning")
-            print("PASS: project and mailbox timing, no extra tabs, legacy settings, removal and memory pressure")
+            print("PASS: mailbox timing, no extra tabs, legacy settings, removal and memory pressure")
             return false
         case "site-timing":
             // Opt-in public timing test. No saved user data, accounts or form input.
@@ -1728,12 +1728,12 @@ extension App {
             let lead = max(0,min(180,Int(ProcessInfo.processInfo.environment["NOOK_LEAD_SECONDS"] ?? "12") ?? 12))
             siteConnections.suspend()
             try await runUI("""
-                db.items=[{id:'\(id.uuidString.lowercased())',type:'project',name:'Timing',user:'个人',url:'https://chatgpt.com/'}]
+                db.items=[{id:'\(id.uuidString.lowercased())',type:'mail',name:'Timing',url:'https://chatgpt.com/'}]
                 await native('save',JSON.stringify(db))
                 await warmPages(await native('recentPages'))
                 """)
             if lead > 0, let entry = environments.entries[id] {
-                // Give the disposable project the same budget as a known slow site.
+                // Give the test entry the same budget as a known slow site.
                 siteConnections.recordDelay(10,entry:entry)
                 siteConnections.resume()
             }
@@ -1742,10 +1742,10 @@ extension App {
             let age = siteConnections.hintAge(id)
             print("预热等待",lead,"秒，点击前有效提示",siteConnections.isPrepared(id),
                   "提示年龄（秒）",age ?? -1,"备用视图",siteConnections.pool.standbyIDs.count)
-            try await runUI("await run('project')")
+            try await runUI("await render()")
             let start = ProcessInfo.processInfo.systemUptime
             try await runUI("await run('open')")
-            guard let page = current, page.kind == .project, page.id == id,
+            guard let page = current, page.kind == .mail, page.id == id,
                   let web = page.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
             var title:Double?
             var content:Double?
@@ -1834,7 +1834,7 @@ extension App {
             return false
         case "startup-setup":
             try await runUI("""
-                for(const [type,count] of [['mail',8],['account',4],['project',3]]){
+                for(const [type,count] of [['mail',11],['account',4],['project',3]]){
                     for(let i=0;i<count;i++)db.items.push({
                         id:uuid(),type,name:type+i,user:'个人',url:originURL+'/startup-'+type+i,
                         ...(type==='mail'&&i===5?{restore:false}:{})
@@ -1842,28 +1842,22 @@ extension App {
                 }
                 await native('save',JSON.stringify(db))
                 await render()
-                for(const row of items().slice(0,7)){
+                for(const row of items().slice(0,10)){
                     await select(row.id)
                     await run('open')
                     if(row.name==='mail2')await run('details')
                     if(row.name==='mail6')await run('closeActiveTab')
                 }
                 await select(items()[0].id)
-                await run('project')
-                for(const row of items()){
-                    await select(row.id)
-                    await run('open')
-                }
                 await run('account')
                 await select(items().find(r=>r.name==='account2').id)
                 if(webID||!$('.accountDetail')||$('.tabName'))throw Error('expected account details')
                 await run('mail')
                 """)
-            // Emulate saved tabs from the version with an embedded account browser.
+            // Emulate saved account and project tabs from older versions.
             var savedTabs = UserDefaults.standard.dictionary(forKey:"openSites") as? [String:Bool] ?? [:]
-            let accounts = environments.order.filter { environments.entries[$0]?.kind == .account }
-            for (index,id) in accounts.enumerated() {
-                savedTabs[id.uuidString.lowercased()] = index != 2
+            for entry in environments.entries.values where entry.kind != .mail {
+                savedTabs[entry.id.uuidString.lowercased()] = true
             }
             UserDefaults.standard.set(savedTabs,forKey:"openSites")
             try await expect("startup-mail0")
@@ -1913,6 +1907,9 @@ extension App {
                 if(current()?.name!=='account2'||webID||!$('.accountDetail')||$('.tabName')||
                    items().some(row=>tabsFor(row.id).length))
                     throw Error('expected last account details without restored tabs')
+                await run('project')
+                if(webID||!$('.projectDetail')||$('.tabStrip')||items().some(row=>tabsFor(row.id).length))
+                    throw Error('expected project details without restored tabs')
                 """)
             for page in pages {
                 guard let web = page.view.subviews.first as? WKWebView, web.title == page.home.lastPathComponent,
@@ -1921,7 +1918,7 @@ extension App {
                 try await runUI("""
                     await run('\(page.kind.rawValue)')
                     await select('\(page.id.uuidString.lowercased())')
-                    if(section==='project'||current().name==='mail2'){
+                    if(current().name==='mail2'){
                         if(webID||!$('.'+section+'Detail')||!$('.tabName'))throw Error('details lost')
                         await run('open')
                     }
@@ -1935,20 +1932,22 @@ extension App {
                 await run('mail')
                 const legacy=items().find(row=>row.name==='mail5')
                 if('restore' in legacy||!lastTab(legacy.id))throw Error('legacy preference blocked restore')
-                for(const row of items().slice(6)){
+                for(const row of items().filter(row=>['mail6','mail10'].includes(row.name))){
                     await select(row.id)
                     if(webID||!$('.mailDetail')||$('.tabStrip'))throw Error('unexpected mailbox reopen')
                 }
                 """)
             guard current == nil, profiles.count == 9 else { throw VaultFailure.invalid }
-            print("PASS: 9 documents loaded, legacy mailbox and last account detail restored, legacy account tabs excluded")
+            print("PASS: 9 mailboxes loaded, last account detail restored, legacy account and project tabs excluded")
             return false
         case "memory":
             let accountID = UUID().uuidString.lowercased()
             let projectID = UUID().uuidString.lowercased()
-            UserDefaults.standard.set([accountID:false,projectID:true],forKey:"openSites")
+            let preloadedID = UUID().uuidString.lowercased()
+            UserDefaults.standard.set([accountID:false,projectID:true,preloadedID:true],forKey:"openSites")
             try await runUI("""
                 db.items=Array.from({length:5},(_,i)=>({id:uuid(),type:'mail',name:'Mail '+i,url:originURL+'/'}))
+                db.items.push({id:'\(preloadedID)',type:'mail',name:'Preloaded mailbox',url:originURL+'/'})
                 for(const [type,id] of [['account','\(accountID)'],['project','\(projectID)']]){
                     db.items.push({id,type,name:type,user:'个人',url:originURL+'/'})
                 }
@@ -1969,8 +1968,9 @@ extension App {
             }
             guard let first = current, let draft = first.view.subviews.first as? WKWebView,
                   profiles[UUID(uuidString:accountID)!] == nil,
-                  let project = profiles[UUID(uuidString:projectID)!]?.browser,
-                  project.view.pageTitle == "signed out"
+                  profiles[UUID(uuidString:projectID)!] == nil,
+                  let preloaded = profiles[UUID(uuidString:preloadedID)!]?.browser,
+                  preloaded.view.pageTitle == "signed out"
             else { throw VaultFailure.invalid }
             _ = try await draft.evaluateJavaScript("""
                 const field=document.createElement('textarea')
@@ -1991,9 +1991,12 @@ extension App {
                 await run('account')
                 if(webID||!$('.accountDetail')||$('.tabName'))throw Error('expected account details')
                 await run('project')
+                if(webID||!$('.projectDetail')||$('.tabName'))throw Error('expected project details')
+                await run('mail')
+                await select('\(preloadedID)')
                 """)
-            guard current === project, current?.view.loading == false else { throw VaultFailure.invalid }
-            pages.append(project)
+            guard current === preloaded, current?.view.loading == false else { throw VaultFailure.invalid }
+            pages.append(preloaded)
             for _ in 0..<2 {
                 try await runUI("await openBrowser(current(),true,originURL+'/')")
                 try await expect("signed out")
@@ -2006,7 +2009,7 @@ extension App {
             handleMemoryPressure(.warning)
             try await Task.sleep(for:.milliseconds(200))
             guard pages.allSatisfy({ $0.view.subviews.first is WKWebView }) else { throw VaultFailure.invalid }
-            print("PASS: 5 mail and 3 project pages retained at warning pressure. Project preload reused")
+            print("PASS: 8 mailbox pages retained at warning pressure. Mailbox preload reused")
             handleMemoryPressure(.critical)
             for _ in 0..<100 {
                 if released() { break }
@@ -2019,7 +2022,7 @@ extension App {
                   try await draft.evaluateJavaScript("document.querySelector('textarea').value") as? String == "unfinished"
             else { throw VaultFailure.invalid }
             handleMemoryPressure(.normal)
-            try await runUI("await run('mail')")
+            try await runUI("await select(items()[4].id)")
             try await expect("password")
             guard current === pages[4], current?.view.backAvailable == true else { throw VaultFailure.invalid }
             try await runUI("await run('back')")
@@ -2073,26 +2076,62 @@ extension App {
                   environments.entries.values.filter({ $0.kind == .account }).allSatisfy({
                       !siteConnections.isPrepared($0.id) && siteConnections.pool.standby($0.store) == nil
                   }) else { throw VaultFailure.invalid }
+            var openedURLs:[URL] = []
+            testOpenExternal = { openedURLs.append($0); return true }
+            let projectID = UUID().uuidString.lowercased()
+            UserDefaults.standard.set([projectID:true],forKey:"openSites")
             try await runUI("""
+                db.items.push({id:'\(projectID)',type:'project',name:'项目 B',user:'个人',url:originURL+'/project-should-not-load'})
+                await native('save',JSON.stringify(db))
+                await warmPages(await native('recentPages'))
+                await native('preconnect','',{ids:['\(projectID)']})
+                await native('anticipate','\(projectID)')
                 await run('project')
-                const url=originURL.replace('127.0.0.1','localhost')+'/signin-both'
-                for(const name of ['Project B','Project A']){
-                    await run('new')
-                    $('#name').value=name
-                    $('#url').value=url
-                    await submit(formItem)
-                    if(current()?.url!==url)throw Error('HTTP project URL was not saved')
+                await run('new')
+                $('#name').value='项目 A'
+                $('#url').value=originURL+'/project-should-not-load?view=full#details'
+                await submit(formItem)
+                const project=current(), detail=$('.projectDetail')
+                if(project.url!==originURL+'/project-should-not-load?view=full#details'||!$('.materials'))
+                    throw Error('expected saved HTTP project and materials')
+                for(const action of ['browse','warmPage']){
+                    let rejected=false
+                    try{await native(action,project.id,{kind:'project',url:project.url,tab:project.id})}
+                    catch{rejected=true}
+                    if(!rejected)throw Error('native project navigation was accepted')
                 }
+                const links=$$('.projectDetail [data-act=open]')
+                if(links.length!==2)throw Error('expected project website button and link')
+                for(const link of links)await run(link.dataset.act,link)
+                await run('newTab')
+                if(webID||current()!==project||$('.projectDetail')!==detail||$('.tabStrip')||
+                   items().some(row=>tabsFor(row.id).length))
+                    throw Error('project opening must keep the details in WorkNook')
+                """)
+            testOpenExternal = nil
+            guard openedURLs.map(\.absoluteString) == Array(repeating:testOrigin+"/project-should-not-load?view=full#details",count:2),
+                  current == nil, profiles.isEmpty, siteConnections.count == 0,
+                  environments.entries.values.filter({ $0.kind == .project }).allSatisfy({
+                      !siteConnections.isPrepared($0.id) && siteConnections.pool.standby($0.store) == nil
+                  }) else { throw VaultFailure.invalid }
+            print("PASS: project website opens externally from both controls, legacy tabs and embedded routes ignored")
+            try await runUI("""
+                const url=originURL.replace('127.0.0.1','localhost')+'/signin-both'
+                for(const name of ['Mailbox A','Mailbox B']){
+                    db.items.push({id:uuid(),type:'mail',name,url})
+                }
+                await native('save',JSON.stringify(db))
+                await run('mail')
                 await select(items()[0].id)
                 await run('open')
                 """)
             try await expect("combined")
-            guard let project = current, project.kind == .project, project.loginOrigin == nil,
-                  let original = project.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
+            guard let mailbox = current, mailbox.kind == .mail, mailbox.loginOrigin == nil,
+                  let original = mailbox.view.subviews.first as? WKWebView else { throw VaultFailure.invalid }
             _ = try await original.evaluateJavaScript("localStorage.tabFixture='first'; document.title='草稿'")
             try await runUI("await select(items()[1].id); await run('open')")
             try await expect("combined")
-            guard let other = current, other.id != project.id,
+            guard let other = current, other.id != mailbox.id,
                   let otherWeb = other.view.subviews.first as? WKWebView,
                   try await otherWeb.evaluateJavaScript("localStorage.tabFixture || 'empty'") as? String == "empty"
             else { throw VaultFailure.invalid }
@@ -2108,15 +2147,16 @@ extension App {
                   current?.view.loading == false else { throw VaultFailure.invalid }
             try await runUI("await run('home')")
             try await expect("combined")
-            guard let second = current, second !== project, second.id == project.id, second.tab != project.tab,
+            guard let second = current, second !== mailbox, second.id == mailbox.id, second.tab != mailbox.tab,
                   let secondWeb = second.view.subviews.first as? WKWebView,
                   try await secondWeb.evaluateJavaScript("localStorage.tabFixture") as? String == "first"
             else { throw VaultFailure.invalid }
             _ = try await secondWeb.evaluateJavaScript("document.title='收件箱'")
             try await runUI("""
+                await run('details')
                 await select(items()[1].id)
                 await select(items()[0].id)
-                if(webID||!$('.materials')||$$('.tabName').length!==2)throw Error('expected materials with both tabs retained')
+                if(webID||!$('.mailDetail')||$$('.tabName').length!==2)throw Error('expected details with both tabs retained')
                 await run('switchTab',$$('.tabName')[1])
                 """)
             try await expect("收件箱")
@@ -2130,7 +2170,7 @@ extension App {
                     if(Math.abs(top-rect('.tabStrip').top)>1||rect('.webPage').top-top>80||rect('.webPage').top-rect('.webbar').bottom<5||
                        rect('.accountTab').bottom>rect('.webbar').top-4||
                        rect('.webbar').right>rect('main').right||rect('.webbar').scrollWidth>rect('.webbar').clientWidth+1)
-                        throw Error('project controls misaligned')
+                        throw Error('mailbox controls misaligned')
                     """)
                 let cfg = WKSnapshotConfiguration()
                 cfg.rect = CGRect(x:0,y:0,width:width,height:110)
@@ -2148,7 +2188,7 @@ extension App {
                 if($$('.accountTab').length!==1)throw Error('close inactive')
                 """)
             try await expect("草稿")
-            guard current === project, second.view.superview == nil else { throw VaultFailure.invalid }
+            guard current === mailbox, second.view.superview == nil else { throw VaultFailure.invalid }
             _ = try await original.evaluateJavaScript("""
                 const link=document.createElement('a')
                 link.href='/signin-password'
@@ -2157,7 +2197,7 @@ extension App {
                 link.click()
                 """)
             try await expect("password")
-            guard current !== project, current?.id == project.id else { throw VaultFailure.invalid }
+            guard current !== mailbox, current?.id == mailbox.id else { throw VaultFailure.invalid }
             try await runUI("await run('closeActiveTab')")
             try await expect("草稿")
             try await runUI("await openBrowser(current(),true,originURL+'/retry')")
@@ -2188,11 +2228,11 @@ extension App {
             try await expect("retry succeeded")
             guard current === retryPage, retryPage.view.subviews.count == 1 else { throw VaultFailure.invalid }
             try await runUI("await run('closeActiveTab')")
-            guard current === project, project.view.subviews.count == 1 else { throw VaultFailure.invalid }
+            guard current === mailbox, mailbox.view.subviews.count == 1 else { throw VaultFailure.invalid }
             print("PASS: opening, concurrent preload, connection failure, same-tab retry and warm return")
             try await runUI("""
                 await run('closeActiveTab')
-                if(webID||!$('.projectDetail')||$('.tabStrip'))throw Error('last tab')
+                if(webID||!$('.mailDetail')||$('.tabStrip'))throw Error('last tab')
                 """)
             guard current == nil else { throw VaultFailure.invalid }
             try await runUI("""
@@ -2214,30 +2254,22 @@ extension App {
             try await runUI("""
                 await run('details')
                 while($('.tabStrip'))await run('closeTab',$('[data-act=closeTab]'))
-                if(webID||$('.detailBody')||!$('.projectDetail'))throw Error('close from details')
+                if(webID||$('.detailBody')||!$('.mailDetail'))throw Error('close from details')
                 """)
-            guard profiles[project.id] == nil else { throw VaultFailure.invalid }
+            guard profiles[mailbox.id] == nil else { throw VaultFailure.invalid }
             try await runUI("""
                 await run('open')
-                db.items.unshift({id:uuid(),type:'mail',name:'Mail',url:originURL+'/'})
-                await run('mail')
-                if(webID||!$('.mailDetail'))throw Error('unvisited mailbox should show details')
-                await run('open')
-                """)
-            try await expect("signed out")
-            let inbox = current
-            try await runUI("""
                 if($('.tabDetails').textContent!=='邮箱详情'||$$('.tabName').length!==1)throw Error('mail tabs')
                 await run('newTab')
                 if(!lastTab(webID).blank||$('.tabURL').value||$$('.tabName').length!==2)throw Error('mail blank tab')
                 await run('project')
-                if($$('.tabName').length!==1)throw Error('project tab count changed')
+                if(webID||!$('.projectDetail')||$('.tabStrip'))throw Error('expected project details without tabs')
                 await run('mail')
                 if($$('.tabName').length!==2||!lastTab(webID).blank)throw Error('mail tab not preserved')
                 await run('closeActiveTab')
                 """)
-            guard current === inbox else { throw VaultFailure.invalid }
-            print("PASS: account browser blocked, project tab overflow and address editing, mailbox tab preservation")
+            try await expect("combined")
+            print("PASS: account browser blocked, mailbox tab overflow, address editing and tab preservation")
             try await runUI("""
                 const origin=originURL.replace('127.0.0.1','localhost')
                 await run('new')

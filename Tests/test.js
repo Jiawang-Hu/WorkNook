@@ -478,7 +478,6 @@ if(stage==='todo-finish'){
  await submitForm()
  const changed=current()
  assert(changed.id!==key&&changed.materialFolder===key,'profile changed, directory retained')
- addTab(changed)
  nav('todo')
  assert($('.todoLink').textContent.includes(changed.name),'link follows rename')
  click('.todoTabs [data-id=done]')
@@ -509,7 +508,7 @@ if(stage==='todo-finish'){
  try{await native('save',JSON.stringify(db),{removeTodos:[completed.id]})}catch{rejected=true}
  assert(rejected,'cannot retire files while their task is still saved')
  act('todoProject')
- assert(current()===changed&&$('.projectOverview')&&!$('.todoSheet')&&!webID,'preview links back to the project despite its open tab')
+ assert(current()===changed&&$('.projectOverview')&&!$('.todoSheet')&&!webID,'preview links back to the project')
  click('[data-act=projectTodo][data-id="'+completed.id+'"]')
  await checkTodoFiles(completed)
  act('edit')
@@ -700,15 +699,13 @@ if(stage==='todo-material-overview'){
  const parent=projectParent(portal),task=projectTodos(projectKey(portal))[0]
  const direct=projectTodos(projectKey(parent))[0]
  const choose=p=>click('.entries .item[data-id="'+p.id+'"]')
- addTab(parent)
- addTab(portal)
  choose(portal)
- assert(!webID&&$('.tabName')&&$('.materials').dataset.owner===portal.id,'click shows project materials and retains open tab')
+ assert(!webID&&!$('.tabName')&&$('.materials').dataset.owner===portal.id,'click shows project materials')
  await attachFile('项目资料')
  click('.ownerLabel button')
  const panel=$('.materialTree')
  await panel.refresh()
- assert(current()===parent&&!webID&&$('.tabName')&&!$('.materials')&&$('.addMaterials'),'parent is an overview with an add button, even with a tab')
+ assert(current()===parent&&!webID&&!$('.tabName')&&!$('.materials')&&$('.addMaterials'),'parent is an overview with an add button')
  const tree=await native('materials',parent.id,{op:'tree'})
  assert(Object.keys(tree).length===8&&tree[portal.id].length===1&&tree['todo:'+task.id].length===1,'only the current parent, children and their tasks')
  for(const owner of [portal.id,'todo:'+task.id]){

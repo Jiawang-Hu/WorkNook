@@ -98,7 +98,7 @@ const report=e=>notify(e.message||'操作未完成',true)
 const addText=()=>section==='todo'?'新建待办':section==='project'?'新建项目':'添加'+names[section]
 
 let warmGeneration=0
-const isBrowserEntry=r=>r?.type==='mail'||r?.type==='project'
+const isBrowserEntry=r=>r?.type==='mail'
 function restoreTabs(recent){
  const restored=new Map()
  for(const r of db.items){
@@ -114,28 +114,10 @@ async function warmPages(recent,restored=restoreTabs(recent)){
  const generation=++warmGeneration
  const eligible=r=>isBrowserEntry(r)&&r.url&&r.id!==webID
  const entries=db.items.filter(r=>eligible(r)&&(restored.has(r.id)||!tabsFor(r.id).length))
- const mail=entries.filter(r=>r.type==='mail'&&restored.has(r.id)).map(r=>r.id)
- const mailboxes=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
- function sites(type){
-  const ids=entries.filter(r=>r.type===type&&restored.has(r.id)).map(r=>r.id)
-  const last=ids.indexOf(recent[type])
-  if(last>0)ids.unshift(...ids.splice(last,1))
-  return ids
- }
- const groups=[mailboxes,sites('project')]
+ const mail=entries.filter(r=>restored.has(r.id)).map(r=>r.id)
+ const pages=[...new Set([...recent.mail.filter(id=>mail.includes(id)),...mail])]
+ const connections=entries.filter(r=>!restored.has(r.id)).map(r=>r.id)
  // Restore live tabs first. Native code ranks the remaining saved IDs.
- const byID=new Map(entries.map(r=>[r.id,r]))
- const pages=[],connections=[]
- for(let i=0;i<Math.max(...groups.map(group=>group.length));i++){
-  for(const group of groups){
-   const entry=byID.get(group[i])
-   if(!entry)continue
-   if(entry.type!=='mail'&&/[?#]/.test(entry.url))connections.push(entry.id)
-   else pages.push(entry.id)
-   byID.delete(entry.id)
-  }
- }
- connections.push(...byID.keys())
  const available=(id,live)=>{
   const entry=live.get(id),tab=restored.get(id)
   return entry&&eligible(entry)&&(tab?tabsFor(id).includes(tab):!tabsFor(id).length)
@@ -683,8 +665,7 @@ function select(id,task){
     }
    }
  }else list()
- // Selecting a project shows its materials while keeping its tabs available.
- return show(section==='project',task)
+ return show(false,task)
 }
 function show(details=false,task){
  const r=current()
@@ -692,13 +673,14 @@ function show(details=false,task){
  $('main').scrollTop=0
  if(section==='todo')return showTodo(r)
  if(task)return showTodo(task)
- const tab=lastTab(r.id)
+ const embedded=isBrowserEntry(r)
+ const tab=embedded?lastTab(r.id):null
  if(!details&&tab)return openBrowser(r)
- if(section!=='project')for(const t of tabsFor(r.id))t.selected=false
+ if(embedded)for(const t of tabsFor(r.id))t.selected=false
  const hiding=hideBrowser(details||r.type==='account'?r:undefined)
- if(isBrowserEntry(r)&&(!details||section==='project')&&!tab)anticipate(r.id)
+ if(embedded&&!details&&!tab)anticipate(r.id)
  else anticipation++
- const strip=tabStrip(r,null)
+ const strip=embedded?tabStrip(r,null):''
  const detail=section==='account'?accountDetail(r):section==='project'?projectDetail(r):mailDetail(r)
  $('main').innerHTML=strip?strip+'<div class="detailBody">'+detail+'</div>':detail
  if(section==='project'){
@@ -780,8 +762,7 @@ function resumeBrowser(destination){
  const preferQQPassword=!!r.pass&&qqMailNumber(r)
  return native('browse',r.id,{kind:r.type,url:r.url,preferQQPassword,...(tab?{tab:tab.id,blank:tab.blank}:{}),...(destination?{destination}:{}),...browserFrame(),newMailbox}).catch(e=>{
   if(webID!==r.id||(tab&&lastTab(r.id)!==tab))return
-  if(section==='mail')hideBrowser()
-  else show(true)
+  hideBrowser()
   report(e)
  })
 }
@@ -1093,7 +1074,7 @@ async function run(action,el){
   section=next
   if(section!=='dashboard')native('enterModule',section).catch(()=>{})
   if(section==='project'){collapsedGroups.project.clear();collapsedProjects.clear();expandedProjectTodos.clear()}
-  await render({details:section==='project'&&!!el?.dataset.record})
+  await render()
   if(el?.dataset.record)$('.entries .selected')?.focus({preventScroll:true})
   return
  }

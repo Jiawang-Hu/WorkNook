@@ -213,12 +213,12 @@ test('saved account keeps its label and URL when a website changes or is removed
 })
 
 
-test('project tabs keep the last page per owner and escape remote titles',()=>{
- ctx.data={items:rows.map(r=>({...r,type:'project'}))}
+test('mailbox tabs keep the last page per owner and escape remote titles',()=>{
+ ctx.data={items:rows.map(r=>({...r,type:'mail'}))}
  const result=vm.runInContext(`(()=>{
   db=data
-  section='project'
-  selection.project='1'
+  section='mail'
+  selection.mail='1'
   tabGroups.clear()
   const first=addTab(items()[0])
   const other=addTab(items()[1])
@@ -244,8 +244,8 @@ test('the plus button starts blank and only Enter sends a navigation for this ta
  })[s]
  ctx.window.webkit.messageHandlers.desktop.postMessage=async msg=>messages.push({...msg})
  Object.assign(ctx,{clearTimeout(){},innerWidth:1000,getComputedStyle:()=>({borderRadius:'15px'})})
- ctx.data={items:rows.map(r=>({...r,type:'project'}))}
- vm.runInContext("db=data;section='project';selection.project='1';tabGroups.clear()",ctx)
+ ctx.data={items:rows.map(r=>({...r,type:'mail'}))}
+ vm.runInContext("db=data;section='mail';selection.mail='1';tabGroups.clear()",ctx)
  await ctx.run('open')
  await ctx.run('newTab')
  const [home,blank]=messages

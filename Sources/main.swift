@@ -13,6 +13,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     var testOpenPanel: ((NSOpenPanel) -> [URL]?)?
     var testMaterialOp:(String,[URL])?
     var testMaterialMenu:((NSMenu)->Void)?
+    var testOpenExternal:((URL)->Bool)?
     #else
     let materialClipboard = NSPasteboard.general
     #endif
@@ -46,10 +47,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             profiles.removeValue(forKey:id)?.close()
             next.erase(entry)
         }
-        // A newly created mailbox already opens directly after saving.
-        siteConnections.schedule(next.order.compactMap { next.entries[$0] }.filter {
-            profiles[$0.id] == nil && $0.kind == .project && previous.entries[$0.id] == nil
-        })
     }
     var current:BrowserPage?
     var suggestions:LoginSuggestions?
@@ -59,10 +56,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     private var recentMail:[String] {
         get { UserDefaults.standard.stringArray(forKey:"recentMail") ?? [] }
         set { UserDefaults.standard.set(newValue,forKey:"recentMail") }
-    }
-    private var recentSites:[String:String] {
-        get { UserDefaults.standard.dictionary(forKey:"recentSites") as? [String:String] ?? [:] }
-        set { UserDefaults.standard.set(newValue,forKey:"recentSites") }
     }
     private var lastAccount:String? {
         get { UserDefaults.standard.string(forKey:"lastAccount") }
@@ -75,7 +68,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
     private func forgetSite(_ id:String) {
         openSites[id] = nil
-        recentSites = recentSites.filter { $0.value != id }
     }
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask:[.normal,.warning,.critical],queue:.main)
     private var pressure:DispatchSource.MemoryPressureEvent = .normal
@@ -746,8 +738,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             case "recentPages":
                 reply(["lastMail":UserDefaults.standard.string(forKey:"lastMail") ?? "",
                        "lastAccount":lastAccount ?? "",
-                       "mail":recentMail,
-                       "project":recentSites["project"] ?? "","open":openSites] as [String:Any],nil)
+                       "mail":recentMail,"open":openSites] as [String:Any],nil)
                 return
             case "appVersion":
                 reply(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String,nil)
@@ -862,7 +853,15 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             case "external":
                 guard let url = webURL(value) else { reply(nil,"无法打开此网址"); return }
                 let login = url == OutlookEntry.inbox && current?.canRetryOutlook == true
-                guard NSWorkspace.shared.open(login ? OutlookEntry.signIn : url) else { reply(nil,"无法打开此网址"); return }
+                let destination = login ? OutlookEntry.signIn : url
+                #if TESTING
+                if let testOpenExternal {
+                    let opened = testOpenExternal(destination)
+                    reply(opened ? true : nil,opened ? nil : "无法打开此网址")
+                    return
+                }
+                #endif
+                guard NSWorkspace.shared.open(destination) else { reply(nil,"无法打开此网址"); return }
             case "enterModule":
                 if let kind = PageKind(rawValue:value), kind.supportsEmbeddedTabs { siteConnections.returned(to:kind) }
             case "anticipate":
@@ -886,8 +885,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 guard pressure == .normal else { reply("stop",nil); return }
                 guard profiles[id] == nil else { break }
                 // Start each navigation immediately, even while others await a response.
-                guard openSites[value] != nil,
-                      kind == .mail || (url.query == nil && url.fragment == nil) else { break }
+                guard openSites[value] != nil else { break }
                 let profile = profileFor(id,kind:kind,url:url)
                 profiles[id] = profile
                 let box = profile.open(url,remember:kind == .mail,tab:value.lowercased())
@@ -927,16 +925,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 if primary, environments.entries[id] != nil {
                     siteConnections.recordVisit(id)
                 }
-                if kind == .mail {
-                    UserDefaults.standard.set(value,forKey:"lastMail")
-                    if recentMail.first != value {
-                        recentMail = [value] + recentMail.filter { $0 != value }.prefix(10)
-                    }
-                    if primary || openSites[value] != nil { openSites[value] = true }
-                } else {
-                    if primary, openSites[value] != true { openSites[value] = true }
-                    if primary, recentSites[kind.rawValue] != value { recentSites[kind.rawValue] = value }
+                UserDefaults.standard.set(value,forKey:"lastMail")
+                if recentMail.first != value {
+                    recentMail = [value] + recentMail.filter { $0 != value }.prefix(10)
                 }
+                if primary || openSites[value] != nil { openSites[value] = true }
                 finishInputRequest(false)
                 hideBrowser()
                 profiles[id] = profile

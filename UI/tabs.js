@@ -51,7 +51,7 @@ function activateTab(tab){
  return openBrowser(current())
 }
 function openEntry(r){
- if(r.type==='account'){
+ if(!isBrowserEntry(r)){
   conceal()
   return native('external',r.url)
  }

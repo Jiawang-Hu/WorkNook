@@ -3,7 +3,7 @@ import WebKit
 enum PageKind:String {
     case mail, account, project, preview
 
-    var supportsEmbeddedTabs:Bool { self == .mail || self == .project }
+    var supportsEmbeddedTabs:Bool { self == .mail }
 }
 
 // One signal per edited frame. Never collect field values or draft text.

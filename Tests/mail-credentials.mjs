@@ -207,11 +207,12 @@ test('startup dispatches every eligible page without timers or waiting for the f
                 {id:'empty',type:'project'},{id:'site',type:'project',url:'https://site.test'})
   warmPages(recent)
  `,ctx)
- assert.deepEqual(events,['legacy','site','latest','older','first'])
+ assert.deepEqual(events,['legacy','latest','older','first'])
  release(true)
  await started
  assert.equal(events.at(-1),'preconnect')
  assert.equal(vm.runInContext("tabsFor('work').length + tabsFor('personal').length",ctx),0)
+ assert.equal(vm.runInContext("tabsFor('site').length",ctx),0)
  assert.equal(vm.runInContext("tabsFor('older')[0].selected",ctx),false)
  assert.equal(vm.runInContext("lastTab('legacy').selected",ctx),true)
  for(const id of ['closed','unvisited']){
@@ -219,7 +220,7 @@ test('startup dispatches every eligible page without timers or waiting for the f
  }
 })
 
-test('startup sends only candidate IDs without opening unvisited, recent-only or parameterized pages',async()=>{
+test('startup sends only unopened mailbox IDs for preconnection',async()=>{
  const {ctx,events}=fixture()
  ctx.window.webkit.messageHandlers.desktop.postMessage=async msg=>{events.push(msg)}
  await vm.runInContext(`
@@ -235,11 +236,11 @@ test('startup sends only candidate IDs without opening unvisited, recent-only or
  `,ctx)
  assert.equal(events.length,1)
  assert.equal(events[0].action,'preconnect')
- assert.deepEqual(Array.from(events[0].ids),['link','extra','remove','inbox','legacy'])
+ assert.deepEqual(Array.from(events[0].ids),['inbox','legacy'])
  assert.deepEqual(Object.keys(events[0]).sort(),['action','ids','value'])
  assert.equal(vm.runInContext("tabsFor('unused').length",ctx),0)
  assert.equal(vm.runInContext("tabsFor('last').length + tabsFor('remove').length",ctx),0)
- assert.equal(vm.runInContext("lastTab('link').id",ctx),'link')
+ assert.equal(vm.runInContext("tabsFor('link').length",ctx),0)
 })
 
 test('intent hints are debounced and send only the eligible saved ID',()=>{
@@ -264,6 +265,9 @@ test('intent hints are debounced and send only the eligible saved ID',()=>{
  vm.runInContext("anticipate('b');addTab(db.items[1])",ctx)
  flush()
  assert.equal(events.length,1)
+ vm.runInContext("db.items.push({id:'project',type:'project',url:'https://project.test/'});anticipate('project',hovered)",ctx)
+ flush()
+ assert.equal(events.length,1)
 })
 
 test('startup dispatches restored pages while hidden and stops under memory pressure',async()=>{
@@ -275,7 +279,7 @@ test('startup dispatches restored pages while hidden and stops under memory pres
   return 'stop'
  }
  await vm.runInContext(`
-  db.items.push({id:'work',type:'project',url:'https://work.test'})
+  db.items.push({id:'work',type:'mail',url:'https://work.test'})
   warmPages({mail:[],open:{b:true,work:true}})
  `,ctx)
  assert.deepEqual(events,['b','work'])
