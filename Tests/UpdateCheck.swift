@@ -1,6 +1,6 @@
 import Foundation
 
-// swiftc Sources/UpdateReminder.swift Sources/UpdateInstall.swift KeyService/Protocol.swift Tests/UpdateCheck.swift -o .build/update-check-test
+// swiftc Sources/{UpdateReminder,UpdateInstall,NetworkService}.swift KeyService/Protocol.swift NetworkService/NetworkProtocol.swift Tests/UpdateCheck.swift -o .build/update-check-test
 private final class ReleaseResponse: URLProtocol {
     typealias Page = (status: Int, body: String, link: String?)
     static let endpoint = "https://api.github.com/repos/Jiawang-Hu/WorkNook/releases?per_page=100&page="
@@ -33,6 +33,20 @@ private final class ReleaseResponse: URLProtocol {
 @main
 struct UpdateCheckTests {
     static func main() async throws {
+        let bundledVersion = NetworkInstallation.version
+        // The published 1.25.0 bundled service 2. Local builds used versions 4 and 5.
+        for oldVersion in ["2", "4", "5"] {
+            // A cancelled upgrade is offered on the next launch. A successful one is not.
+            let launches = [oldVersion, oldVersion, bundledVersion]
+            precondition(launches.map {
+                ExitNetworkService.needsAutomaticUpgrade(from: $0, to: bundledVersion)
+            } == [true, true, false])
+        }
+        let futureVersion = String(Int(bundledVersion)! + 1)
+        for version in [nil, "unknown", futureVersion] {
+            precondition(!ExitNetworkService.needsAutomaticUpgrade(from: version, to: bundledVersion))
+        }
+
         let installed = WorkNookVersion("1.17.9")!
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ReleaseResponse.self]
@@ -53,6 +67,14 @@ struct UpdateCheckTests {
         func page(_ releases: [String], link: String? = nil) -> ReleaseResponse.Page {
             (200, "[\(releases.joined(separator: ","))]", link)
         }
+        let patchRelease = release("v1.25.1", assets: [asset("WorkNook-1.25.1-macos-arm64.zip")])
+        ReleaseResponse.pages = [page([patchRelease])]
+        let patch = try await WorkNookRelease.newer(than: WorkNookVersion("1.25.0")!, using: session)
+        precondition(patch?.version.description == "1.25.1")
+        precondition(patch?.download.lastPathComponent == "WorkNook-1.25.1-macos-arm64.zip")
+        let current = try await WorkNookRelease.newer(than: WorkNookVersion("1.25.1")!, using: session)
+        precondition(current == nil)
+
         let macAsset = asset("WorkNook-1.17.10-macos-arm64.zip")
         let mac = release("v1.17.10", assets: [macAsset, asset("WorkNook-1.17.10-windows-x64.exe")])
         let windows = release("v2.0.0", assets: [asset("WorkNook-2.0.0-windows-x64.exe")])
@@ -108,6 +130,6 @@ struct UpdateCheckTests {
                 preconditionFailure("An invalid update package was accepted")
             } catch WorkNookRelease.Failure.missingPackage {}
         }
-        print("PASS: macOS release selection, pagination, trusted download URL, package metadata and offline checks")
+        print("PASS: macOS release selection, package metadata, offline checks and network helper update policy")
     }
 }

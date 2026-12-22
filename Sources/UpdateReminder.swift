@@ -121,6 +121,7 @@ final class UpdateReminder {
         case upToDate(WorkNookVersion)
         case failed(String)
         case installationFailed(String)
+        case networkServiceUpgradeFailed(String)
     }
 
     private let remindedKey = "lastRemindedUpdateVersion"
@@ -131,15 +132,19 @@ final class UpdateReminder {
     private var manual = false
     private var task: Task<Void, Never>?
     private var installing: Task<Void, Never>?
+    private var upgradeNetworkService: ((NSWindow) async throws -> Void)?
     private var timer: Timer?
     private var automatic = false
 
-    func start() {
+    func start(upgradeNetworkService: ((NSWindow) async throws -> Void)? = nil) {
         automatic = true
         if CommandLine.arguments.contains(UpdateInstall.failureArgument) {
             pending = .installationFailed("安装未能完成，已保留当前版本。请检查应用所在文件夹的权限后重试。")
+        } else {
+            self.upgradeNetworkService = upgradeNetworkService
         }
         check()
+        showPending()
     }
 
     func stop() {
@@ -209,15 +214,29 @@ final class UpdateReminder {
     }
 
     func showPending() {
-        guard installing == nil, let pending, let window, NSApp.isActive, window.isKeyWindow,
+        guard installing == nil, let window, NSApp.isActive, window.isKeyWindow,
               window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        if let upgradeNetworkService {
+            self.upgradeNetworkService = nil
+            installing = Task {
+                do {
+                    try await upgradeNetworkService(window)
+                } catch {
+                    if !Task.isCancelled { pending = .networkServiceUpgradeFailed(error.localizedDescription) }
+                }
+                installing = nil
+                showPending()
+            }
+            return
+        }
+        guard let pending else { return }
         self.pending = nil
         let alert = NSAlert()
         var update: WorkNookRelease?
         switch pending {
         case .available(let release, let installed):
             alert.messageText = "WorkNook \(release.version) 可更新"
-            alert.informativeText = "当前版本为 \(installed)。更新完成后会自动重新启动 WorkNook。"
+            alert.informativeText = "当前版本为 \(installed)。更新完成后会自动重新启动 WorkNook。已安装的网络服务如需升级，新版启动时会请求管理员授权。"
             alert.addButton(withTitle: "立即更新")
             alert.addButton(withTitle: "稍后").keyEquivalent = "\u{1b}"
             update = release
@@ -235,6 +254,10 @@ final class UpdateReminder {
         case .installationFailed(let message):
             alert.messageText = "无法安装更新"
             alert.informativeText = message
+            alert.addButton(withTitle: "好")
+        case .networkServiceUpgradeFailed(let message):
+            alert.messageText = "网络服务尚未更新"
+            alert.informativeText = "\(message) 可继续使用 WorkNook，并在「静态出口」手动重试。如果服务仍是旧版，下次启动会再次请求授权。"
             alert.addButton(withTitle: "好")
         }
         alert.beginSheetModal(for: window) { [weak self] response in

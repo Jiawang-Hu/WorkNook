@@ -251,11 +251,27 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         #else
         observeWorkspaceActivation()
-        updates.start()
         #endif
         alignLights()
         ui.loadFileURL(start,allowingReadAccessTo:start.deletingLastPathComponent())
-        Task { @MainActor in await staticExit.recoverSettings(window: window) }
+        Task { @MainActor in
+            await staticExit.recoverSettings(window: w)
+            #if !TESTING
+            guard !quitting else { return }
+            if ExitNetworkService.shouldUpgradeAfterLaunch {
+                updates.start { [weak self] window in
+                    guard let self else { return }
+                    let status = try await self.staticExit.perform("installNetworkService", data: [:], window: window,
+                                                                  automaticServiceUpgrade: true)
+                    if (status as? [String: Bool])?["serviceInstalled"] == true {
+                        self.send("exitNetworkServiceUpdated")
+                    }
+                }
+            } else {
+                updates.start()
+            }
+            #endif
+        }
         NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseDragged,.leftMouseUp,.rightMouseDown,.keyDown,.flagsChanged,.scrollWheel]) { [weak self] e in
             guard let self, e.window === self.window else { return e }
             if self.ui.materialDragSource.consumesRecoveryEvent(e) { return nil }
