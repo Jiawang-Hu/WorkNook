@@ -15,12 +15,12 @@ function mailDetail(r){
   </div>
   ${detailField('mail','邮箱',esc(user||service),user?copy('user','账号'):'')}
   ${detailPassword(r.pass,copy('pass','密码'))}
-  ${detailField('globe','网页登录',r.url?esc(r.url):'<span class="dim">未设置登录网址</span>')}
+  ${detailField('globe','网页登录',r.url?esc(r.url):'<span class="dim">未设置登录网址</span>',
+   r.url?'':'<button type="button" class="link" data-act="setMailURL">设置登录网址</button>')}
   ${mailAccountsField(r)}
   <div class="actions">
    <button class="outline" data-act="edit">${icon('edit',16)}编辑邮箱</button>
-   ${r.url?`<button class="primary" data-act="open">打开邮箱${icon('arrow',17)}</button>`:
-    `<button class="primary" data-act="setMailURL">设置登录网址${icon('arrow',17)}</button>`}
+   <button class="primary" data-act="open">打开邮箱${icon('arrow',17)}</button>
   </div>
  </div>`
 }

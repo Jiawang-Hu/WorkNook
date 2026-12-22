@@ -13,7 +13,7 @@ function fixture({failSave=false,provider}={}){
   '#name':{value:'Work'},
   '#url':provider==='custom'?{value:'https://mail.example.com'}:undefined,
   '#mailboxSuffix':{textContent:''},
-  '.provider[aria-pressed=true]':provider&&{dataset:{id:provider}}
+  '.mailboxForm':{dataset:{provider}}
  }
  async function postMessage(msg){
   if(msg.action==='load')return new Promise(()=>{}) // skip desktop startup
@@ -74,7 +74,8 @@ test('older email logins create one passwordless mailbox per missing address, wi
  assert.equal(ctx.linkedAccounts(created[0]).length,2)
  assert.equal(ctx.linkedAccounts(created[1]).length,1)
  assert.match(ctx.mailDetail(created[1]),/setMailURL/)
- assert.doesNotMatch(ctx.mailDetail(created[1]),/website-only|data-act="open"|data-act="reveal"/)
+ assert.match(ctx.mailDetail(created[1]),/data-act="open">打开邮箱/)
+ assert.doesNotMatch(ctx.mailDetail(created[1]),/website-only|data-act="reveal"/)
  assert.equal(events.length,0)
 })
 
@@ -664,6 +665,27 @@ test('adds the selected provider suffix before saving a short mailbox address',a
  }
 })
 
+test('unselected mailboxes open a recognized provider and otherwise save without a web tab',async()=>{
+ for(const [provider,account,url] of [
+  [undefined,'Demo@GMAIL.com','https://mail.google.com/'],
+  [undefined,'demo@hotmail.com','https://outlook.live.com/mail/'],
+  [undefined,'demo@unknown.example',''],
+  ['custom','demo@gmail.com','']
+ ]){
+  const {model,events,fields,ctx}=fixture({provider})
+  fields['#user'].value=account
+  if(provider==='custom')fields['#url'].value=' '
+  await model.saveMailbox()
+  assert.deepEqual(events.map(msg=>msg.action),['save'])
+  const saved=JSON.parse(events[0].value).items[0]
+  assert.equal(saved.user,account)
+  assert.equal(saved.url,url)
+  assert.equal(saved.pass,'test secret')
+  assert.equal(model.current().id,saved.id)
+  assert.equal(vm.runInContext('tabsFor(current().id).length',ctx),url?1:0)
+ }
+})
+
 test('adding a mailbox asks before saving an existing address in the same service',async()=>{
  const gmail='https://mail.google.com/'
  for(const [provider,input,saved,duplicate] of [
@@ -716,7 +738,7 @@ test('suffix follows the provider and hides while typing an explicit address',()
   ['QQ 邮箱','1','@qq.com'],['QQ 邮箱','12345','@qq.com'],
   ['Microsoft 365','demo',''],['custom','demo','']
  ]){
-  fields['.provider[aria-pressed=true]'].dataset.id=provider
+  fields['.mailboxForm'].dataset.provider=provider
   fields['#user'].value=user
   model.showMailboxSuffix()
   assert.equal(fields['#mailboxSuffix'].textContent,suffix)

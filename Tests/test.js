@@ -1132,7 +1132,7 @@ if(stage==='start'){
 }
 if(stage==='compact'){
  await provider('custom')
- assert($('#url').required&&$('#user').required&&!$('#pass').required,'custom account form')
+ assert(!$('#url').required&&$('#user').required&&!$('#pass').required,'custom account form allows saving without a URL')
  $('#user').value='demo@example.com'
  $('#url').value='file:///local'
  await submitForm()
@@ -1354,6 +1354,7 @@ if(stage==='account-mail-edit'){
  act('openAccountMail')
  await wait()
  assert(current().id===id&&!webID&&$('.mailDetail')&&!$('[data-act=reveal]'),'unconfigured mailbox opens details without browser or password')
+ assert($('#toast').textContent.includes('请先添加邮箱登录网址'),'unconfigured mailbox shortcut explains how to open it')
  act('setMailURL')
  assert(document.activeElement===$('#url')&&!$('#pass').value&&!$('[data-act=confirmMailReset]'),'first setup needs no reset')
  $('#url').value='https://mail.example.test/'

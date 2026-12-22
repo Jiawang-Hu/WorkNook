@@ -51,14 +51,16 @@ function checkedURL(raw){
 const providerFor=url=>Object.keys(providers).find(p=>providers[p]===url)||'自定义'
 const mailServices=Object.fromEntries(Object.entries(providers).map(([name,url])=>[new URL(url).hostname,name]))
 const defaultDomains={Gmail:'gmail.com',Outlook:'outlook.com',iCloud:'icloud.com','QQ 邮箱':'qq.com'}
-function mailLoginURL(user){
- const domain=user.split('@')[1]?.toLowerCase()
- if(['hotmail.com','live.com','msn.com'].includes(domain))return providers.Outlook
- if(['me.com','mac.com'].includes(domain))return providers.iCloud
- if(domain==='googlemail.com')return providers.Gmail
- const provider=Object.keys(defaultDomains).find(name=>defaultDomains[name]===domain)
- return provider?providers[provider]:''
+function mailProvider(user){
+ const at=user.indexOf('@')
+ if(at<1)return
+ const domain=user.slice(at+1).toLowerCase()
+ if(['hotmail.com','live.com','msn.com'].includes(domain))return 'Outlook'
+ if(['me.com','mac.com'].includes(domain))return 'iCloud'
+ if(domain==='googlemail.com')return 'Gmail'
+ return Object.keys(defaultDomains).find(name=>defaultDomains[name]===domain)
 }
+const mailLoginURL=user=>providers[mailProvider(user)]||''
 function validMailAddress(user){
  if(!user||user.length>240||!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user))return false
  const input=document.createElement('input')
@@ -258,11 +260,11 @@ function mailboxForm(first=false){
    ${logo({type:'mail',name,url},28)}${esc(name)}
   </button>`).join('')
  return `<form class="mailboxForm ${first?'first sheet':'dialog'}" ${first?'id="first"':'id="dialog" role="dialog" aria-modal="true"'} aria-label="添加邮箱">
-  ${first?'<div class="intro"><div class="emptyIcon">'+icon('mail',30)+'</div><div><h1>添加邮箱</h1><p>选择邮箱服务，开始管理你的邮箱</p></div></div>':'<h2>添加邮箱</h2>'}
+  ${first?'<div class="intro"><div class="emptyIcon">'+icon('mail',30)+'</div><div><h1>添加邮箱</h1><p>输入邮箱地址，或选择邮箱类型</p></div></div>':'<h2>添加邮箱</h2>'}
   <div class="providers" role="group" aria-label="邮箱类型">${cards}
    <button class="provider custom" data-act="provider" data-id="custom" type="button" aria-pressed="false"><span class="logo">${icon('globe',19)}</span>其他邮箱</button>
   </div>
-  <div id="customURL" hidden>${input('url','网页登录网址','','mail.example.com','spellcheck="false" disabled',null)}</div>
+  <div id="customURL" hidden>${input('url','网页登录网址（选填）','','mail.example.com','spellcheck="false" disabled',null)}</div>
   <label class="control"><span id="mailboxAccountLabel">邮箱账号</span>
    <span class="fieldInput mailboxAddress">
     <input id="user" name="user" type="email" required placeholder="name@example.com" maxlength="240" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" aria-labelledby="mailboxAccountLabel" aria-describedby="mailboxSuffix">
@@ -270,9 +272,9 @@ function mailboxForm(first=false){
    </span>
   </label>
   ${passwordField('邮箱密码（选填）','使用扫码或验证码登录时可留空')}
-  <p class="loginHint">${icon('shield',16)}<span>账号和密码仅在本机加密保存。<span id="loginGuide">点登录页输入框即可选择账号。</span></span></p>
+  <p class="loginHint">${icon('shield',16)}<span>账号和密码仅在本机加密保存。<span id="loginGuide"></span></span></p>
   <div class="foot">${first?'':'<div class="spacer"></div><button type="button" class="cancel" data-act="close">取消</button>'}
-   <button type="submit" class="primary" disabled>保存并打开登录页${icon('arrow',18)}</button>
+   <button type="submit" class="primary" disabled>保存</button>
   </div>
  </form>`
 }
@@ -296,10 +298,34 @@ function mailboxSuffix(provider,account,preview=false){
  return '@'+domain
 }
 function showMailboxSuffix(){
- const provider=$('.provider[aria-pressed=true]')?.dataset.id
+ const provider=$('.mailboxForm').dataset.provider
  const suffix=mailboxSuffix(provider,$('#user').value.trim(),true)
  const box=$('#mailboxSuffix')
  if(box.textContent!==suffix)box.textContent=suffix
+}
+function mailboxProvider(form,account){
+ if(form.dataset.provider)return form.dataset.provider
+ const detected=mailProvider(account)
+ return detected&&validMailAddress(account)?detected:''
+}
+function updateMailboxForm(form){
+ const account=$('#user').value.trim()
+ const id=mailboxProvider(form,account)
+ const custom=id==='custom',qq=id==='QQ 邮箱'
+ for(const card of form.querySelectorAll('.provider'))card.setAttribute('aria-pressed',String(card.dataset.id===id))
+ $('#customURL').hidden=!custom
+ $('#url').disabled=!custom
+ const domain=defaultDomains[form.dataset.provider]
+ $('#user').type=domain?'text':'email'
+ $('#user').placeholder=qq&&domain?'QQ 号或完整邮箱地址':domain?'用户名或完整邮箱地址':'name@example.com'
+ showMailboxSuffix()
+ const opens=!!providers[id]||(custom&&!!$('#url').value.trim())
+ $('#loginGuide').textContent=!opens?'':qq?'保存数字 QQ 号和密码后，会优先打开账密登录。':custom?'自定义邮箱请从工具栏复制账号和密码。':
+  id==='iCloud'?'点登录页输入框即可选择账号。':'换号登录成功后自动更新邮箱地址，原密码会清空。'
+ const submit=form.querySelector('[type=submit]')
+ const label=opens?'保存并打开登录页':'保存'
+ if(submit.textContent!==label)submit.innerHTML=label+(opens?icon('arrow',18):'')
+ submit.disabled=!account&&!form.dataset.provider
 }
 // A WebKit document can lose keyboard focus while still reporting the
 // selected field as active. Only request native recovery for that mismatch.
@@ -314,37 +340,25 @@ async function focusLocalField(field){
 }
 function selectProvider(el){
  clearFormError()
- const id=el.dataset.id
- const custom=id==='custom',qq=id==='QQ 邮箱'
- const last=$('.provider[aria-pressed=true]')
- if(last&&last!==el){
+ const form=el.form
+ const previous=mailboxProvider(form,$('#user').value.trim())
+ if(previous&&previous!==el.dataset.id){
    $('#pass').value=''
    conceal()
  }
- for(const card of $$('.provider'))card.setAttribute('aria-pressed',String(card===el))
- $('#customURL').hidden=!custom
- $('#url').disabled=!custom
- $('#url').required=custom
- const domain=defaultDomains[id]
- $('#user').type=domain?'text':'email'
- $('#user').placeholder=qq?'QQ 号或完整邮箱地址':domain?'用户名或完整邮箱地址':'name@example.com'
- showMailboxSuffix()
- $('#loginGuide').textContent=qq?'保存数字 QQ 号和密码后，会优先打开账密登录。':custom?'自定义邮箱请从工具栏复制账号和密码。':
-  id==='iCloud'?'点登录页输入框即可选择账号。':'换号登录成功后自动更新邮箱地址，原密码会清空。'
- $('.mailboxForm [type=submit]').disabled=false
- return focusLocalField($(custom?'#url':'#user'))
+ form.dataset.provider=el.dataset.id
+ updateMailboxForm(form)
+ return focusLocalField($(el.dataset.id==='custom'?'#url':'#user'))
 }
 async function saveMailbox(){
- const id=$('.provider[aria-pressed=true]')?.dataset.id
- if(!id)return
- let url=providers[id]
- if(id==='custom'){
-   try{
-     url=checkedURL($('#url').value)
-     if(!url)throw Error()
-   }catch{return notify('请填写有效的网页登录网址',true)}
- }
+ const form=$('.mailboxForm')
  const loginInput=$('#user').value.trim()
+ const id=mailboxProvider(form,loginInput)
+ let url=providers[id]||''
+ if(id==='custom'){
+   try{url=checkedURL($('#url').value)}
+   catch{return notify('请填写有效的网页登录网址',true)}
+ }
  const user=loginInput?loginInput+mailboxSuffix(id,loginInput):''
  if(!validMailAddress(user)){
    $('#user').focus()
@@ -352,7 +366,7 @@ async function saveMailbox(){
  }
  const login=loginKey(user), {service}=mailLabel({url,user})
  const duplicate=db.items.some(r=>{
-  if(r.type!=='mail'||r.sample||!r.url)return false
+  if(r.type!=='mail'||r.sample||Boolean(r.url)!==Boolean(url))return false
   const label=mailLabel(r)
   return label.service===service&&loginKey(label.address)===login
  })
@@ -366,7 +380,7 @@ async function addMailbox(url,user='',pass='',loginInput=user){
  // Complete a single address-only entry without breaking its website links.
  const {byAddress,duplicates}=accountMailboxes(),key=loginKey(user)
  const match=!duplicates.has(key)&&byAddress.get(key)
- const pending=match&&!match.url&&db.items.find(item=>item.id===match.id&&item.type==='mail'&&!item.pass)
+ const pending=url&&match&&!match.url&&db.items.find(item=>item.id===match.id&&item.type==='mail'&&!item.pass)
  const r=pending?{...pending,url,user,pass,updated:Date.now()}:mailboxRecord(url,user,pass)
  if(loginInput)r.loginInput=loginInput
  if(await commit(()=>{
@@ -374,8 +388,10 @@ async function addMailbox(url,user='',pass='',loginInput=user){
    else db.items.unshift(r)
  })){
    selection.mail=r.id
-   newMailboxID=r.id
-   addTab(r)
+   if(url){
+    newMailboxID=r.id
+    addTab(r)
+   }
    await render()
  }
 }
@@ -1164,6 +1180,7 @@ async function run(action,el){
    section='mail'
    native('enterModule',section).catch(()=>{})
    await render()
+   if(!mail.url)openEntry(mail)
    break
   }
   case 'mailAccount':
@@ -1309,7 +1326,7 @@ async function run(action,el){
     </div>`,'close','完成','','settingsDialog')
    $('#dialog [type=submit]').focus()
    break
-  case 'open':case 'loginAccount':if(r?.url)await openEntry(r);break
+  case 'open':case 'loginAccount':if(r)await openEntry(r);break
   case 'details':await show(true);break
   case 'switchTab':if(r)await activateTab(tabsFor(r.id).find(t=>t.id===id));break
   case 'newTab':await openBrowser(r,true);break
@@ -1453,9 +1470,10 @@ function receive(command,data){
  run(command).catch(report)
 }
 document.addEventListener('input',e=>{
- if(!e.target.form?.matches('.mailboxForm'))return
+ const form=e.target.form
+ if(!form?.matches('.mailboxForm'))return
  clearFormError()
- if(e.target.id==='user')showMailboxSuffix()
+ if(e.target.id==='user'||e.target.id==='url')updateMailboxForm(form)
 })
 document.addEventListener('submit',e=>{
  if(!e.target.matches('.mailboxForm'))return

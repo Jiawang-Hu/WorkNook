@@ -52,6 +52,10 @@ function activateTab(tab){
  return openBrowser(current())
 }
 function openEntry(r){
+ if(!r.url){
+  if(r.type==='mail')notify('请先添加邮箱登录网址',true)
+  return
+ }
  if(r.type==='account'){
   conceal()
   return native('external',r.url)
