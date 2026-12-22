@@ -249,7 +249,7 @@ extension App {
         task.executableURL = URL(fileURLWithPath:"/bin/sh")
         task.arguments = ["-c", """
             for n in 1 2; do
-              echo '{"operation":"status"}' >&2
+              printf '{"id":%d,"body":{"op":"start","fixture":"%016384d"}}\\n' "$n" 0 >&2
               IFS= read -r response <&2 || exit 1
               echo "$response"
             done
@@ -264,12 +264,16 @@ extension App {
         }
         let yaml = directory.appendingPathComponent("模拟订阅.yaml")
         let csv = directory.appendingPathComponent("模拟出口.csv")
-        try "proxies: [{name: 模拟中转, type: socks5, server: relay.example, port: 1080}]".write(to:yaml, atomically:true, encoding:.utf8)
+        try "proxies: [{name: 模拟中转, type: socks5, server: relay.example, port: 1080}, {name: 快速中转, type: socks5, server: fast.example, port: 1080}]".write(to:yaml, atomically:true, encoding:.utf8)
         let verge = directory.appendingPathComponent("Verge")
         let profiles = verge.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at:profiles,withIntermediateDirectories:true)
         try FileManager.default.copyItem(at:yaml,to:profiles.appendingPathComponent("example.yaml"))
         try "current: local1\nitems: [{type: local, uid: local1, name: 本地迁移, file: example.yaml}]".write(to:verge.appendingPathComponent("profiles.yaml"),atomically:true,encoding:.utf8)
+        let active = directory.appendingPathComponent("active.json")
+        let activeConfig = #"{"proxies":[{"name":"静态IP出口","type":"socks5","server":"exit.example","port":1080,"username":"simulated","password":"active-fixture-password"}]}"#
+        try activeConfig.write(to:active,atomically:true,encoding:.utf8)
+        try activeConfig.write(to:verge.appendingPathComponent("clash-verge.yaml"),atomically:true,encoding:.utf8)
         func writeCSV(_ name:String, password:String) throws {
             let content = "ip:port,username,password,remark,expired\nexit.example:1080,simulated,\(password),\(name),2035-01-01 10:00:00"
             try content.write(to:csv, atomically:true, encoding:.utf8)
@@ -305,10 +309,11 @@ extension App {
         panel.cancel(nil)
         for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for:.milliseconds(50)) }
         for (action,url,condition) in [
-            ("verge",verge,"exitSource()?.name==='本地迁移'&&exitDraft.relay==='模拟中转'"),
+            ("verge",verge,"exitSource()?.name==='本地迁移'&&exitDraft.relay==='模拟中转'&&exitLibrary().exits.length===0&&!exitDraft.useStatic"),
             ("importYAML",yaml,"exitLibrary().subscriptions.some(row=>row.name==='模拟订阅')&&exitSource()?.name==='本地迁移'"),
             ("csv",csv,"exitLibrary().exits[0]?.name==='初次导入'"),
-            ("csv",csv,"exitLibrary().exits[0]?.name==='模拟出口'")
+            ("csv",csv,"exitLibrary().exits[0]?.name==='模拟出口'"),
+            ("current",active,"exitLibrary().exits.length===1&&exitLibrary().exits[0].name==='模拟出口'&&exitLibrary().exits[0].password==='active-fixture-password'&&exitDraft.useStatic&&exitSource()?.name==='本地迁移'")
         ] {
             if action == "importYAML" {
                 try await clickImport("subscriptionMenu")
@@ -366,32 +371,46 @@ extension App {
         dismiss()
         paintExitStatus()
         const picker=$('.exitNodeTrigger'),nodes=$('#exitNodeList'),relay=exitDraft.relay
-        const press=key=>picker.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
+        const press=key=>$('.exitNodeTrigger').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}))
         picker.click()
         if(nodes.hidden||!nodes.querySelector('[aria-selected=true]')?.textContent.includes(relay)||
            !$('[name=relay]').hidden)throw Error('Relay list not embedded')
         press('Home')
         press('Escape')
         if(!nodes.hidden||exitDraft.relay!==relay)throw Error('Cancelling changed relay')
+        await exitStatusPending
+        showExitDelays(exitDraft.subscription,[{name:relay,ok:true,delay:180,testedAt:Date.now()},
+          {name:'快速中转',ok:true,delay:42,testedAt:Date.now()}])
         picker.click()
+        if(nodes.firstElementChild.textContent.trim()!=='自动选择')throw Error('Missing automatic relay action')
         nodes.firstElementChild.click()
-        if(exitDraft.relay||!nodes.hidden)throw Error('Relay click failed')
-        picker.click()
-        press('ArrowDown')
+        for(let i=0;i<60&&exitWorking;i++)await new Promise(resolve=>setTimeout(resolve,50))
+        if(exitDraft.relay!=='快速中转'||!$('#exitNodeList').hidden||$('[name=relay]').value!==exitDraft.relay||
+           $('.exitNodeName').textContent!==exitDraft.relay)throw Error('Automatic relay click failed')
+        $('.exitNodeTrigger').click()
+        press('ArrowUp')
         press('Enter')
-        if(exitDraft.relay!==relay||!nodes.hidden)throw Error('Relay keyboard selection failed')
-        const job=exitLatencyJob
-        exitLatencyJob={id:exitDraft.subscription,relay:'',count:1,background:false}
-        paintExitStatus()
-        if(!$('.exitSpinner')||!$('.exitNodeMeasurement').textContent.includes('测速中')||
-           !$('[data-act="exit:cancelLatency"]'))throw Error('Missing latency progress')
-        exitLatencyJob=job
-        paintExitStatus()
-        if($('.exitSpinner'))throw Error('Stale latency progress')
+        if(exitDraft.relay!==relay||!$('#exitNodeList').hidden)throw Error('Relay keyboard selection failed')
         const original=exitStatus
         exitStatus={state:'connected',system:true,dns:true,coreReady:true,serviceInstalled:true,ip:'8.8.8.8',verifiedAt:Date.now(),location:{country:'US',timezone:'America/Los_Angeles'}}
         appliedExitDraft=exitConfigurationKey(exitDraft)
+        const job=exitLatencyJob
+        exitLatencyJob={id:exitDraft.subscription,text:exitSource().text,relay:'',count:2,background:false}
         paintExitStatus()
+        if(!$('.exitSpinner')||!$('.exitNodeMeasurement').textContent.includes('测速中')||
+           !$('[data-act="exit:cancelLatency"]'))throw Error('Missing latency progress')
+        const cancelTest=$('[data-act="exit:cancelLatency"]')
+        $('.exitNodeTrigger').click()
+        exitLatencyJob.preview=new Map([[relay,{name:relay,ok:true,delay:37,testedAt:Date.now()}]])
+        paintExitNodeTest()
+        if(!$('.exitTestProgress').textContent.includes('1 / 2')||!$('.exitNodeMeasurement').textContent.includes('37 ms')||
+           !$('#exitNodeList').textContent.includes('37 ms')||!$('#exitNodeList').textContent.includes('测速中')||
+           cancelTest!==$('[data-act="exit:cancelLatency"]')||$('.exitNodeTrigger').disabled)throw Error('Fast relay preview not usable')
+        exitLatencyJob=job
+        paintExitStatus()
+        if($('#exitNodeList').textContent.includes('37 ms'))throw Error('Cancelled relay preview still visible')
+        press('Escape')
+        if($('.exitSpinner'))throw Error('Stale latency progress')
         if($('.exitBadge').textContent!=='已连接'||!$('.exitStatus').textContent.includes('已实测')||
            !$('.exitRecheck')||!$('.exitDisconnect')||$('.exitZoneLabel').textContent!=='已设为 America/Los_Angeles'||
            !$('.exitServiceNotice').hidden||$('.exitRouteSummary').textContent.includes('TUN'))throw Error('Connected view mismatch')
@@ -478,7 +497,7 @@ extension App {
               let connection = config["connection"] as? [String:Any], connection["followTimezone"] as? Bool == true,
               connection["apps"] as? [String] == ["/Applications/WorkNook Fixture.app"],
               let exits = config["exits"] as? [[String:Any]], exits.count == 1,
-              exits.first?["password"] as? String == "fixture-password" else { throw VaultFailure.invalid }
+              exits.first?["password"] as? String == "active-fixture-password" else { throw VaultFailure.invalid }
         if ProcessInfo.processInfo.environment["NOOK_EXIT_SNAPSHOT"] == "1" {
             _ = try await ui.callAsyncJavaScript("""
                 await exitStatusPending

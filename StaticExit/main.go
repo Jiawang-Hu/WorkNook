@@ -185,9 +185,12 @@ func (m *manager) handle(ctx context.Context, req request) (any, error) {
 		return struct {
 			Usage *usage `json:"usage"`
 		}{quota}, err
-	case "importVerge":
+	case "importVerge", "importCurrent":
 		if m.tunnel != nil || m.current != nil && m.current.running() {
-			return nil, errors.New("请先断开连接再迁移 Clash Verge。")
+			return nil, errors.New("请先断开连接再导入。")
+		}
+		if req.Action == "importCurrent" {
+			return importCurrent(req.Text)
 		}
 		data, err := importVerge(ctx, req.Files)
 		if err != nil {
@@ -227,6 +230,8 @@ func (m *manager) handle(ctx context.Context, req request) (any, error) {
 		return m.connect(ctx, req)
 	case "startLatency":
 		return m.beginLatency(ctx, req)
+	case "startSelectionLatency":
+		return m.startLatency(req), nil
 	case "cancelLatency":
 		m.stopLatency()
 		return true, nil

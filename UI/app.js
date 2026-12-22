@@ -1415,6 +1415,8 @@ async function updateMailIdentity(data){
  }
 }
 function receive(command,data){
+ if(command==='exitLatencyReady')return exitLatencyReady()
+ if(command==='exitNetworkServiceUpdated')return exitNetworkServiceUpdated()
  if(command==='materialTreeDrag'||command==='materialTreeDropStart'||command==='materialTreeDropFinish'){
   const tree=$('.materialTree')
   if(!tree||tree.dataset.owner!==data.id)return

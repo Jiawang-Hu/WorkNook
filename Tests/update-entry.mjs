@@ -82,6 +82,19 @@ test('service setup from other modules only enables installation when the curren
  assert.match(requests[1].value,/WorkNook\/releases$/)
 })
 
+test('an integrated network service update refreshes the open settings panel without installing again',async()=>{
+ const {ctx,requests,openSettings,install,serviceLabel,setService}=fixture()
+ setService({serviceInstalled:false,serviceNeedsUpdate:true})
+ await openSettings()
+ assert.equal(install.disabled,false)
+ assert.equal(serviceLabel.textContent,'已安装旧版，需要更新')
+ setService({serviceInstalled:true,serviceNeedsUpdate:false})
+ await vm.runInContext('receive("exitNetworkServiceUpdated",{})',ctx)
+ assert.equal(install.disabled,true)
+ assert.equal(serviceLabel.textContent,'已安装')
+ assert.deepEqual(requests,[])
+})
+
 test('settings shows update progress across reopening and allows retries after a failure',async()=>{
  const {requests,label,attributes,button,settings,openSettings,click,finish}=fixture()
  await openSettings()
@@ -105,4 +118,24 @@ test('settings shows update progress across reopening and allows retries after a
  await retry
  assert.equal(requests.length,2)
  assert.equal(button.disabled,false)
+})
+
+test('a compatible service can be updated for standby only while disconnected',async()=>{
+ const {ctx,requests,openSettings,install,serviceLabel,setService}=fixture()
+ setService({serviceInstalled:true,serviceNeedsUpdate:true,state:'connected'})
+ await openSettings()
+ assert.equal(install.disabled,true)
+ setService({serviceInstalled:true,serviceNeedsUpdate:true})
+ await openSettings()
+ assert.equal(install.textContent,'更新网络服务')
+ assert.match(serviceLabel.textContent,/加快连接/)
+ setService({serviceInstalled:true,serviceNeedsUpdate:true,coreStandbySupported:true,coreStartReport:false})
+ await openSettings()
+ assert.match(serviceLabel.textContent,/判断是否使用了预热内核/)
+ assert.equal(install.disabled,false)
+ assert.deepEqual(requests,[])
+ await vm.runInContext('run("exit:installNetworkService")',ctx)
+ assert.equal(requests.length,1)
+ assert.equal(requests[0].value,'installNetworkService')
+ assert.equal(install.disabled,true)
 })

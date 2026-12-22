@@ -219,6 +219,31 @@ func TestMihomoConnectionAndRollback(t *testing.T) {
 		if len(rows) != 2 || rows[0].OK || !rows[1].OK || standby.hits.Load() == 0 {
 			t.Fatalf("wrong active core relay measurements: %+v", rows)
 		}
+		candidate := request{
+			Action: "startSelectionLatency",
+			Text:   "proxies: [{name: candidate, type: socks5, server: 127.0.0.1, port: " + standbyPort + "}]",
+		}
+		active := manager.current
+		if _, err := manager.handle(ctx, candidate); err != nil {
+			t.Fatal(err)
+		}
+		defer manager.stopLatency()
+		select {
+		case <-manager.latency.done:
+		case <-ctx.Done():
+			t.Fatal("candidate probe timed out")
+		}
+		result, err = manager.latencyResult()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = result.(map[string]any)["rows"].([]nodeLatency)
+		if len(rows) != 1 || rows[0].Name != "candidate" || !rows[0].OK {
+			t.Fatalf("unexpected candidate measurements: %+v", rows)
+		}
+		if manager.current != active || !active.running() {
+			t.Fatal("candidate measurement changed the live route")
+		}
 	}
 	unreachable := request{Text: "proxies: [{name: offline, type: socks5, server: 127.0.0.1, port: 1}]"}
 	failed, err := manager.measureNodes(ctx, unreachable, latencyURL.String())

@@ -39,7 +39,8 @@ private func install(uid: uid_t, bin: URL) throws {
     try checked(mkdir(staging, 0o700) == 0)
     defer { try? files.removeItem(atPath: staging) }
     try checked(mkdir(staging + "/geodata", 0o755) == 0)
-    for (name,id) in [("WorkNookNetwork", Service.label), ("WorkNookStaticExit","WorkNookStaticExit")] {
+    do {
+        let name = "WorkNookNetwork", id = Service.label
         let dest = staging + "/" + name
         try command("/usr/bin/install", ["-o","root","-g","wheel","-m","755",bin.appendingPathComponent(name).path,dest])
         try command("/usr/bin/codesign", ["--verify","--strict","-R=" + NookSigning.requirement(id),dest])
@@ -85,55 +86,6 @@ private func install(uid: uid_t, bin: URL) throws {
     if previous { try? files.removeItem(atPath:backup) }
 }
 
-final class NetworkListener: NSObject, NSXPCListenerDelegate, WorkNookNetworkProtocol {
-    private let uid: uid_t
-    private let queue = DispatchQueue(label:"network.operations")
-    init(uid:uid_t) { self.uid = uid }
-
-    func listener(_ listener:NSXPCListener, shouldAcceptNewConnection connection:NSXPCConnection) -> Bool {
-        guard connection.effectiveUserIdentifier == uid else { return false }
-        connection.setCodeSigningRequirement(NookSigning.requirement(NookSigning.client))
-        connection.exportedInterface = NSXPCInterface(with:WorkNookNetworkProtocol.self)
-        connection.exportedObject = self
-        connection.resume()
-        return true
-    }
-
-    func perform(_ request: Data, reply: @escaping (String) -> Void) {
-        guard request.count <= 8192, let payload = try? JSONSerialization.jsonObject(with:request) as? [String:Any] else {
-            reply("网络服务请求无效。"); return
-        }
-        queue.async {
-            do {
-                switch payload["operation"] as? String {
-                case "status": break
-                case "timezone":
-                    guard let zone = payload["zone"] as? String, zone.utf8.count <= 100,
-                          zone.range(of: #"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,3}$"#, options:.regularExpression) != nil,
-                          TimeZone(identifier:zone) != nil else { throw Failure.invalid }
-                    try command("/usr/sbin/systemsetup",["-settimezone", zone])
-                case "tunnel":
-                    guard var session = payload["session"] as? [String:Any] else { throw Failure.invalid }
-                    session["core"] = Service.root + "/mihomo"
-                    let handoff = try JSONSerialization.data(withJSONObject:session)
-                    let task = Process(), input = Pipe()
-                    task.executableURL = URL(fileURLWithPath:Service.worker)
-                    task.arguments = ["-system-worker","-"]
-                    task.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":"/var/root"]
-                    task.standardInput = input
-                    task.standardOutput = FileHandle.nullDevice
-                    task.standardError = FileHandle.nullDevice
-                    try task.run()
-                    try input.fileHandleForWriting.write(contentsOf:handoff)
-                    try input.fileHandleForWriting.close()
-                default: throw Failure.invalid
-                }
-                reply("")
-            } catch { reply("网络服务无法完成操作，请检查系统设置或修复网络服务。") }
-        }
-    }
-}
-
 let arguments = CommandLine.arguments
 guard geteuid() == 0, arguments.count >= 3, let uid = uid_t(arguments[2]), uid > 0 else { exit(64) }
 #if !TESTING
@@ -142,8 +94,24 @@ if arguments[1] == "install", arguments.count == 4, arguments[3].hasPrefix("/") 
 }
 #endif
 guard arguments[1] == "serve", arguments.last == NetworkInstallation.version else { exit(64) }
-let delegate = NetworkListener(uid:uid)
-let listener = NSXPCListener(machServiceName:NetworkInstallation.label)
-listener.delegate = delegate
+guard ["/Library", "/Library/PrivilegedHelperTools", Service.root, Service.root + "/geodata"].allSatisfy({
+    trustedRootPath($0, directory:true)
+}), ([Service.helper] + networkAssets.keys.map { Service.root + "/" + $0 }).allSatisfy({
+    trustedRootPath($0, directory:false)
+}) else { exit(78) }
+umask(0o077)
+let requirement = NookSigning.requirement(NookSigning.client)
+let service = NetworkService(policy:["uid":Int(uid)], requirement:requirement)
+let listener = NSXPCListener(machServiceName:Service.label)
+listener.setConnectionCodeSigningRequirement(requirement)
+listener.delegate = service
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let term = DispatchSource.makeSignalSource(signal:SIGTERM, queue:service.queue)
+let interrupt = DispatchSource.makeSignalSource(signal:SIGINT, queue:service.queue)
+for source in [term, interrupt] {
+    source.setEventHandler { try? service.stop(); exit(0) }
+    source.resume()
+}
 listener.resume()
 dispatchMain()

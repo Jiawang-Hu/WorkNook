@@ -23,7 +23,6 @@ type vergeSubscription struct {
 type vergeImport struct {
 	Subscriptions []vergeSubscription `json:"subscriptions"`
 	Current       string              `json:"current,omitempty"`
-	Exit          *exit               `json:"exit,omitempty"`
 }
 
 func importVerge(ctx context.Context, files map[string]string) (vergeImport, error) {
@@ -39,8 +38,7 @@ func importVerge(ctx context.Context, files map[string]string) (vergeImport, err
 		} `yaml:"items"`
 	}
 	metadata := files["profiles.yaml"]
-	_, standalone := files["active.json"]
-	if !standalone && (len(metadata) == 0 || len(metadata) > maxDocument || yaml.Unmarshal([]byte(metadata), &manifest) != nil) {
+	if len(metadata) == 0 || len(metadata) > maxDocument || yaml.Unmarshal([]byte(metadata), &manifest) != nil {
 		return imported, errors.New("请选择包含 profiles.yaml 和 profiles 文件夹的 Clash Verge 数据目录。")
 	}
 	if len(manifest.Items) > 1000 {
@@ -90,59 +88,36 @@ func importVerge(ctx context.Context, files map[string]string) (vergeImport, err
 		imported.Subscriptions = append(imported.Subscriptions, row)
 	}
 	imported.Current = manifest.Current
-	runtime, ok := files["clash-verge.yaml"]
-	if standalone {
-		runtime, ok = files["active.json"]
-	}
-	if ok {
-		var active struct {
-			Proxies []struct {
-				Name, Type, Server, Username, Password string
-				Port                                   int
-				TLS                                    bool
-			}
-			Groups []struct {
-				Name    string
-				Proxies []string
-			} `yaml:"proxy-groups"`
-		}
-		if len(runtime) > maxDocument || yaml.Unmarshal([]byte(runtime), &active) != nil {
-			return vergeImport{}, errors.New("无法读取运行配置，迁移已取消。")
-		}
-		for _, group := range active.Groups {
-			if group.Name != "静态IP机场中转" || len(group.Proxies) != 1 {
-				continue
-			}
-			for i, sub := range imported.Subscriptions {
-				if sub.ID != imported.Current {
-					continue
-				}
-				for _, node := range sub.Nodes {
-					if node.Name == group.Proxies[0] {
-						imported.Subscriptions[i].Relay = node.Name
-					}
-				}
-			}
-			break
-		}
-		for _, proxy := range active.Proxies {
-			if proxy.Name != "静态IP出口" || (proxy.Type != "socks5" && proxy.Type != "http") {
-				continue
-			}
-			profile := &exit{Name: proxy.Server, Server: proxy.Server, Port: proxy.Port, Username: proxy.Username, Password: proxy.Password}
-			if err := profile.validate(); err != nil {
-				return vergeImport{}, err
-			}
-			profile.Protocol = proxy.Type
-			if proxy.Type == "http" && proxy.TLS {
-				profile.Protocol = "https"
-			}
-			imported.Exit = profile
-			break
-		}
-	}
-	if len(imported.Subscriptions) == 0 && imported.Exit == nil {
-		return imported, errors.New("目录里没有可迁移的订阅或静态出口。")
+	if len(imported.Subscriptions) == 0 {
+		return imported, errors.New("目录里没有可迁移的订阅。")
 	}
 	return imported, nil
+}
+
+func importCurrent(text string) (*exit, error) {
+	var active struct {
+		Proxies []struct {
+			Name, Type, Server, Username, Password string
+			Port                                   int
+			TLS                                    bool
+		}
+	}
+	if len(text) > maxDocument || yaml.Unmarshal([]byte(text), &active) != nil {
+		return nil, errors.New("无法读取 active.json。")
+	}
+	for _, proxy := range active.Proxies {
+		if proxy.Name != "静态IP出口" || (proxy.Type != "socks5" && proxy.Type != "http") {
+			continue
+		}
+		profile := &exit{Name: proxy.Server, Server: proxy.Server, Port: proxy.Port, Username: proxy.Username, Password: proxy.Password}
+		if err := profile.validate(); err != nil {
+			return nil, err
+		}
+		profile.Protocol = proxy.Type
+		if proxy.Type == "http" && proxy.TLS {
+			profile.Protocol = "https"
+		}
+		return profile, nil
+	}
+	return nil, errors.New("所选 active.json 中没有可导入的静态 IP。")
 }

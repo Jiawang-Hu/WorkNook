@@ -12,8 +12,8 @@ macOS 连接、切换和恢复旧配置时统一走系统 TUN。原生桥接层�
 
 - `App.swift` 第 1308–1510 行对应 `UI/static-exit.js`、`UI/static-exit.css` 和 `Sources/StaticExit.swift`。Mac 顶栏只有刷新、检查更新和原生设置菜单。未安装服务时单独显示安装提示。安装后仅在断开时可重新安装。更新和发布记录对应 WorkNook 自身。
 - `backend.py` 第 1330–1350、1488–1526、1677–1754 行对应 `StaticExit/system_probe_darwin.go`、`verification.go` 和 `tun_manager.go`。旧版 WorkNook 的系统检测首批只用域名，并强制每个站点都先解析到本次虚拟网段。缓存的地址可能导致所有请求都未发出。旧错误能定位到公网检测阶段，无法单凭该提示确定具体失败原因。
-- 当前 Mac 版通过系统 `/usr/bin/curl` 禁用环境代理和用户配置，校验 HTTPS 证书。IPv4 首批并发请求 `1.1.1.1` 和 `1.0.0.1` 的 Cloudflare trace，4 秒或首批均失败后补发 ipify 与 icanhazip。单次上限 10 秒，系统校验总预算 25 秒。随机域名的 DNS 检测并行执行，最多三次，每次换名。连接前后核对实际路由，并比对预期出口。热切换和重新检测复用同一条验证路径。
-- WorkNook 为避免同机冲突，保留自己的服务标识、动态网卡和 `198.19.0.0/16` 虚拟地址段。独立版使用 `utun78` 和 `198.18.0.0/16`。WorkNook 继续采用 WebKit 与 Go，独立版采用 SwiftUI 与 Python。服务协议不变，系统出口检测在应用进程侧执行。
+- 当前 Mac 版通过系统 `/usr/bin/curl` 禁用环境代理和用户配置，校验 HTTPS 证书。IPv4 首批并发请求 `1.1.1.1` 和 `1.0.0.1` 的 Cloudflare trace，系统出口验证在 120 毫秒后仍无结果或首批均可重试时补发 ipify 与 icanhazip。单次上限 10 秒，系统校验总预算 25 秒。随机域名的 DNS 检测与出口验证并行，按需在开始后 0、40、400 毫秒发起，单次最多 3 秒。各轮使用独立队列，每个请求使用新名称，过期结果无法验证其他请求。连接前后通过 macOS 路由套接字核对实际接口，查询失败时回退到系统 route 命令。每次重新核对预期出口。热切换和重新检测复用同一条验证路径。
+- 当前 macOS 构建使用 WebKit、常驻 Python 后端和 Swift 网络服务。网络服务保留 WorkNook 自己的标识，使用 `utun78` 和 `198.18.0.0/16`。服务在本机确认内核状态和中转选择，Python 后端验证实时出口与 DNS。
 
 ## 测速失败的复现与修复
 
@@ -26,8 +26,8 @@ macOS 连接、切换和恢复旧配置时统一走系统 TUN。原生桥接层�
 
 - **已复现的差异**　上游 `backend.py` 第 729–804 行保留节点的证书选项，`NetworkPolicy.swift` 第 222 行将其限定为布尔值。WorkNook 之前在导入时删除此项，导致这 24 个节点在 TLS 握手时失败。修复后按节点保留显式布尔设置，测速和系统模式使用同一份设置。独立的反例测试确认，未声明该选项的节点仍拒绝同一张自签名证书。旧缓存无法还原已删除的字段，未连接时会自动重新获取选中的旧版链接订阅。下载失败或选中节点消失时保留原记录，提示手动更新。本地订阅需重新选择原 YAML。
 - **另一个可能原因**　原版离线测速绑定物理网卡，使用直连 DoH 解析中转域名。旧版 WorkNook 依赖系统路由与 DNS，已有 TUN 时可能拿到虚拟地址。修复后 macOS 测速按当前物理网卡、`redir-host` 和 `https://223.5.5.5/dns-query#DIRECT` 配置，禁用临时内核的 TUN。无法定位物理网卡时返回整批错误。上表只覆盖回环 IP。后续隔离对照中，部分超时发生在域名已有解析结果之后。
-- **界面与缓存**　后台正测全量时，手动「测当前节点」会抢占全量任务。新结果区分超时和失败，旧版测速缓存失效。两边目标均为 `http://cp.cloudflare.com/generate_204`，单节点 5 秒，最多并发 16 个，每批最多 256 个。出口验证经过完整代理链，节点测速单独检查中转，二者可能出现不同结果。
-- **在线与离线路径**　macOS 已连接时核对完整订阅内容，通过运行内核的私有 Unix socket 测量已加载的节点。系统模式由本次会话的管理员进程代理测速请求。未连接时使用临时内核及私有 socket。Windows 仍走临时内核的回环端口和随机令牌。
+- **界面与缓存**　后台正测全量时，手动「测当前节点」会抢占全量任务。新结果区分超时和失败，旧版测速缓存失效。两边目标均为 `http://cp.cloudflare.com/generate_204`，单节点 5 秒，每批最多 256 个。独立版并发上限为 16，当前 WorkNook macOS 版为 128。出口验证经过完整代理链，节点测速单独检查中转，二者可能出现不同结果。
+- **在线与离线路径**　macOS 已连接时核对完整订阅内容，通过运行内核的私有 Unix socket 测量已加载的节点。第 6 版网络服务通过系统 libcurl 同时调度多个请求。服务明确支持进度通知时，应用使用 `start_node_delays` 获取分批结果。早期服务继续使用 `node_delays` 获取整批结果。两种请求都只允许测试当前订阅中的中转节点。未连接时使用临时内核，Python 通过单个事件循环访问私有套接字。两条路径都无需为每个节点启动 curl 进程。Windows 仍走临时内核的回环端口和随机令牌。
 
 ### 同一批节点集中超时
 
@@ -53,11 +53,11 @@ macOS 连接、切换和恢复旧配置时统一走系统 TUN。原生桥接层�
 | 635–719 · `list`、`save`、`delete`、`import` | `import.go`、`mergeExitCSV`、`writeStaticExit`、`Sources/Vault.swift` | 均按地址、端口、用户名匹配 CSV。独立版逐项保存并使用钥匙串存出口密码。WorkNook 整批校验后写加密资料库，另支持 expected 列、日期规范化和最多 1,000 行。 |
 | 720–818、1956–2300 · `add_subscription`、`import_subscription`、`update_subscription`、`refresh_subscription_usage`、`delete_subscription` | `import.go`、`subscription_validation.go`、`updateExitUsage` | 同样支持 YAML、HTTP(S)、响应头命名与用量。下载超时 25 秒，使用同一 User-Agent，WorkNook 限制降级跳转。原版保存信息节点但隐藏它们，WorkNook 导入时即过滤。WorkNook 额外接受 SSR 和部分插件，WireGuard 仅限非系统模式。 |
 | 819–1074、2481–2509 · `node_delays` | `latency.go`、`startExitLatency`、`readExitStatus` | 上述测速差异。独立版缓存每个名称和测试时间，WorkNook 用订阅及节点摘要隔离，悬停可查看选中节点的测试时间。应用运行时约每 10 分钟测一次，切到其他页面也会继续。 |
-| 1075–1158、1897–1934 · `prewarm` | `subscription_validation.go`、`geodata.go`、`tun_worker.go` | 原版预热候选配置并跟踪内核和地理数据文件变化。WorkNook 缓存规范化订阅与内核内容的校验摘要，复制分流数据时校验，系统连接前重验完整配置。断开状态下对所选线路执行 prewarm。 |
+| 1075–1158、1897–1934 · `prewarm` | `subscription_validation.go`、`geodata.go`、`tun_worker.go` | 原版预热候选配置并跟踪内核和地理数据文件变化。WorkNook 缓存规范化订阅与内核内容的校验摘要，复制分流数据时校验，系统连接前重验完整配置。macOS 断开时后台预检候选配置，首次连接缺少缓存时应用和服务可并行校验。服务仅复用同一进程、同一规范化配置和未变资源的成功校验，每次仍检查策略。支持预热的服务还会在无节点、无 TUN、无 DNS、无代理端口的空内核中预载分流数据，待机约 90 秒。用户发起连接后才会通过私有套接字加载已校验的配置。 |
 | 1159–1317、1879–1896 · `set_global_static`、`set_whitelist` | `engine.go`、`tun_config.go`、`normalizeExitBypass` | 两边都有局域网直连、国内分流和应用白名单。原版保留整份节点列表和选择组。WorkNook 用内部别名加载可用中转列表并指定当前中转，支持仅静态 IP，系统模式才按进程分流，macOS 已移除检测进程专用的强制出口规则，系统检测与普通应用使用同一套分流规则。 |
 | 1318–1768、2425–2480、2510–2529 · `verify`、`deferred_checks` | `verification.go`、`tun_manager.go`、`deferred.go` | 两边都有多站检测、预期 IP 比对及 TUN DNS 校验。独立版在连接后补测本地代理和 Google，并保存限量诊断。WorkNook 的 macOS 系统模式在后台并行复核混合端口出口和 Google HTTPS，切换或断开时取消旧任务。diagnostics.go 在本机最多保留 64 条分类结果和计数，排除节点名称、地址和凭据。 |
-| 1769–1878、1935–1955、2530–2564 · `start`、`switch`、`select_subscription`、`stop`、`restore` | `engine.go`、`tun_manager.go`、`applyExitSelection`、`restoreExitConfiguration` | 原版以 pending.json、配置备份和服务热加载处理事务。WorkNook 在加密资料库中先记下切换前的选择和连接状态，热加载后复核出口，再提交新选择和订阅快照。验证失败尝试回退。异常中断后保留恢复入口，可恢复或停止并清除记录。 |
-| 2301–2392 · `migrate`、`import_current` | `migration.go`、`importVerge` | 独立版读取约定的 Clash Verge 路径，也能载入自己的 active.json。WorkNook 由用户选择目录，解析订阅、选择和运行出口，也可单独选择 active.json 导入静态 IP。 |
+| 1769–1878、1935–1955、2530–2564 · `start`、`switch`、`select_subscription`、`stop`、`restore` | `engine.go`、`tun_manager.go`、`applyExitSelection`、`restoreExitConfiguration` | 原版以 pending.json、配置备份和服务热加载处理事务。WorkNook 在加密资料库中先记下切换前的选择和连接状态，复核出口后再提交新选择和订阅快照。macOS 服务只接受一个选中节点，按已校验的订阅生成固定选择组。仅更换该组内的中转时在私有套接字上直接选择，其他配置变化仍走热加载。验证失败尝试回退。异常中断后保留恢复入口，可恢复或停止并清除记录。 |
+| 2301–2392 · `migrate`、`import_current` | `migration.go`、`importVerge`、`importCurrent` | 独立版读取约定的 Clash Verge 路径，也能载入自己的 active.json。WorkNook 由用户选择目录，只迁移订阅与清单中保存的中转节点。静态 IP 库可单独选择 active.json 导入静态 IP。 |
 | 2565–2663 · `check_update`、`download_update` | `Sources/UpdateReminder.swift`、`Sources/UpdateInstall.swift` | 静态出口页调用 WorkNook 整体更新。发布仓库、安装包、版本号和签名身份均由宿主管理。 |
 
 ## 界面、系统服务和打包

@@ -174,27 +174,32 @@ func TestLocationCacheDoesNotApplyExpiredTimezone(t *testing.T) {
 	}
 }
 
-func TestMigrationPrefersRuntimeRelayAndRestoresHTTPS(t *testing.T) {
+func TestMigrationKeepsManifestRelayAndQuota(t *testing.T) {
 	files := map[string]string{
 		"profiles.yaml": `current: A
 items:
-- {uid: A, type: remote, url: "http://example.test/sub", file: a.yml, selected: [{now: first}], extra: {total: 99}}
+- {uid: A, type: remote, url: "http://example.test/sub", file: a.yml, selected: [{now: second}], extra: {total: 99}}
 - {uid: B, type: local, file: a.yml, selected: [{now: first},{now: second}]}`,
-		"profiles/a.yml": `proxies: [{name: first, type: socks5, server: relay.example, port: 80},{name: second, type: http, server: relay.example, port: 80}]`,
-		"clash-verge.yaml": `proxies: [{name: 静态IP出口, type: http, tls: true, server: 8.8.8.8, port: 443}]
-proxy-groups: [{name: 静态IP机场中转, proxies: [second]}]`,
+		"profiles/a.yml":   `proxies: [{name: first, type: socks5, server: relay.example, port: 80},{name: second, type: http, server: relay.example, port: 80}]`,
+		"clash-verge.yaml": "[broken",
 	}
 	result, err := importVerge(t.Context(), files)
-	if err != nil || len(result.Subscriptions) != 2 || result.Exit == nil || result.Exit.Protocol != "https" || result.Exit.Expected != "8.8.8.8" {
-		t.Fatal(err)
+	if err != nil || len(result.Subscriptions) != 2 {
+		t.Fatalf("expected two subscriptions: %v", err)
 	}
 	a, b := result.Subscriptions[0], result.Subscriptions[1]
 	if a.URL == "" || a.Relay != "second" || b.Relay != "first" || a.Usage == nil || a.Usage.Used != -1 || a.Usage.Total != 99 || b.Usage != nil {
 		t.Fatal("migration lost relay or quota")
 	}
-	files["clash-verge.yaml"] = "[broken"
-	if _, err := importVerge(t.Context(), files); err == nil {
-		t.Fatal("malformed runtime silently accepted")
+}
+
+func TestImportCurrentRestoresHTTPS(t *testing.T) {
+	result, err := importCurrent(`{"proxies":[{"name":"静态IP出口","type":"http","tls":true,"server":"8.8.8.8","port":443,"password":"fixture"}]}`)
+	if err != nil || result.Protocol != "https" || result.Expected != "8.8.8.8" || result.Password != "fixture" {
+		t.Fatalf("active.json did not produce the expected record: %v", err)
+	}
+	if _, err := importCurrent(`{"proxies":[]}`); err == nil {
+		t.Fatal("active.json without a static exit was accepted")
 	}
 }
 

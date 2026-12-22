@@ -26,7 +26,7 @@ main.staticExit{
 .exitSources{margin:7px 0 3px;padding:0;list-style:none;display:grid;gap:5px}
 .exitSourceRow{position:relative;min-width:0}
 .exitSourceMore{position:absolute;right:5px;background:var(--selected);top:50%;transform:translateY(-50%);width:28px;height:28px;opacity:0}
-.exitSourceRow:hover .exitSourceMore,.exitSourceRow:focus-within .exitSourceMore,.exitSourceMore[aria-expanded=true]{opacity:1}
+.exitSourceRow:is(:hover,:focus-within) .exitSourceMore:not([inert]),.exitSourceMore[aria-expanded=true]{opacity:1}
 .exitSource{padding:8px 34px 8px 8px;gap:8px;min-height:50px}
 .exitSource[aria-pressed=true]{padding-right:9px}
 .exitSource[aria-pressed=true]>.icon{color:var(--accent)}
@@ -56,6 +56,8 @@ main.staticExit{
 }
 .exitContent{max-width:1400px;margin-inline:auto;display:grid;gap:clamp(18px,2.2cqi,26px);grid-template-columns:minmax(0,1fr)}
 .exitRailStatus{display:flex;justify-content:space-between;gap:6px;color:var(--sub);font-size:11px;margin:10px 6px 2px;flex-wrap:wrap}
+.exitWorkStatus{display:flex;align-items:center;gap:6px}
+.exitWorkStatus .exitSpinner{width:12px;height:12px}
 .exitPageTitle{align-items:center}
 .exitPageTitle h1{line-height:1.2}
 .exitSectionTitle h2 small{font-weight:450;letter-spacing:0;font-size:12px;color:var(--sub)}
@@ -68,8 +70,6 @@ main.staticExit{
 .exitServiceNotice span{flex:1}
 .exitServiceNotice small{display:block;margin-top:3px}
 .exitMigration{display:grid;justify-items:start;gap:8px;background:var(--sheet);border:1px solid var(--line);border-radius:14px;padding:12px}
-.exitMigration small{color:var(--sub)}
-.exitMigration .link{font-size:12px;text-wrap:balance}
 .exitRouteSummary{overflow-wrap:anywhere}
 .exitHeaderActions,.exitRowActions,.exitConnectionActions,.exitNodeTest{display:flex;align-items:center;gap:6px}
 .exitHeaderActions{flex-wrap:wrap;justify-content:flex-end}
@@ -104,7 +104,6 @@ main.staticExit{
 .exitNodeBar{margin-top:16px;padding-top:13px;border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .exitNodePicker{position:relative;flex:1;min-width:min(244px,100%)}
 .exitNodeTrigger{width:100%;text-align:left;gap:10px;min-height:54px;padding:7px 10px;border:1px solid var(--line);border-radius:13px;background:#ffffffd9}
-.exitNodeTrigger:disabled{opacity:1}
 .exitNodeTrigger:enabled:is(:hover,:focus-visible,[aria-expanded=true]){border-color:#7772ff;background:white;box-shadow:0 0 0 3px #696bff14}
 .exitNodePicker .exitNodeIcon{width:34px;height:34px;border-radius:9px}
 .exitNodeField{display:grid;flex:1;min-width:0;font-size:11px;color:var(--sub)}
@@ -122,7 +121,11 @@ main.staticExit{
 .exitNodeTest .outline{min-height:40px;border-radius:12px}
 .exitNodeTest [role=status]{display:flex;align-items:center;gap:6px;color:var(--sub);font-size:12px}
 .exitSpinner{flex:none;width:15px;height:15px;border-radius:50%;border:2px solid #ced6ff;border-top-color:var(--accent)}
-@media(prefers-reduced-motion:no-preference){.exitSpinner{animation:updateCheckSpin .8s linear infinite}}
+@media(prefers-reduced-motion:no-preference){
+ .exitSpinner,
+ .staticExit[data-working="refreshUsage"] .exitPlan [data-act="exit:refreshUsage"]>.icon,
+ .staticExit[data-working="refresh"] .exitUpdateNodes>.icon{animation:updateCheckSpin .8s linear infinite}
+}
 .exitSearch:focus-within{outline:2px solid #7772ff;outline-offset:1px}
 .exitSection{display:grid;gap:10px;min-width:0}
 .exitSettings,.exitTableWrap{border:1px solid var(--line);border-radius:16px;background:white;box-shadow:var(--exit-shadow)}
@@ -155,8 +158,8 @@ main.staticExit{
 .exitTableStatus{bottom:0;display:flex;align-items:center;justify-content:space-between;background:white;gap:8px}
 .exitTableStatus .red{color:var(--danger)}
 .exitEntryName small{color:var(--accent);background:#e8eaff;border-radius:5px;padding:2px 5px}
-.exitTable tr[data-profile]:has(.exitSelectProfile:enabled){cursor:pointer}
-.exitTable tr[data-profile]:has(.exitSelectProfile:enabled):hover{background:#f7f8ff}
+.exitTable tr[data-profile]:has(.exitSelectProfile:enabled:not([inert])){cursor:pointer}
+.exitTable tr[data-profile]:has(.exitSelectProfile:enabled:not([inert])):hover{background:#f7f8ff}
 .exitTable tr:has(.exitSelectProfile:disabled) td:not(:last-child,.exitTableExpiry){color:var(--sub)}
 .exitTableEmpty strong{display:block;color:var(--ink);font-size:14px}
 .exitTableEmpty button{margin:8px}
@@ -222,7 +225,10 @@ main.staticExit{
 .exitBypassCount{font-size:12px;color:var(--sub);white-space:nowrap}
 .exitBypassDialog .foot{gap:8px;flex-wrap:wrap}
 .exitBypassDialog .foot button{min-height:32px}
-.staticExit[data-working] .exitRail button,.staticExit[data-working] .exitSetting :is(button,input),.staticExit[data-working] .exitSection button{pointer-events:none}
+.staticExit button[inert]:not(.exitSourceMore),.staticExit .exitNodeTrigger:disabled,
+.exitSetting:has(.exitSwitch:disabled),.exitSearch:has(input[inert]),
+.staticExit[data-working] .exitTable tr[data-profile] td:not(:first-child,:last-child){opacity:.5}
+.exitSwitch:disabled{cursor:default}
 @container (max-width:715px){
  .exitConnectionActions{max-width:40%}
  .exitStatus p{font-size:12px}

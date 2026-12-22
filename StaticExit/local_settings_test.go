@@ -133,7 +133,7 @@ func assertChromeField(t *testing.T, path, expected string, keys ...string) {
 	}
 }
 
-func TestVergeMigrationUsesOnlyCachedNodesAndStaticExit(t *testing.T) {
+func TestVergeMigrationUsesOnlyCachedSubscriptions(t *testing.T) {
 	files := map[string]string{
 		"profiles.yaml": `current: sample
 items:
@@ -144,8 +144,17 @@ external-controller: 0.0.0.0:9090`,
 		"clash-verge.yaml": `proxies: [{name: 静态IP出口, type: socks5, server: exit.example, port: 1080, username: example, password: fixture}]`,
 	}
 	result, err := importVerge(context.Background(), files)
-	if err != nil || len(result.Subscriptions) != 1 || result.Current != "sample" || result.Subscriptions[0].Relay != "relay" || result.Exit == nil || result.Exit.Password != "fixture" {
+	if err != nil || len(result.Subscriptions) != 1 || result.Current != "sample" || result.Subscriptions[0].Relay != "relay" {
 		t.Fatalf("migration did not produce the expected records: %v", err)
+	}
+	encoded, err := json.Marshal(result)
+	var reply map[string]json.RawMessage
+	if err != nil || json.Unmarshal(encoded, &reply) != nil || reply["exit"] != nil {
+		t.Fatal("subscription migration returned a static exit")
+	}
+	files["profiles.yaml"] = `items: []`
+	if _, err := importVerge(t.Context(), files); err == nil {
+		t.Fatal("migration accepted a directory with only a runtime exit")
 	}
 	files["profiles.yaml"] = `items: [{uid: bad, type: local, file: ../not-a-profile.yaml}]`
 	if _, err := importVerge(context.Background(), files); err == nil {

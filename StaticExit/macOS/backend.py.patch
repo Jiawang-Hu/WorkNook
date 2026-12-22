@@ -1,0 +1,761 @@
+--- a/backend.py
++++ b/backend.py
+@@ -1,3 +1,4 @@
+ """静态出口管理器独立后端：配置、订阅与事务；特权操作只交给专用服务。"""
++import asyncio
+ import base64
+ import binascii
+@@ -8,4 +9,6 @@
+ import fcntl
+ import hashlib
++import http.client
++import io
+ import ipaddress
+ import json
+@@ -13,4 +16,5 @@
+ import os
+ from pathlib import Path
++import queue
+ import re
+ import secrets
+@@ -43,7 +47,7 @@
+ RELAY_NAME = '静态IP机场中转'
+ MAX_SUBSCRIPTION_BYTES = 16 * 1024 * 1024
+-# 一次测完整个订阅：最多 256 个节点、同时 16 个探测，单节点 5 秒超时（实测可用节点均在 3.5 秒内）。
++# 一次测完整个订阅：最多 256 个节点、同时 128 个探测，单节点 5 秒超时（实测可用节点均在 3.5 秒内）。
+ NODE_DELAY_MAX_NAMES = 256
+-NODE_DELAY_CONCURRENCY = 16
++NODE_DELAY_CONCURRENCY = 128
+ NODE_DELAY_MAX_MS = 5000
+ NODE_DELAY_MEASUREMENT_VERSION = 3
+@@ -353,5 +357,5 @@
+
+
+-def exit_timezone(address):
++def exit_timezone(address, cancelled=None):
+     """出口 IP 的 IANA 时区；成功结果按 IP 缓存 7 天，只向 ipwho.is 发送已实测的公网 IP。"""
+     address = public_location_ip(address)
+@@ -365,9 +369,11 @@
+     url = 'https://ipwho.is/' + urllib.parse.quote(address, safe='') + '?fields=success,ip,timezone'
+     try:
+-        response = subprocess.run(
+-            ['/usr/bin/curl', '-q', '--silent', '--show-error', '--fail',
+-             '--proxy', '', '--noproxy', '*', '--proto', '=https',
+-             '--connect-timeout', '5.5', '--max-time', '5.5', '--max-filesize', '16384', url],
+-            capture_output=True, timeout=6)
++        args = ['/usr/bin/curl', '-q', '--silent', '--show-error', '--fail',
++                '--proxy', '', '--noproxy', '*', '--proto', '=https',
++                '--connect-timeout', '5.5', '--max-time', '5.5', '--max-filesize', '16384', url]
++        if cancelled is None:
++            response = subprocess.run(args, capture_output=True, timeout=6)
++        else:
++            response = cancellable_probe(args, 6, None, (cancelled,))
+         value = json.loads(response.stdout) if not response.returncode else {}
+     except (OSError, ValueError, subprocess.SubprocessError):
+@@ -446,5 +452,7 @@
+
+ def chrome_profiles():
+-    return [path for path in sorted(CHROME_ROOT.glob('*/Preferences')) if path.parent.name != 'System Profile']
++    return [path for path in sorted(CHROME_ROOT.glob('*/Preferences'))
++            if path.parent.name != 'System Profile'
++            and not path.parent.is_symlink() and not path.is_symlink() and path.is_file()]
+
+
+@@ -485,6 +493,10 @@
+                 if scope in saved:
+                     for name in names:
+-                        intl.pop(name, None)
+-                    intl.update(saved[scope])
++                        if name in intl and intl[name] != CHROME_LANGUAGES:
++                            continue
++                        if name in saved[scope]:
++                            intl[name] = saved[scope][name]
++                        else:
++                            intl.pop(name, None)
+         else:
+             continue
+@@ -543,6 +555,11 @@
+
+
+-def service(op, config=None, path=None, names=None, timezone=None):
++service_transport = None
++
++
++def service(op, config=None, path=None, names=None, timezone=None, batch=None, cold=False):
+     request = {'op': op}
++    if cold:
++        request['cold'] = True
+     if timezone is not None:
+         request['timezone'] = timezone
+@@ -553,6 +570,11 @@
+     if names is not None:
+         request['names'] = names
++    if batch is not None:
++        request['batch'] = batch
+     timeout = 60 if op in ('start', 'apply', 'stop') else (node_delay_service_timeout(names) if op == 'node_delays' else (35 if op in ('set_timezone', 'restore_timezone') else 8))
+-    result = json.loads(run([executable(), '--service'], json.dumps(request, ensure_ascii=False), timeout=timeout))
++    if service_transport:
++        result = service_transport(request, timeout)
++    else:
++        result = json.loads(run([executable(), '--service'], json.dumps(request, ensure_ascii=False), timeout=timeout))
+     if not result.get('ok'):
+         raise RuntimeError(result.get('error') or '独立代理服务不可用，请先在应用中安装并授权服务。')
+@@ -682,10 +704,18 @@
+
+
+-def import_csv(path):
+-    with open(path, encoding='utf-8-sig', newline='') as stream:
+-        reader = csv.DictReader(stream)
++def import_csv(path, *, content=None):
++    import io
++    with (io.StringIO(content.lstrip('\ufeff'), newline='') if content is not None else
++          open(path, encoding='utf-8-sig', newline='')) as stream:
++        reader = csv.DictReader(stream, strict=True)
++        if reader.fieldnames:
++            reader.fieldnames = [name.strip().lower() for name in reader.fieldnames]
+         if not {'ip:port', 'username', 'password'}.issubset(reader.fieldnames or []):
+             raise ValueError('CSV 需要包含 ip:port、username、password 三列。')
+-        rows = list(reader)
++        rows = []
++        for row in reader:
++            if len(rows) >= 1000 or None in row or any(row.get(k) is None for k in ('ip:port', 'username', 'password')):
++                raise ValueError('CSV 列数有误或超过 1,000 条。')
++            rows.append(row)
+     if not rows:
+         raise ValueError('CSV 为空。')
+@@ -706,5 +736,9 @@
+                      expected=expected, expired=row.get('expired', ''), replace_password=True)
+         validated(value)
++        if content is not None:
++            value['expected'] = row.get('expected') or ''
+         candidates.append(value)
++    if content is not None:
++        return candidates
+     count = 0
+     for value in candidates:
+@@ -906,28 +940,47 @@
+
+
+-def offline_probe_api(socket_path, secret, path, timeout):
+-    # curl 仅连接此临时目录中的 Unix socket；令牌通过 stdin 传递，不进入进程参数。
+-    args = ['/usr/bin/curl', '-q', '--silent', '--show-error', '--max-time', str(timeout),
+-            '--connect-timeout', str(min(0.5, timeout)), '--proxy', '', '--noproxy', '*',
+-            '--path-as-is', '--unix-socket', str(socket_path), '--header', '@-',
+-            '--max-filesize', '65536', '--write-out', '\n%{http_code}', 'http://localhost' + path]
+-    try:
+-        response = subprocess.run(args, input='Authorization: Bearer ' + secret + '\n',
+-                                  text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=timeout,
+-                                  env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': str(Path(socket_path).parent), 'LANG': 'en_US.UTF-8'})
+-    except subprocess.TimeoutExpired:
++class _LocalReply(io.BytesIO):
++    """Adapt a bounded, already received HTTP reply for the standard parser."""
++    def makefile(self, mode):
++        return self
++
++
++async def offline_probe_api(socket_path, secret, path, timeout):
++    # The path is fixed or percent-encoded. Never consult proxies, DNS, or
++    # redirects for a controller request. HTTP/1.0 closes each short reply.
++    request = (f'GET {path} HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {secret}\r\n'
++               'Connection: close\r\n\r\n').encode('ascii')
++    try:
++        async with asyncio.timeout(timeout):
++            async with asyncio.timeout(0.5):
++                reader, writer = await asyncio.open_unix_connection(str(socket_path))
++            try:
++                writer.write(request)
++                await writer.drain()
++                raw = bytearray()
++                while chunk := await reader.read(16384):
++                    raw.extend(chunk)
++                    if len(raw) > 81920:
++                        return -1, 0, {}
++            finally:
++                writer.close()
++        with http.client.HTTPResponse(_LocalReply(raw)) as response:
++            response.begin()
++            length = response.length
++            body = response.read(65537)
++            if len(body) > 65536 or (length is not None and length != len(body)):
++                return -1, 0, {}
++            try:
++                payload = json.loads(body)
++            except (ValueError, RecursionError):
++                payload = {}
++            return 0, response.status, payload if isinstance(payload, dict) else {}
++    except TimeoutError:
+         return 28, 0, {}
+-    except OSError:
++    except (OSError, http.client.HTTPException):
+         return -1, 0, {}
+-    body, separator, http_text = response.stdout.rpartition('\n')
+-    status = int(http_text) if separator and http_text.isdigit() else 0
+-    try:
+-        payload = json.loads(body) if len(body) <= 65536 else {}
+-    except ValueError:
+-        payload = {}
+-    return response.returncode, status, payload if isinstance(payload, dict) else {}
+-
+-
+-def offline_probe_node(name, socket_path, secret, deadline):
++
++
++async def offline_probe_node(name, socket_path, secret, deadline):
+     budget = min(NODE_DELAY_MAX_MS / 1000 + 0.5, deadline - time.monotonic())
+     if CANCEL_PROBES.is_set():
+@@ -937,9 +990,45 @@
+     encoded = urllib.parse.quote(name, safe='').replace('.', '%2E')
+     path = '/proxies/' + encoded + '/delay?url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout=' + str(NODE_DELAY_MAX_MS)
+-    code, status, payload = offline_probe_api(socket_path, secret, path, budget)
++    code, status, payload = await offline_probe_api(socket_path, secret, path, budget)
+     if code == 28 or status == 504:
+         return {'name': name, 'status': 'timeout'}
+     result = {'name': name, 'status': 'ok', 'delay_ms': payload.get('delay')}
+     return result if code == 0 and status == 200 and valid_node_delay(result) else {'name': name, 'status': 'error'}
++
++
++async def offline_probe_batch(nodes, socket_path, secret, deadline, cancel, progress=None):
++    # One event loop serves all local sockets. Start each node's deadline
++    # only after it has a slot and preserve subscription order on completion.
++    slots = asyncio.Semaphore(NODE_DELAY_CONCURRENCY)
++    completed = []
++
++    async def measure(node):
++        async with slots:
++            if cancel and cancel.is_set():
++                raise RuntimeError('已取消测速。')
++            row = await offline_probe_node(node['name'], socket_path, secret, deadline)
++            if progress:
++                completed.append(row)
++            return row
++
++    batch = asyncio.gather(*(measure(node) for node in nodes))
++    try:
++        if cancel or progress:
++            reported, next_update = 0, 0
++            while not batch.done():
++                if cancel and cancel.is_set():
++                    raise RuntimeError('已取消测速。')
++                # Piggyback on the cancellation check. A burst of replies should
++                # produce one preview, never one WebKit message per node.
++                if progress and reported < len(completed) < len(nodes) and time.monotonic() >= next_update:
++                    reported = len(completed)
++                    next_update = time.monotonic() + 0.12
++                    progress(tuple(completed))
++                await asyncio.wait([batch], timeout=0.025)
++        return {'results': await batch}
++    finally:
++        if not batch.done():
++            batch.cancel()
++            await asyncio.gather(batch, return_exceptions=True)
+
+
+@@ -971,5 +1060,5 @@
+
+
+-def offline_node_delays(nodes):
++def offline_node_delays(nodes, cancel=None, progress=None):
+     deadline = time.monotonic() + offline_delay_total_seconds(len(nodes))
+     work_deadline = deadline - 1.0  # 留出 TERM/KILL 与回收进程的时间。
+@@ -1001,4 +1090,6 @@
+             ready = False
+             while time.monotonic() < startup_deadline:
++                if cancel and cancel.is_set():
++                    raise RuntimeError('已取消测速。')
+                 if process.poll() is not None:
+                     break
+@@ -1006,14 +1097,12 @@
+                     os.chmod(socket_path, 0o600)
+                     budget = min(0.25, max(0.01, startup_deadline - time.monotonic()))
+-                    code, status, payload = offline_probe_api(socket_path, secret, '/version', budget)
++                    code, status, payload = asyncio.run(offline_probe_api(socket_path, secret, '/version', budget))
+                     if code == 0 and status == 200 and payload.get('version'):
+                         ready = True
+                         break
+-                time.sleep(min(0.03, max(0, startup_deadline - time.monotonic())))
++                time.sleep(min(0.005, max(0, startup_deadline - time.monotonic())))
+             if not ready:
+                 raise RuntimeError('临时测速内核未能在 3 秒内就绪，当前 VPN 保持不变。')
+-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(NODE_DELAY_CONCURRENCY, len(nodes))) as pool:
+-                jobs = [pool.submit(offline_probe_node, node['name'], socket_path, secret, work_deadline) for node in nodes]
+-                return {'results': [job.result() for job in jobs]}
++            return asyncio.run(offline_probe_batch(nodes, socket_path, secret, work_deadline, cancel, progress))
+         except subprocess.TimeoutExpired:
+             raise RuntimeError('离线测速准备超时，当前 VPN 保持不变。') from None
+@@ -1131,12 +1220,29 @@
+
+
+-def validate_core(config):
++def validation_plan(config):
++    # Check every member of the fixed selector once. The requested member
++    # stays explicit on the wire, including for older single-choice services.
++    groups = config.get('proxy-groups', [])
++    if len(groups) != 1 or groups[0].get('name') != RELAY_NAME or groups[0].get('type') != 'select':
++        return config
++    choices = groups[0].get('proxies', [])
++    names = [p['name'] for p in config['proxies'] if p['name'] != EXIT_NAME]
++    if len(choices) != 1 or choices[0] not in names:
++        return config
++    return {**config, 'proxy-groups': [{**groups[0], 'proxies': names}]}
++
++
++def validate_core(config, on_miss=None):
+     root = resources()
+     core = root / 'mihomo'
+     if not core.is_file():
+         raise RuntimeError('应用中缺少独立内核，请重新构建或安装完整版本。')
++    requested = config
++    config = validation_plan(config)
+     digest = validation_cache_key(config, root)
+     if digest is not None and any(entry['digest'] == digest for entry in validation_cache_entries()):
+         return True
++    if on_miss:
++        on_miss(requested)
+     with tempfile.TemporaryDirectory(prefix='static-exit-validate-') as directory:
+         candidate = Path(directory) / 'config.json'
+@@ -1158,5 +1264,5 @@
+
+ def static_proxy(profile):
+-    secret = keychain('get', profile['id'])
++    secret = {'ok': True, 'password': profile['password']} if 'password' in profile else keychain('get', profile['id'])
+     if not secret.get('ok'):
+         raise RuntimeError('无法读取所选静态 IP 的钥匙串密码。')
+@@ -1280,5 +1386,6 @@
+ def generate_config(config, profile, relay, preferences):
+     nodes = available_nodes(config)
+-    if relay not in nodes:
++    static_only = bool(profile) and not config['proxies'] and not relay
++    if not static_only and relay not in nodes:
+         raise ValueError('所选中转节点已不在订阅中，请刷新并重新选择。')
+     token = preferences.get('controller_secret')
+@@ -1286,4 +1393,7 @@
+         raise RuntimeError('控制接口尚未初始化。')
+     # 只在使用静态 IP 时生效；仅中转模式不受此开关影响。
++    exit_node = static_proxy(profile) if profile else None
++    if static_only:
++        del exit_node['dialer-proxy']
+     global_static = bool(profile) and bool(preferences.get('global_static'))
+     rules = (GLOBAL_STATIC_RULES[:] if global_static else RULES[:]) if profile else RELAY_ONLY_RULES[:]
+@@ -1311,6 +1421,6 @@
+                     'proxy-server-nameserver': [DOMESTIC_DOH],
+                     **({'nameserver-policy': policy} if policy else {})},
+-            'proxies': numeric_ports(copy.deepcopy(config['proxies'])) + ([static_proxy(profile)] if profile else []),
+-            'proxy-groups': [{'name': RELAY_NAME, 'type': 'select', 'proxies': [relay]}],
++            'proxies': numeric_ports(copy.deepcopy(config['proxies'])) + ([exit_node] if profile else []),
++            'proxy-groups': [] if static_only else [{'name': RELAY_NAME, 'type': 'select', 'proxies': [relay]}],
+             'rules': rules}
+
+@@ -1349,5 +1459,31 @@
+
+ # 进程级取消：本进程的后台补充检测已被新的网络操作取代，在途 curl 立即回收且不再写诊断。
+-CANCEL_PROBES = threading.Event()
++class ProbeGroup(threading.Event):
++    # Wake native pipe readers immediately instead of polling every 10 ms.
++    # Popen owns the pid and polls before signalling an already finished child.
++    def __init__(self):
++        super().__init__()
++        self.lock = threading.Lock()
++        self.children = set()
++
++    def add(self, process):
++        with self.lock:
++            self.children.add(process)
++
++    def remove(self, process):
++        with self.lock:
++            self.children.discard(process)
++
++    def set(self):
++        with self.lock:
++            super().set()
++            for process in self.children:
++                try:
++                    process.terminate()
++                except ProcessLookupError:
++                    pass
++
++
++CANCEL_PROBES = ProbeGroup()
+ DEFERRED_LOCK_FILE = 'deferred-checks.lock'
+ DEFERRED_CANCEL_FILE = 'deferred-checks.cancel'
+@@ -1376,5 +1512,5 @@
+ def _record_verification(attempt, host, code, elapsed, result, category, http_status=0, phase='exit_verification'):
+     # 仅记录固定诊断字段，不接受 URL、异常原文、响应正文、IP 账号或配置。
+-    phases = ('exit_verification', 'system_exit_verification', 'system_web_verification', 'system_dns_verification')
++    phases = ('exit_verification', 'system_exit_verification', 'system_web_verification', 'system_dns_verification', 'core_start')
+     record = {'time': now(), 'phase': phase if phase in phases else 'unknown', 'attempt': int(attempt),
+               'host': host if host in VERIFY_HOSTS + (SYSTEM_WEB_HOST, SYSTEM_DNS_HOST) else 'unknown', 'code': int(code),
+@@ -1441,9 +1577,17 @@
+         return subprocess.run(args, text=True, encoding='utf-8', errors='replace',
+                               capture_output=True, timeout=timeout, env=env)
+-    if cancelled.is_set() or CANCEL_PROBES.is_set():
++    return cancellable_probe(args, timeout, env, (cancelled, CANCEL_PROBES))
++
++
++def cancellable_probe(args, timeout, env, groups):
++    if any(group.is_set() for group in groups):
+         raise ProbeCancelled()
+     deadline = time.monotonic() + timeout
+     process = subprocess.Popen(args, text=True, encoding='utf-8', errors='replace',
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
++    managed = all(isinstance(group, ProbeGroup) for group in groups)
++    if managed:
++        for group in groups:
++            group.add(process)
+     try:
+         while True:
+@@ -1451,6 +1595,8 @@
+             if process.poll() is not None:
+                 stdout, stderr = process.communicate()
++                if process.returncode < 0 and any(group.is_set() for group in groups):
++                    raise ProbeCancelled()
+                 return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+-            if cancelled.is_set() or CANCEL_PROBES.is_set():
++            if any(group.is_set() for group in groups):
+                 stdout, stderr = stop_probe_process(process)
+                 if process.returncode is not None and process.returncode >= 0:
+@@ -1462,9 +1608,14 @@
+                 raise subprocess.TimeoutExpired(args, timeout)
+             try:
+-                stdout, stderr = process.communicate(timeout=min(0.05, remaining))
++                stdout, stderr = process.communicate(timeout=min(0.25 if managed else 0.01, remaining))
++                if process.returncode < 0 and any(group.is_set() for group in groups):
++                    raise ProbeCancelled()
+                 return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+             except subprocess.TimeoutExpired:
+                 continue
+     finally:
++        if managed:
++            for group in groups:
++                group.remove(process)
+         if process.poll() is None:
+             stop_probe_process(process)
+@@ -1523,12 +1674,20 @@
+         category, reason, retry = (system_verification_failure if system else verification_failure)(code, http_status)
+     record_verification(attempt, host, code, elapsed, 'failure', category, http_status, phase)
+-    return {'retry': retry, 'reason': reason}
+-
+-
+-def hedged_probes(probe, count, wave, deadline, decisive):
++    return {'retry': retry, 'reason': reason, 'code': code}
++
++
++class SystemHandshakeFailure(RuntimeError):
++    """All system IP probes failed during the TLS handshake."""
++
++    def __init__(self, message, *, reused=None):
++        super().__init__(message)
++        self.reused = reused
++
++
++def hedged_probes(probe, count, wave, deadline, decisive, *, hedge_seconds=None):
+     """按波次发起检测：本波全部失败或超过对冲时限仍无结论时发起下一波，旧请求继续竞速。
+
+     出现决定性结果后取消其余请求；返回全部已发起检测的结果（按发起顺序）。"""
+-    cancelled = threading.Event()
++    cancelled = ProbeGroup()
+     futures = []
+     # 退出上下文会等待全部线程与其 curl 清理完成，随后才能提交或回滚网络。
+@@ -1538,5 +1697,5 @@
+         hedge_at = 0.0
+         try:
+-            while True:
++            while not CANCEL_PROBES.is_set():
+                 more = len(futures) < count and deadline - time.monotonic() > 0
+                 if more and (not pending or time.perf_counter() >= hedge_at):
+@@ -1545,5 +1704,5 @@
+                     futures += batch
+                     pending.update(batch)
+-                    hedge_at = time.perf_counter() + VERIFY_HEDGE_SECONDS
++                    hedge_at = time.perf_counter() + (VERIFY_HEDGE_SECONDS if hedge_seconds is None else hedge_seconds)
+                     more = len(futures) < count
+                 if not pending:
+@@ -1555,6 +1714,6 @@
+                     break
+                 remaining = deadline - time.monotonic()
+-                if done and not pending and len(futures) < count and remaining > 0:
+-                    time.sleep(min(0.15, remaining))
++                if done and not pending and len(futures) < count and remaining > 0 and not CANCEL_PROBES.is_set():
++                    time.sleep(min(0.015, remaining))
+         finally:
+             cancelled.set()
+@@ -1570,6 +1729,10 @@
+         return query_ip_attempt(host, attempt, deadline, attempt_seconds, phase, port, expected, cancelled, path)
+
++    # A stalled first provider should not hold up the entire connection.
++    # Keep all attempt budgets and inspect every completed fatal response.
++    hedge = min(0.12, VERIFY_HEDGE_SECONDS) if phase == 'system_exit_verification' else None
+     results = hedged_probes(probe, max_attempts, VERIFY_WAVE_SIZE, deadline,
+-                            lambda result: bool(result.get('ip')) or result.get('retry') is False)
++                            lambda result: bool(result.get('ip')) or result.get('retry') is False,
++                            hedge_seconds=hedge)
+     # 不只看最快响应：取消时已经完成的证书失败、出口不符仍然必须判失败。
+     fatal = next((result for result in results if result.get('retry') is False), None)
+@@ -1581,4 +1744,9 @@
+     if addresses:
+         return addresses.pop()
++    # Never let a transport retry mask a certificate failure, inconsistent
++    # exit, partial race, deadline or HTTP response.
++    if (phase == 'system_exit_verification' and len(results) == len(VERIFY_ENDPOINTS)
++            and all(row.get('code') == 35 and row.get('retry') is True for row in results)):
++        raise SystemHandshakeFailure(prefix + '所有出口检测站点的 TLS 握手均中断，未能确认公网出口。')
+     failures = [result for result in results if result.get('reason')]
+     raise RuntimeError(prefix + (failures[-1]['reason'] if failures else '检测总时限已到。')) from None
+@@ -1604,5 +1772,5 @@
+         return 'timeout', '系统 TUN 路径连接超时，DNS 解析或后续连接尚未完成。', True
+     if code in (35, 52, 55, 56):
+-        return 'tls_interrupted', '系统 TUN 路径的 TLS 连接中断，请检查 DNS 与路由。', True
++        return 'tls_interrupted', '系统 TUN 路径的 TLS 连接中断，未收到完整响应。', True
+     return verification_failure(code, http_status)
+
+@@ -1676,42 +1844,53 @@
+
+ def verify_system_dns(deadline):
+-    """查询一次性随机子域：TUN DNS 接管生效时立即得到本内核的 fake-ip，不需要经代理链路往返。
+-
+-    随机名称不会命中系统缓存；接管失效时查询落到局域网 DNS，得不到 fake-ip 即判失败。"""
++    """Probe fresh names as the resolver registers. A hung getaddrinfo must
++    not serialize the other attempts or publish into the next connection."""
+     phase = 'system_dns_verification'
+-    reason = '系统 DNS 无法解析检测域名，请检查 TUN 的 DNS 接管。'
+-    for attempt in range(1, 4):
+-        budget = min(SYSTEM_DNS_SECONDS, deadline - time.monotonic())
+-        if budget <= 0:
++    failure = '系统 DNS 无法解析检测域名，请检查 TUN 的 DNS 接管。'
++    bypass = '系统 DNS 未经过本应用的 TUN 解析，浏览器可能绕过静态出口。'
++    replies = queue.Queue()
++    pending = {}
++    start = time.monotonic()
++    launches = (start, start + 0.04, start + 0.40)
++    launched = 0
++    reason = failure
++
++    def resolve(attempt, name):
++        try:
++            addresses = resolve_system_dns(name)
++        except (OSError, UnicodeError):
++            addresses = None
++        replies.put((attempt, time.monotonic(), addresses))
++
++    while True:
++        now = time.monotonic()
++        for attempt, (began, expires) in list(pending.items()):
++            if now >= expires:
++                del pending[attempt]
++                record_verification(attempt, SYSTEM_DNS_HOST, 28, expires - began, 'failure', 'timeout', phase=phase)
++        if now >= deadline or (not pending and launched == len(launches)):
+             break
+-        name = 'se-' + secrets.token_hex(8) + '.' + SYSTEM_DNS_HOST
+-        outcome = {}
+-
+-        def resolve():
+-            try:
+-                outcome['addresses'] = resolve_system_dns(name)
+-            except (OSError, UnicodeError):
+-                outcome['addresses'] = None
+-        started = time.monotonic()
+-        # 守护线程：系统解析器卡住时不阻止短生命周期的后端进程退出。
+-        worker = threading.Thread(target=resolve, daemon=True)
+-        worker.start()
+-        worker.join(budget)
+-        elapsed = time.monotonic() - started
+-        addresses = outcome.get('addresses')
+-        if not addresses:
+-            code, category = (28, 'timeout') if worker.is_alive() else (6, 'dns')
+-            reason = '系统 DNS 无法解析检测域名，请检查 TUN 的 DNS 接管。'
+-        elif all(ipaddress.ip_address(address) in FAKE_IP_NETWORK for address in addresses):
++        if launched < len(launches) and now >= launches[launched]:
++            launched += 1
++            pending[launched] = (now, min(deadline, now + SYSTEM_DNS_SECONDS))
++            name = 'se-' + secrets.token_hex(8) + '.' + SYSTEM_DNS_HOST
++            threading.Thread(target=resolve, args=(launched, name), daemon=True).start()
++        wake = launches[launched] if launched < len(launches) else deadline
++        wake = min([wake, deadline] + [expires for _, expires in pending.values()])
++        try:
++            attempt, finished, addresses = replies.get(timeout=max(0, wake - time.monotonic()))
++        except queue.Empty:
++            continue
++        window = pending.pop(attempt, None)
++        if not window or finished >= window[1]:
++            continue
++        elapsed = finished - window[0]
++        if addresses and all(ipaddress.ip_address(address) in FAKE_IP_NETWORK for address in addresses):
+             record_verification(attempt, SYSTEM_DNS_HOST, 0, elapsed, 'success', 'ok', phase=phase)
+             return {}
+-        else:
+-            code, category = 0, 'dns_bypass'
+-            reason = '系统 DNS 未经过本应用的 TUN 解析，浏览器可能绕过静态出口。'
++        # A newer negative answer supersedes any older unresolved challenge.
++        pending = {i: window for i, window in pending.items() if i > attempt}
++        code, category, reason = (0, 'dns_bypass', bypass) if addresses else (6, 'dns', failure)
+         record_verification(attempt, SYSTEM_DNS_HOST, code, elapsed, 'failure', category, phase=phase)
+-        # 内核注册临时解析器与路由就绪之间可能有极短间隔，短暂等待后用新名称重查。
+-        remaining = deadline - time.monotonic()
+-        if remaining > 0:
+-            time.sleep(min(0.2, remaining))
+     raise RuntimeError('系统路径验证失败：' + reason) from None
+
+@@ -1730,5 +1909,10 @@
+         dns_check = executor.submit(verify_system_dns, deadline)
+         web_check = executor.submit(verify_system_phase, 'system_web_verification', expected, deadline) if web else None
+-        exit_result = exit_check.result()
++        try:
++            exit_result = exit_check.result()
++        except SystemHandshakeFailure:
++            # Preserve DNS failure as a hard stop, even when TLS failed too.
++            dns_check.result()
++            raise
+         dns_check.result()
+         web_result = web_check.result() if web_check else {}
+@@ -1769,5 +1953,5 @@
+ def await_core(config, timeout=15):
+     deadline = time.monotonic() + timeout
+-    desired_relay = config['proxy-groups'][0]['proxies'][0]
++    desired_relay = config['proxy-groups'][0]['proxies'][0] if config['proxy-groups'] else None
+     while time.monotonic() < deadline:
+         try:
+@@ -1776,5 +1960,5 @@
+             if (live.get('mode') == 'rule' and live.get('tun', {}).get('enable') and
+                     (EXIT_NAME in nodes or config['rules'][-1] == 'MATCH,' + RELAY_NAME) and
+-                    nodes.get(RELAY_NAME, {}).get('now') == desired_relay):
++                    (desired_relay is None or nodes.get(RELAY_NAME, {}).get('now') == desired_relay)):
+                 return
+         except (RuntimeError, ValueError):
+@@ -1784,23 +1968,44 @@
+
+
+-def transaction(config, next_settings, expected='', commit=None, rollback_commit=None, recovering=False):
++def transaction(config, next_settings, expected='', commit=None, rollback_commit=None, recovering=False, session=None, prepare=None):
+     if (DATA / 'pending.json').exists() and not recovering:
+         raise RuntimeError('上次配置操作尚未完成，请先恢复上次配置或停止独立服务。')
+-    validate_core(config)
+-    before = known_service_status()
+-    previous = read_json(DATA / 'active.json', None)
++    if prepare and session == {}:
++        # First connect only. The service may run its own restricted -t in
++        # parallel, but start still requires both validations and fresh status.
++        validate_core(config, on_miss=prepare)
++    else:
++        validate_core(config)
++    before = known_service_status(allow_stopped_error=True) if session is not None else known_service_status()
++    previous = session.get('config') if session is not None else read_json(DATA / 'active.json', None)
+     if before.get('running') and previous is None:
+         raise RuntimeError('服务运行状态与本地记录不一致，请先停止独立服务再启动。')
+-    backup = DATA / 'backups' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
+-    backup.mkdir(parents=True, mode=0o700)
+-    put_json(backup / 'settings.json', settings())
+-    put_json(backup / 'subscriptions.json', subscriptions())
+-    put_json(backup / 'info.json', {'running': bool(before.get('running')), 'created_at': now()})
+-    if previous is not None:
+-        put_json(backup / 'active.json', previous)
+-    put_json(DATA / 'pending.json', {'backup': str(backup), 'stage': 'applying', 'created_at': now()})
+-    try:
+-        service('apply' if before.get('running') else 'start', config)
+-        await_core(config)
++    if session is None:
++        backup = DATA / 'backups' / (datetime.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
++        backup.mkdir(parents=True, mode=0o700)
++        put_json(backup / 'settings.json', settings())
++        put_json(backup / 'subscriptions.json', subscriptions())
++        put_json(backup / 'info.json', {'running': bool(before.get('running')), 'created_at': now()})
++        if previous is not None:
++            put_json(backup / 'active.json', previous)
++        put_json(DATA / 'pending.json', {'backup': str(backup), 'stage': 'applying', 'created_at': now()})
++    applied = stopped = {}
++    try:
++        initial = session == {} and before.get('running') is False
++        started = time.monotonic()
++        if initial and prepare is None:
++            # A retry must not consume another speculative standby queued
++            # during the first attempt. Older services ignore this hint.
++            applied = service('start', config, cold=True)
++        else:
++            applied = service('apply' if before.get('running') else 'start', config)
++        if not (applied.get('core_ready') and applied.get('running') and applied.get('tun')):
++            await_core(config)
++        if initial:
++            mode = applied.get('core_start')
++            # Only a fixed category and elapsed time. An older service's
++            # capability bit cannot tell us how this particular core started.
++            record_verification(1, '', 0, time.monotonic() - started, 'success',
++                                mode if mode in ('warm', 'cold', 'apply') else 'unknown', phase='core_start')
+         # 关键路径只等 TUN 出口与 DNS 接管；代理端口与网页连通性由界面在连接后检测并提示。
+         actual, system_check = verify_connection(expected, deferred=True)
+@@ -1810,11 +2015,15 @@
+         next_settings['last_verified_ip'] = actual
+         next_settings['verified_at'] = now()
+-        put_json(DATA / 'active.json', config)
+-        put_json(DATA / 'settings.json', next_settings)
+-        write(DATA / 'last-backup', str(backup))
+-        (DATA / 'pending.json').unlink(missing_ok=True)
++        if session is None:
++            put_json(DATA / 'active.json', config)
++            put_json(DATA / 'settings.json', next_settings)
++            write(DATA / 'last-backup', str(backup))
++            (DATA / 'pending.json').unlink(missing_ok=True)
++        else:
++            session.update(config=config, settings=next_settings)
++        rules = config.get('rules') or []
+         return {'ip': actual, 'verified_at': next_settings['verified_at'],
+                 'deferred_checks_pending': True,
+-                'message': '配置已应用，' + ('静态出口' if config['rules'][-1] == 'MATCH,' + EXIT_NAME else '中转出口') + ('（国内也走静态 IP）' if base_rules(config['rules']) == GLOBAL_STATIC_RULES else '') + '、系统 TUN 与 DNS 接管已验证。' + system_check.get('warning', '')}
++                'message': '配置已应用，' + ('静态出口' if rules and rules[-1] == 'MATCH,' + EXIT_NAME else '中转出口') + ('（国内也走静态 IP）' if base_rules(rules) == GLOBAL_STATIC_RULES else '') + '、系统 TUN 与 DNS 接管已验证。' + system_check.get('warning', '')}
+     except Exception as error:
+         try:
+@@ -1824,16 +2033,33 @@
+                 service('apply', previous)
+                 await_core(previous)
+-            elif known_service_status().get('running'):
+-                service('stop')
+-            put_json(DATA / 'settings.json', read_json(backup / 'settings.json', {}))
+-            if previous is not None:
+-                put_json(DATA / 'active.json', previous)
+-            else:
+-                (DATA / 'active.json').unlink(missing_ok=True)
+-            (DATA / 'pending.json').unlink(missing_ok=True)
++            elif session is not None or known_service_status().get('running'):
++                stopped = service('stop')
++                if session is not None and (stopped.get('running') is not False or stopped.get('state_known') is not True):
++                    raise RuntimeError('无法确认网络服务已停止。')
++            if session is None:
++                put_json(DATA / 'settings.json', read_json(backup / 'settings.json', {}))
++                if previous is not None:
++                    put_json(DATA / 'active.json', previous)
++                else:
++                    (DATA / 'active.json').unlink(missing_ok=True)
++                (DATA / 'pending.json').unlink(missing_ok=True)
+         except Exception:
++            if session is not None:
++                session.clear()
+             raise RuntimeError('应用失败且自动恢复未完成，请先停止独立服务。恢复记录保存在本机。') from None
+         # 只转交本程序产生的错误；不可回显未知异常中的凭据或完整配置。
+         message = str(error) if isinstance(error, (RuntimeError, ValueError)) else '保存配置时发生错误。'
++        if isinstance(error, SystemHandshakeFailure) and session is not None and config.get('proxy-groups'):
++            message += ('请保留静态 IP，换一个中转节点再试。' if config.get('rules', [])[-1:] == ['MATCH,' + EXIT_NAME]
++                        else '请换一个中转节点再试。')
++        # Only a new, fully rolled-back WorkNook start may be retried.
++        # A switch has a live previous configuration and must never restart it.
++        if (isinstance(error, SystemHandshakeFailure) and prepare and session == {}
++                and before.get('running') is False and stopped.get('running') is False
++                and applied.get('core_standby') is True and applied.get('core_ready') is True
++                and applied.get('running') is True and applied.get('tun') is True):
++            legacy = 'core_start' not in applied and not applied.get('core_start_report')
++            if legacy or applied.get('core_start') == 'warm':
++                raise SystemHandshakeFailure('已停止本次连接。' + message, reused=None if legacy else True) from None
+         raise RuntimeError('应用失败，已恢复原配置或停止新启动的服务。' + message) from None
+
+@@ -2508,5 +2734,5 @@
+
+
+-def deferred_checks():
++def deferred_checks(verified=None):
+     """连接提交后的补充检测：代理端口出口与 Google 网页并行执行。
+
+@@ -2515,5 +2741,6 @@
+     if not state.get('running') or not state.get('tun'):
+         raise RuntimeError('独立服务未运行或 TUN 未生效，已跳过连接后的补充检测。')
+-    verified = settings().get('last_verified_ip', '')
++    if verified is None:
++        verified = settings().get('last_verified_ip', '')
+     if not verified:
+         raise RuntimeError('缺少本次连接的实测出口记录，已跳过连接后的补充检测。')

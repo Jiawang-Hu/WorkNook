@@ -3,14 +3,20 @@
 const exitNative=(action,payload={})=>native('staticExit',action,payload)
 const exitLibrary=()=>db.staticExit||{subscriptions:[],exits:[],connection:{chinaDirect:true}}
 const emptyExitStatus={state:'disconnected',coreReady:null,chromeLanguage:'off'}
-let exitStatus=emptyExitStatus,exitWorking='',exitPoll,exitDraft,exitHost,exitStatusPending,appliedExitDraft
+let exitStatus=emptyExitStatus,exitWorking='',exitRefreshing=false,exitPoll,exitDraft,exitHost,exitStatusPending,appliedExitDraft
+const exitBusy=()=>!!exitWorking||exitRefreshing
+const exitWorkLabels={
+ refresh:'正在更新订阅…',refreshUsage:'正在刷新套餐用量…',connect:'正在连接…',
+ verify:'正在检测出口…',disconnect:'正在断开连接…'
+}
 let exitFilter='all',exitQuery='',exitSort='expiry',exitSortDescending=false
 const exitLatencies=new Map()
-let exitMenuAnchor,exitLatencyJob
+let exitMenuAnchor,exitLatencyJob,exitSelectionProbe
 const exitMeasuredAt=new Map()
+const exitLatencyFreshMS=600000
 const exitUpgradeAttempts=new Set()
 const exitSubscriptionVersion=2
-let exitUpgradeWarning='',exitPrewarmKey=''
+let exitUpgradeWarning='',exitPrewarmKey='',exitPrewarmAt=0
 
 function monitorStaticExit(){
  if(!db.staticExit?.subscriptions?.length&&!db.staticExit?.pending)return
@@ -66,17 +72,23 @@ function cleanExitDraft(library){
 function mountStaticExit(host){
  clearTimeout(exitPoll)
  exitHost=host
+ if(!window.worknookDesktop&&Date.now()-exitPrewarmAt>=75000)exitPrewarmKey=''
  exitDraft??=exitDefaultDraft()
  cleanExitDraft(exitLibrary())
  drawStaticExit()
  refreshExitStatus()
 }
 
-async function refreshExitStatus(settingsOnly=false){
+async function refreshExitStatus(settingsOnly=false,manual=false,latencySignal=false){
  clearTimeout(exitPoll)
  const host=exitHost
- if(exitWorking||exitStatusPending||!exitDraft)return
- const pending=settingsOnly?exitNative('status'):readExitStatus()
+ if(exitWorking||!exitDraft)return
+ if(manual){
+  exitRefreshing=true
+  paintExitStatus()
+ }
+ if(exitStatusPending)return
+ const pending=settingsOnly?exitNative('status'):readExitStatus(latencySignal)
  exitStatusPending=pending
  paintExitSettings()
  try{
@@ -88,8 +100,17 @@ async function refreshExitStatus(settingsOnly=false){
   }
  }finally{
   exitStatusPending=null
-  if(!exitWorking)paintExitStatus()
-  if(!exitWorking&&(exitHost?.isConnected||exitLatencyJob||exitSource()||exitRunning()))exitPoll=setTimeout(refreshExitStatus,exitLatencyJob?500:exitHost?.isConnected?4000:30000)
+  exitRefreshing=false
+  if(!exitWorking){
+   if(latencySignal&&exitLatencyJob){
+    paintExitSettings()
+    if(!exitLatencyJob.background&&exitHost?.isConnected)paintExitNodeTest()
+   }else paintExitStatus()
+  }
+  if(!exitWorking&&(exitHost?.isConnected||exitLatencyJob||exitSource()||exitRunning())){
+   const fallback=exitLatencyJob?.sendsReady?2000:500
+   exitPoll=setTimeout(refreshExitStatus,exitLatencyJob?fallback:exitHost?.isConnected?4000:30000)
+  }
  }
 }
 
@@ -116,7 +137,13 @@ function exitSettingsPanel(){
 }
 
 function canInstallExitService(){
- return exitStatus.serviceInstalled===false&&exitStatus.state==='disconnected'
+ return exitStatus.state==='disconnected'&&(exitStatus.serviceInstalled===false||
+  (exitStatus.serviceInstalled===true&&exitStatus.serviceNeedsUpdate===true))
+}
+
+async function exitNetworkServiceUpdated(){
+ if(exitStatusPending)await exitStatusPending.catch(()=>{})
+ await refreshExitStatus(true)
 }
 
 function paintExitSettings(){
@@ -133,11 +160,12 @@ function paintExitSettings(){
  }
  const status=panel.querySelector('.settingsServiceStatus')
  const install=panel.querySelector('[data-act="exit:installNetworkService"]')
+ const upgrade=exitStatus.coreStandbySupported?'已安装，更新后可判断是否使用了预热内核':'已安装，更新后可加快连接'
  status.textContent=exitWorking==='installNetworkService'?'正在安装…':
-  exitStatus.serviceInstalled===true?'已安装':exitStatus.serviceInstalled===false?
+  exitStatus.serviceInstalled===true?(exitStatus.serviceNeedsUpdate?upgrade:'已安装'):exitStatus.serviceInstalled===false?
    (exitStatus.serviceNeedsUpdate?'已安装旧版，需要更新':'尚未安装，安装时需要管理员授权'):
   exitStatus.serviceInstalled===null?'无法确认安装状态':'正在检查安装状态…'
- install.textContent=exitStatus.serviceInstalled===false&&exitStatus.serviceNeedsUpdate?'更新网络服务':'安装网络服务'
+ install.textContent=exitStatus.serviceNeedsUpdate?'更新网络服务':'安装网络服务'
  install.disabled=!canInstallExitService()||!!exitWorking||!!exitStatusPending
 }
 
@@ -145,12 +173,29 @@ function mountExitSettings(){
  exitDraft??=exitDefaultDraft()
  const scope=$('.settingsStaticExit [name=networkScope]')
  if(scope)scope.onchange=()=>{
-  if(exitStatus.state!=='disconnected'||exitWorking)return
+  if(exitStatus.state!=='disconnected'||exitBusy())return
   exitDraft.system=scope.value==='system'
   paintExitStatus()
  }
  if(exitWorking||exitStatusPending)paintExitSettings()
  refreshExitStatus(true)
+}
+
+function sameExitMeasurement(source,relay){
+ return !!source&&exitLatencyJob?.id===source.id&&exitLatencyJob.text===source.text&&exitLatencyJob.relay===relay
+}
+
+// A hint only. The worker keys the candidate by all route inputs and the
+// service still checks the policy and current resources when connecting.
+function prewarmExitDraft(status,intent=false){
+ if(status.state!=='disconnected'||!status.coreReady||exitLibrary().pending)return
+ const key=exitConfigurationKey(exitDraft)
+ if(key===exitPrewarmKey&&(!intent||Date.now()-exitPrewarmAt<75000))return
+ let route
+ try{route=exitRoute(exitDraft,exitLibrary())}catch{return}
+ exitPrewarmKey=key
+ exitPrewarmAt=Date.now()
+ return exitNative('prewarm',route).catch(()=>{if(exitPrewarmKey===key)exitPrewarmKey=''})
 }
 
 async function startExitLatency(relay,background=false,coreReady=exitStatus.coreReady){
@@ -160,7 +205,7 @@ async function startExitLatency(relay,background=false,coreReady=exitStatus.core
   if(background)return
   throw Error("单次最多可测速 256 个节点，请使用「测当前节点」。")
  }
- if(exitLatencyJob&&exitLatencyJob.id===source.id&&exitLatencyJob.text===source.text&&exitLatencyJob.relay===relay){
+ if(sameExitMeasurement(source,relay)){
   exitLatencyJob.background=false
   return
  }
@@ -168,8 +213,20 @@ async function startExitLatency(relay,background=false,coreReady=exitStatus.core
  exitLatencyJob=null
  const response=await exitNative('startLatency',{text:source.text,relay,subscriptionID:source.id})
  if(response?.cached&&exitSource()?.id===source.id)showExitDelays(source.id,response.cached)
- exitLatencyJob={id:source.id,text:source.text,relay,background,count:source.nodes.length}
+ exitLatencyJob={id:source.id,text:source.text,relay,background,count:source.nodes.length,sendsReady:response?.sendsReady}
  exitMeasuredAt.set(source.id,Date.now())
+}
+
+// A notification only prompts a fresh read. A cancelled or replaced batch
+// cannot supply data, even if its wake-up arrives late. Keep polling as fallback.
+async function exitLatencyReady(){
+ if(exitSelectionProbe){
+  exitSelectionProbe.ready=true
+  exitSelectionProbe.wake?.()
+  return
+ }
+ if(exitStatusPending)await exitStatusPending.catch(()=>{})
+ if(exitLatencyJob&&!exitWorking)await refreshExitStatus(false,false,true)
 }
 
 function showExitDelays(id,rows){
@@ -179,15 +236,19 @@ function showExitDelays(id,rows){
  const select=exitHost?.querySelector('[name=relay]')
  if(select&&id===exitSource()?.id){
   for(const option of select.options){
-   if(option.value)option.textContent=exitNodeLabel(id,option.value)
+   if(!option.value)continue
+   const label=exitNodeLabel(id,option.value)
+   if(option.textContent!==label)option.textContent=label
   }
-  updateExitNodeDelays(select)
+  if(!select.parentElement.querySelector('#exitNodeList')?.hidden)updateExitNodeDelays(select)
  }
  return measurements
 }
 
-async function readExitStatus(){
- const status=await exitNative('status')
+async function readExitStatus(latencySignal=false){
+ // Partial replies don't need an extra network-service status check. Keep the
+ // normal check at completion and on the independent fallback timer.
+ const status=latencySignal?exitStatus:await exitNative('status')
  if(exitWorking||exitLibrary().pending)return status
  const job=exitLatencyJob
  let source=exitSource()
@@ -196,15 +257,16 @@ async function readExitStatus(){
   if(exitWorking||source!==exitSource())return status
  }
  try{
-  if(!job){
-   const warmKey=exitConfigurationKey(exitDraft)
-   if(status.coreReady&&status.state==='disconnected'&&exitPrewarmKey!==warmKey){
-    exitPrewarmKey=warmKey
-    try{await exitNative('prewarm',exitRoute(exitDraft,exitLibrary()))}catch{}
+  if(!latencySignal){
+   if(typeof window!=='undefined'&&window.worknookDesktop){
+    // The Windows worker still validates synchronously on its request pipe.
+    if(!job)await prewarmExitDraft(status)
     if(exitWorking||source!==exitSource())return status
-   }
+   }else prewarmExitDraft(status)
+  }
+  if(!job){
    const last=source&&exitMeasuredAt.get(source.id)
-   if(source&&status.coreReady&&(!last||Date.now()-last>=600000)){
+   if(source&&status.coreReady&&(!last||Date.now()-last>=exitLatencyFreshMS)){
     await startExitLatency('',true,status.coreReady)
    }
   }else if(job.id!==source?.id||job.text!==source.text){
@@ -212,7 +274,11 @@ async function readExitStatus(){
    exitLatencyJob=null
   }else{
    const result=await exitNative('latencyResult')
-   if(result.pending)return status
+   if(result.pending){
+    // Never merge a partial batch into the cache used for automatic selection.
+    if(result.preview?.length)job.preview=new Map(result.preview.map(row=>[row.name,row]))
+    return status
+   }
    exitLatencyJob=null
    const measurements=showExitDelays(job.id,result.rows)
    if(!job.background){
@@ -229,7 +295,7 @@ async function readExitStatus(){
   exitLatencyJob=null
   if(job&&!job.background)report(error)
  }
- return status
+ return latencySignal?exitNative('status'):status
 }
 
 function exitOptions(rows,chosen,empty){
@@ -238,11 +304,18 @@ function exitOptions(rows,chosen,empty){
 }
 
 // Keep the existing select/input path for both offline edits and live route changes.
+function exitNodePreview(){
+ return sameExitMeasurement(exitSource(),'')&&!exitLatencyJob.background?exitLatencyJob.preview:null
+}
+
 function updateExitNodeDelays(select){
  const measurements=exitLatencies.get(exitDraft.subscription)
+ const preview=exitNodePreview()
  for(const label of select.parentElement.querySelectorAll('.exitOptionDelay')){
-  const result=measurements?.get(select.options[label.parentElement.dataset.index].value)
-  label.textContent=result?exitDelayLabel(result):'未测'
+  const name=select.options[label.parentElement.dataset.index].value
+  const result=(preview||measurements)?.get(name)
+  const text=result?exitDelayLabel(result):preview?'测速中…':'未测'
+  if(label.textContent!==text)label.textContent=text
   label.classList.toggle('ok',!!result?.ok)
   label.classList.toggle('failed',!!result&&!result.ok)
  }
@@ -291,7 +364,10 @@ function mountExitNodePicker(){
  }
  function choose(index){
   close()
-  if(select.disabled||index===select.selectedIndex)return
+  if(select.disabled)return
+  // The first row runs a selection, even when no relay is selected yet.
+  if(index===0)return staticExitAction('autoRelay').catch(report)
+  if(index===select.selectedIndex)return
   select.selectedIndex=index
   select.dispatchEvent(new Event('input',{bubbles:true}))
  }
@@ -342,10 +418,10 @@ function drawStaticExit(){
     ${subscriptions.length?`<ul class="exitSources">${subscriptions.map(row=>subscriptionRow(row,source?.id===row.id)).join('')}</ul>`:
      `<div class="exitSourceEmpty"><p>还没有机场订阅</p><button class="outline" data-act="exit:addSubscription">添加订阅</button><button class="link" data-act="exit:importYAML">导入 YAML</button></div>`}
     ${source?exitPlan(source):''}
-    ${!subscriptions.length?`<div class="exitMigration"><strong>已有 Clash Verge 配置？</strong><small>首次使用可复制订阅与静态 IP，之后独立管理。</small><button class="outline" data-act="exit:verge">迁移已有配置</button><button class="link" data-act="exit:current">从 active.json 导入静态 IP</button></div>`:''}
+    ${!subscriptions.length?`<div class="exitMigration"><strong>已有 Clash Verge 订阅？</strong><button class="outline" data-act="exit:verge">迁移订阅</button></div>`:''}
    </div>
    <footer class="exitRailFooter"><button class="link" data-act="exit:restore">${icon('back',16)}恢复上次配置</button>
-    <div class="exitRailStatus"><span>就绪 · 数据仅存本机</span><span>${appVersion?'v'+esc(appVersion):''}</span></div></footer>
+    <div class="exitRailStatus"><span class="exitWorkStatus" role="status">就绪 · 数据仅存本机</span><span>${appVersion?'v'+esc(appVersion):''}</span></div></footer>
   </aside>
   <div class="exitOverview">
    <div class="exitContent">
@@ -362,7 +438,7 @@ function drawStaticExit(){
        <button class="exitNodeTrigger" type="button" role="combobox" aria-label="选择中转节点" aria-controls="exitNodeList" aria-expanded="false">
         <span class="exitNodeIcon">${icon('serverRack',20)}</span><span class="exitNodeField"><span>中转节点 · 点击切换</span><strong class="exitNodeName"></strong></span><span class="exitNodeMeasurement" hidden></span>${icon('chevrons',16)}
        </button>
-       <select name="relay" hidden ${source?'':'disabled'}>${exitOptions((source?.nodes||[]).map(node=>({id:node.name,name:exitNodeLabel(source.id,node.name)})),exitDraft.relay,source?'选择中转节点':'未选择订阅')}</select>
+       <select name="relay" hidden ${source?'':'disabled'}>${exitOptions((source?.nodes||[]).map(node=>({id:node.name,name:exitNodeLabel(source.id,node.name)})),exitDraft.relay,source?'自动选择':'未选择订阅')}</select>
        <div class="pickerMenu" id="exitNodeList" role="listbox" aria-label="中转节点" hidden></div>
       </div>
       <div class="exitNodeTest"></div>
@@ -381,7 +457,7 @@ function drawStaticExit(){
     </section>
     <section class="exitSection" aria-labelledby="exitLibraryTitle">
      <div class="exitSectionTitle"><h2 id="exitLibraryTitle">静态 IP 库 <span class="exitCount">${exits.length}</span></h2>
-      <div class="exitHeaderActions"><button class="outline" data-act="exit:csv">${icon('trayDownload',16)}导入 CSV</button><button class="outline exitAccent" data-act="exit:profile">${icon('plus',16)}添加</button></div></div>
+      <div class="exitHeaderActions"><button class="outline" data-act="exit:current" aria-label="从 active.json 导入静态 IP">导入 active.json</button><button class="outline" data-act="exit:csv">${icon('trayDownload',16)}导入 CSV</button><button class="outline exitAccent" data-act="exit:profile">${icon('plus',16)}添加</button></div></div>
      <div class="exitLibraryTools"><div class="exitFilters" role="group" aria-label="按出口有效期筛选"></div>
       <label class="exitSearch">${icon('search',16)}<input type="search" name="exitQuery" aria-label="搜索名称或 IP" placeholder="搜索名称或 IP" value="${esc(exitQuery)}" autocomplete="off"></label></div>
      <div class="exitTableWrap"><table class="exitTable"><thead></thead><tbody></tbody></table><div class="exitTableStatus" role="status"></div></div>
@@ -398,11 +474,12 @@ function drawStaticExit(){
   }
  }
  exitHost.querySelector('.exitTable').onclick=event=>{
+  if(exitBusy())return
   const row=event.target.closest('[data-profile]')
   if(row&&!event.target.closest('button')&&!window.getSelection()?.toString())row.querySelector('.exitSelectProfile').click()
  }
  exitHost.oninput=event=>{
-  if(exitWorking)return
+  if(exitBusy())return
   const field=event.target
   switch(field.name){
    case 'exitQuery':exitQuery=field.value;paintExitLibrary();break
@@ -410,10 +487,16 @@ function drawStaticExit(){
     exitDraft.relay=field.value
     paintExitStatus()
     if(exitRunning())staticExitAction('connect').catch(report)
+    else if(!window.worknookDesktop)prewarmExitDraft(exitStatus)
     break
    case 'useStatic':case 'routeChinaThroughExit':staticExitAction('routingSetting',field).catch(report);break
    case 'followTimezone':case 'chromeLanguage':staticExitAction(field.name,{checked:field.checked}).catch(report);break
   }
+ }
+ // A fresh user gesture may renew an expired standby. Polls alone never do.
+ const actions=exitHost.querySelector('.exitConnectionActions')
+ actions.onpointerenter=actions.onfocusin=()=>{
+  if(!window.worknookDesktop&&!exitBusy())prewarmExitDraft(exitStatus,true)
  }
  mountExitNodePicker()
  paintExitLibrary()
@@ -458,11 +541,46 @@ function exitPlaceLabel(place){
  return [...new Set([country,region,exitCities.get(city)||city].filter(Boolean))].map(esc).join(' · ')
 }
 
+function paintExitNodeTest(){
+ const nodeTest=exitHost.querySelector('.exitNodeTest')
+ const preview=exitNodePreview()
+ const measurement=(preview||exitLatencies.get(exitDraft.subscription))?.get(exitDraft.relay)
+ const badge=exitHost.querySelector('.exitNodeMeasurement')
+ const nodeName=exitHost.querySelector('.exitNodeName')
+ const progress=exitLatencyJob&&!exitLatencyJob.background&&exitLatencyJob.id===exitDraft.subscription
+ const measuring=progress&&(!exitLatencyJob.relay||exitLatencyJob.relay===exitDraft.relay)&&!preview?.has(exitDraft.relay)
+ nodeName.textContent=exitDraft.relay||(exitDraft.subscription?'自动选择或手动选节点':'请先选择订阅')
+ nodeName.title=measurement?.testedAt?exitDraft.relay+' · '+new Date(measurement.testedAt).toLocaleString():exitDraft.relay||''
+ badge.hidden=!exitDraft.relay
+ if(exitDraft.relay){
+  badge.classList.toggle('ok',!!measuring||!!measurement?.ok)
+  const text=measuring?'测速中…':measurement?exitDelayLabel(measurement):'未测'
+  if(badge.dataset.label!==text){badge.innerHTML=icon('activity',14)+esc(text);badge.dataset.label=text}
+ }
+ const mayTest=exitStatus.coreReady&&!!exitDraft.subscription
+ const nodeMarkup=exitSelectionProbe?
+  '<span role="status"><i class="exitSpinner" aria-hidden="true"></i>正在测速并选择中转节点…</span><button class="outline" data-act="exit:cancelSelectionLatency">取消切换</button>':
+  progress?
+  `<span role="status"><i class="exitSpinner" aria-hidden="true"></i><span class="exitTestProgress"></span></span><button class="outline" data-act="exit:cancelLatency">取消测速</button>`:
+  `<button class="outline" data-act="exit:testNode" ${mayTest&&exitDraft.relay?'':'disabled'}>${icon('gauge',16)}测当前节点</button>
+  <button class="outline exitAccent" data-act="exit:testAll" ${mayTest?'':'disabled'}>${icon('exitRefresh',16)}测全部节点</button>`
+ if(nodeTest.dataset.markup!==nodeMarkup){nodeTest.innerHTML=nodeMarkup;nodeTest.dataset.markup=nodeMarkup}
+ if(progress&&!exitSelectionProbe){
+  const label=nodeTest.querySelector('.exitTestProgress')
+  const text=exitLatencyJob.relay?'正在测当前节点…':preview?`已测 ${preview.size} / ${exitLatencyJob.count} 个节点`:`正在测全部 ${exitLatencyJob.count} 个节点…`
+  if(label.textContent!==text)label.textContent=text
+ }
+ if(!exitHost.querySelector('#exitNodeList').hidden)updateExitNodeDelays(exitHost.querySelector('[name=relay]'))
+}
+
 function paintExitStatus(){
  paintExitSettings()
  if(!exitHost?.isConnected)return
+ const working=exitBusy()
  const state=exitStatus.state
  const active=state!=='disconnected',running=state==='connected'||state==='unverified'
+ const configured=exitHost.querySelector('.exitEntryName small')
+ if(configured)configured.textContent=running?'使用中':'已保存'
  const bundledCore=!window.worknookDesktop
  const system=bundledCore||(running?!!exitStatus.system:!!exitDraft.system)
  const routing=exitDraft.useStatic?(exitDraft.chinaDirect?'国内直连 · 国外 TCP 使用静态出口':'全部公网流量使用静态出口'):'国内直连 · 国外经中转节点'
@@ -472,20 +590,22 @@ function paintExitStatus(){
  service.hidden=!needsService||active
  const serviceUpdate=!!exitStatus.serviceNeedsUpdate
  service.querySelector('strong').textContent=serviceUpdate?'网络服务需要更新':'网络服务尚未安装'
- service.querySelector('small').textContent=serviceUpdate?'更新后白名单分流规则才能生效，需要输入一次管理员密码。':'安装时需要输入一次管理员密码，订阅和静态 IP 可以先离线管理。'
+ service.querySelector('small').textContent=serviceUpdate?'更新网络服务后即可连接，需要输入一次管理员密码。':'安装时需要输入一次管理员密码，订阅和静态 IP 可以先离线管理。'
  service.querySelector('button').textContent=serviceUpdate?'更新网络服务':'安装网络服务'
- service.querySelector('button').disabled=!canInstallExitService()||!!exitWorking
+ service.querySelector('button').disabled=!canInstallExitService()||working
  const place=exitPlaceLabel(exitStatus.location)||'地点暂不可用'
  const verified=exitStatus.verifiedAt?new Date(exitStatus.verifiedAt).toLocaleTimeString('zh-CN',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:false}):''
- const headline=exitStatus.ip||({disconnected:'尚未连接',connected:'等待检测',unverified:'等待检测',failed:'状态待确认'}[state]||'尚未连接')
- const label={disconnected:'未连接',connected:'已连接',unverified:'待验证',failed:'状态未知'}[state]||'未连接'
- const detail=exitWorking==='connect'||exitWorking==='verify'?'正在通过当前线路检测…':
+ const connecting=exitWorking==='connect'
+ const headline=connecting?'等待验证':exitStatus.ip||({disconnected:'尚未连接',connected:'等待检测',unverified:'等待检测',failed:'状态待确认'}[state]||'尚未连接')
+ const label=connecting?(running?'切换中':'连接中'):{disconnected:'未连接',connected:'已连接',unverified:'待验证',failed:'状态未知'}[state]||'未连接'
+ const detail=connecting&&system?'正在验证系统路由、出口 IP 和 DNS…':connecting||exitWorking==='verify'?'正在通过当前线路检测…':
   exitStatus.ip?`${icon('locationPin',16)}${place}${exitStatus.location?.stale?' 历史缓存':''}${verified?' · 已实测 '+verified:''}`:
   running?'检测后显示实际公网出口':state==='failed'?'无法确认连接状态，请刷新或停止连接':
   exitStatus.coreReady?'选择订阅与中转节点（静态 IP 可选），然后开始连接':
   !bundledCore?'选择 Mihomo 可执行文件后开始连接。':exitStatus.coreReady===null?'正在检查内置 Mihomo…':'内置 Mihomo 不可用，请重新安装 WorkNook。'
  const status=exitHost.querySelector('.exitStatus')
- const statusMarkup=`<span class="exitBadge" data-state="${esc(state)}"><i data-state="${esc(state)}"></i>${label}</span><span class="exitIPLabel">${system?'当前公网出口':'内置浏览器出口'}</span><div class="exitIPRow"><strong class="exitIP">${esc(headline)}</strong>${exitStatus.ip?button('exit:copyIP','copy','复制出口 IP','',16):''}</div><p>${detail}</p>`
+ const badge=connecting?'<span class="exitSpinner" aria-hidden="true"></span>':`<i data-state="${esc(state)}"></i>`
+ const statusMarkup=`<span class="exitBadge" data-state="${connecting?'connecting':esc(state)}">${badge}${label}</span><span class="exitIPLabel">${system?'当前公网出口':'内置浏览器出口'}</span><div class="exitIPRow"><strong class="exitIP">${esc(headline)}</strong>${exitStatus.ip&&!connecting?button('exit:copyIP','copy','复制出口 IP','',16):''}</div><p>${detail}</p>`
  if(status.dataset.markup!==statusMarkup){status.innerHTML=statusMarkup;status.dataset.markup=statusMarkup}
  const needsApply=appliedExitDraft!==exitConfigurationKey(exitDraft)
  const valid=(!exitDraft.subscription||exitDraft.relay)&&(!exitDraft.useStatic||(exitProfile()&&exitAvailability(exitProfile())!=='expired'))&&(exitDraft.relay||exitDraft.useStatic)
@@ -500,33 +620,15 @@ function paintExitStatus(){
  const actions=exitHost.querySelector('.exitConnectionActions')
  if(actions.dataset.markup!==actionMarkup){actions.innerHTML=actionMarkup;actions.dataset.markup=actionMarkup}
  const zone=running&&exitDraft.followTimezone&&!exitStatus.timezoneWarning&&exitStatus.location?.timezone
- exitHost.querySelector('.exitZoneLabel').textContent=zone?'已设为 '+zone:'系统时区与出口所在地保持一致'
- const nodeTest=exitHost.querySelector('.exitNodeTest')
- const measurement=exitLatencies.get(exitDraft.subscription)?.get(exitDraft.relay)
- const badge=exitHost.querySelector('.exitNodeMeasurement')
- const nodeName=exitHost.querySelector('.exitNodeName')
- const progress=exitLatencyJob&&!exitLatencyJob.background&&exitLatencyJob.id===exitDraft.subscription
- const measuring=progress&&(!exitLatencyJob.relay||exitLatencyJob.relay===exitDraft.relay)
- nodeName.textContent=exitDraft.relay||'请选择订阅和节点'
- nodeName.title=measurement?.testedAt?exitDraft.relay+' · '+new Date(measurement.testedAt).toLocaleString():exitDraft.relay||''
- badge.hidden=!exitDraft.relay
- if(exitDraft.relay){
-  badge.classList.toggle('ok',!!measuring||!!measurement?.ok)
-  const text=measuring?'测速中…':measurement?exitDelayLabel(measurement):'未测'
-  if(badge.dataset.label!==text){badge.innerHTML=icon('activity',14)+esc(text);badge.dataset.label=text}
- }
- const mayTest=exitStatus.coreReady&&!!exitDraft.subscription
- const nodeMarkup=progress?
-  `<span role="status"><i class="exitSpinner" aria-hidden="true"></i>${exitLatencyJob.relay?'正在测当前节点…':`正在测全部 ${exitLatencyJob.count} 个节点…`}</span><button class="outline" data-act="exit:cancelLatency">取消测速</button>`:
-  `<button class="outline" data-act="exit:testNode" ${mayTest&&exitDraft.relay?'':'disabled'}>${icon('gauge',16)}测当前节点</button>
-  <button class="outline exitAccent" data-act="exit:testAll" ${mayTest?'':'disabled'}>${icon('exitRefresh',16)}测全部节点</button>`
- if(nodeTest.dataset.markup!==nodeMarkup){nodeTest.innerHTML=nodeMarkup;nodeTest.dataset.markup=nodeMarkup}
- actions.inert=nodeTest.inert=!!exitWorking
+ exitHost.querySelector('.exitZoneLabel').textContent=running&&exitDraft.followTimezone&&exitStatus.timezonePending?
+  '正在同步出口时区…':zone?'已设为 '+zone:'系统时区与出口所在地保持一致'
+ paintExitNodeTest()
  const trigger=exitHost.querySelector('.exitNodeTrigger')
- trigger.disabled=exitHost.querySelector('[name=relay]').disabled=!!exitWorking||!exitDraft.subscription
- trigger.setAttribute('aria-label','选择中转节点，'+nodeName.textContent)
+ if(working)trigger.blur()
+ trigger.disabled=exitHost.querySelector('[name=relay]').disabled=working||!exitDraft.subscription
+ trigger.setAttribute('aria-label','选择中转节点，'+exitHost.querySelector('.exitNodeName').textContent)
  exitHost.querySelectorAll('.exitSwitch').forEach(control=>{
-  control.disabled=!!exitWorking||(control.name==='useStatic'&&!exitDraft.useStatic&&!exitLibrary().exits.length)||
+  control.disabled=working||(control.name==='useStatic'&&!exitDraft.useStatic&&!exitLibrary().exits.length)||
    (control.name==='routeChinaThroughExit'&&!exitDraft.useStatic&&!!exitDraft.chinaDirect)
  })
  exitHost.querySelector('[name=followTimezone]').checked=!!exitDraft.followTimezone
@@ -540,7 +642,19 @@ function paintExitStatus(){
  const warning=[recovery,upgrade,exitStatus.networkWarning,exitStatus.timezoneWarning,chromeMessage].filter(Boolean).join(' ')
  if(settingStatus.textContent!==warning)settingStatus.textContent=warning
  settingStatus.hidden=!warning
- exitHost.toggleAttribute('data-working',!!exitWorking)
+ if(working||exitHost.hasAttribute('data-working')){
+  for(const control of exitHost.querySelectorAll('button,[name=exitQuery]')){
+   control.inert=working&&control.dataset.act!=='exit:cancelSelectionLatency'
+  }
+ }
+ const workStatus=exitHost.querySelector('.exitWorkStatus')
+ const message=exitRefreshing?'正在刷新状态…':exitWorking?(exitWorkLabels[exitWorking]||'正在处理…'):''
+ if(workStatus.dataset.message!==message){
+  workStatus.innerHTML=message?`<i class="exitSpinner" aria-hidden="true"></i>${message}`:'就绪 · 数据仅存本机'
+  workStatus.dataset.message=message
+ }
+ if(working)exitHost.dataset.working=exitWorking||'refreshStatus'
+ else exitHost.removeAttribute('data-working')
 }
 
 const isExitBypassApp=value=>value.startsWith('/')||/^[a-z]:[\\/]/i.test(value)
@@ -771,14 +885,14 @@ document.addEventListener('scroll',event=>{
 },true)
 document.addEventListener('contextmenu',event=>{
  const entry=event.target.closest('.exitTable [data-profile]')
- if(entry&&!exitWorking&&!busy){
+ if(entry&&!exitBusy()&&!busy){
   event.preventDefault()
   const anchor=entry.querySelector('[data-act="exit:manageProfile"]')
   openExitMenu(anchor,null,exitLibrary().exits.find(item=>item.id===entry.dataset.profile))
   return
  }
  const row=event.target.closest('.exitSourceRow')
- if(!row||exitWorking||busy)return
+ if(!row||exitBusy()||busy)return
  const anchor=row.querySelector('.exitSourceMore')
  const source=exitLibrary().subscriptions.find(item=>item.id===anchor.dataset.id)
  if(source){event.preventDefault();openExitMenu(anchor,source)}
@@ -899,6 +1013,7 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
  let next
  try{
   if(route){
+   exitPrewarmKey=''
    next=await exitNative('connect',route)
    if(route.system&&(!next.system||!next.dns||next.state!=='connected')){
     await exitNative('disconnect')
@@ -959,13 +1074,86 @@ async function restoreExitConfiguration(library){
  }
 }
 
-function subscriptionSelection(source,draft){
- const remembered=draft.relays?.[source?.id]
- const relay=source?.nodes.some(node=>node.name===remembered)?remembered:source?.nodes[0]?.name||''
+function rememberedSubscriptionRelay(source,draft){
+ if(!source)return ''
+ const remembered=draft.relays?.[source.id]
+ return source.nodes.some(node=>node.name===remembered)?remembered:''
+}
+
+function subscriptionSelection(source,draft,relay=rememberedSubscriptionRelay(source,draft)||source?.nodes[0]?.name||''){
  const relays={...draft.relays}
  if(draft.subscription&&draft.relay)relays[draft.subscription]=draft.relay
  if(source&&relay)relays[source.id]=relay
  return {...draft,subscription:source?.id||'',relay,relays}
+}
+
+function lowestLatencyRelay(source,measurements){
+ let best='',delay=Infinity
+ for(const {name} of source.nodes){
+  const row=measurements.get(name)
+  if(row?.ok&&row.delay>0&&row.delay<delay){
+   best=name
+   delay=row.delay
+  }
+ }
+ return best
+}
+
+// An empty result allows offline selection without picking an unverified node.
+// Undefined means the user cancelled the switch.
+async function selectSubscriptionRelay(source){
+ const remembered=rememberedSubscriptionRelay(source,exitDraft)
+ if(remembered||!source||source.nodes.length<=1)return remembered||source?.nodes[0]?.name||''
+ try{return await fastestExitRelay(source)}
+ catch(error){
+  if(exitRunning())throw error
+  return ''
+ }
+}
+
+function recentExitRelay(source){
+ const measurements=exitLatencies.get(source.id)
+ const cutoff=Date.now()-exitLatencyFreshMS
+ return source.nodes.every(({name})=>measurements?.get(name)?.testedAt>cutoff)?lowestLatencyRelay(source,measurements):''
+}
+
+async function fastestExitRelay(source){
+ const best=recentExitRelay(source)
+ if(best)return best
+ const probe={cancelled:false,ready:false}
+ exitSelectionProbe=probe
+ paintExitStatus()
+ let finished=false
+ try{
+  if(sameExitMeasurement(source,'')){
+   exitLatencyJob=null
+  }else await exitNative('startSelectionLatency',{text:source.text,subscriptionID:source.id})
+  while(!probe.cancelled){
+   probe.ready=false
+   const result=await exitNative('latencyResult')
+   if(!result.pending){
+    finished=true
+    if(probe.cancelled)return
+    exitLatencies.delete(source.id)
+    const rows=showExitDelays(source.id,result.rows)
+    exitMeasuredAt.set(source.id,Date.now())
+    return lowestLatencyRelay(source,rows)
+   }
+   if(!probe.ready&&!probe.cancelled)await new Promise(resolve=>{
+    const timer=setTimeout(resolve,350)
+    probe.wake=()=>{clearTimeout(timer);resolve()}
+   })
+   probe.wake=null
+  }
+ }catch(error){
+  if(probe.cancelled)return
+  if(exitRunning())throw Error('无法测量节点延迟，已保留当前线路。'+(error.message||''))
+  throw error
+ }finally{
+  if(!finished)await exitNative('cancelLatency').catch(()=>{})
+  exitSelectionProbe=null
+  paintExitStatus()
+ }
 }
 
 function updateExitUsage(row,quota){
@@ -973,15 +1161,22 @@ function updateExitUsage(row,quota){
 }
 
 async function installExitService(){
- if(exitStatus.serviceInstalled===true)return
- if(!canInstallExitService())throw Error('请在断开连接并确认网络服务未安装后重试。')
+ if(exitStatus.serviceInstalled===true&&!exitStatus.serviceNeedsUpdate)return
+ if(!canInstallExitService())throw Error('请在断开连接并确认网络服务状态后重试。')
  const installed=await exitNative('installNetworkService')
  if(!installed?.serviceInstalled)throw Error('网络服务尚未安装。')
  exitStatus={...exitStatus,serviceInstalled:true,serviceNeedsUpdate:false}
 }
 
 async function staticExitAction(action,el){
- if(exitWorking)return
+ if(action==='cancelSelectionLatency'){
+  if(exitSelectionProbe){
+   exitSelectionProbe.cancelled=true
+   exitSelectionProbe.wake?.()
+  }
+  return
+ }
+ if(exitBusy())return
  const library=exitLibrary(),id=el?.dataset?.id||$('#dialog')?.dataset.id
  if(library.pending&&!['restore','disconnect','copyIP','installNetworkService'].includes(action))throw Error('请先恢复上次配置或停止连接。')
  const source=library.subscriptions.find(row=>row.id===id)
@@ -1006,7 +1201,7 @@ async function staticExitAction(action,el){
  }
  if(action==='downloadCore')return native('external','https://github.com/MetaCubeX/mihomo/releases/latest')
  if(action==='refreshStatus'){
-  if(!exitRunning())return refreshExitStatus()
+  if(!exitRunning())return refreshExitStatus(false,true)
   action='verify'
  }
  if(action==='restore'){
@@ -1094,7 +1289,8 @@ async function staticExitAction(action,el){
  let saved=false,redraw=false
  try{
   await exitStatusPending?.catch(()=>{})
-  if(exitLatencyJob&&['chooseCore','connect','disconnect','selectSubscription','selectProfile','routingSetting','saveBypass','refresh','saveSubscription','importVerge','importCurrent','restore'].includes(action)){
+  const reuseBatch=action==='autoRelay'&&exitLatencyJob?.sendsReady&&sameExitMeasurement(exitSource(),'')&&!recentExitRelay(exitSource())
+  if(exitLatencyJob&&!reuseBatch&&['chooseCore','connect','disconnect','autoRelay','selectSubscription','selectProfile','routingSetting','saveBypass','refresh','saveSubscription','importVerge','importCurrent','restore'].includes(action)){
    await exitNative('cancelLatency')
    exitLatencyJob=null
   }
@@ -1104,8 +1300,9 @@ async function staticExitAction(action,el){
     redraw=true
     break
    case 'installNetworkService':
-    if(exitStatus.serviceInstalled===true)break
+    if(exitStatus.serviceInstalled===true&&!exitStatus.serviceNeedsUpdate)break
     await installExitService()
+    exitPrewarmKey=''
     notify('网络服务已安装')
     break
    case 'chooseCore':
@@ -1117,8 +1314,9 @@ async function staticExitAction(action,el){
     try{
      exitRoute(draft,library)
      if(await applyExitSelection(draft,library.subscriptions,action==='connect')){
+      // Keep the picker, search and scrolled lists mounted for route-only updates.
+      redraw=draft.exit!==library.connection.exit||draft.useStatic!==(library.connection.useStatic??!!library.connection.exit)
       exitDraft=draft
-      redraw=true
      }
     }catch(error){
      if(exitRunning()){
@@ -1130,11 +1328,31 @@ async function staticExitAction(action,el){
     }
     break
    }
-   case 'selectSubscription':{
-    const draft=subscriptionSelection(source,exitDefaultDraft())
-    if(await applyExitSelection(draft)){
-     exitDraft=exitRunning()?draft:subscriptionSelection(source,exitDraft)
+   case 'autoRelay':{
+    const current=exitSource()
+    if(!current?.nodes.length)throw Error('当前订阅没有可用节点。')
+    const relay=await fastestExitRelay(current)
+    if(relay===undefined)break
+    if(!relay)throw Error('没有测速成功的节点，已保留原选择。')
+    if(relay!==exitDraft.relay){
+     const draft=subscriptionSelection(current,exitDraft,relay)
+     if(exitRunning()&&!await applyExitSelection(draft))break
+     exitDraft=draft
      redraw=true
+    }
+    notify('已自动选择：'+relay)
+    break
+   }
+   case 'selectSubscription':{
+    const relay=await selectSubscriptionRelay(source)
+    if(relay===undefined)break
+    if(source&&!relay&&exitRunning())throw Error('新订阅没有测速成功的节点，已保留当前线路。')
+    const nextDraft=subscriptionSelection(source,exitDraft,relay)
+    const draft={...exitDefaultDraft(),subscription:nextDraft.subscription,relay,relays:nextDraft.relays}
+    if(await applyExitSelection(draft)){
+     exitDraft=exitRunning()?draft:nextDraft
+     redraw=true
+     if(source&&!relay)notify('未找到测速成功的节点，请在下拉框手动选择。',true)
     }
     break
    }
@@ -1178,7 +1396,6 @@ async function staticExitAction(action,el){
    case 'disconnect':case 'verify':
     exitStatus=await exitNative(action)
     if(action==='disconnect'&&library.pending)await writeStaticExit(data=>({...data,pending:undefined}))
-    redraw=true
     break
    case 'addBypassApp':{
     if(!bypassEditor)break
@@ -1299,44 +1516,51 @@ async function staticExitAction(action,el){
     redraw=saved
     break
    }
-   case 'importCurrent':case 'importVerge':{
+   case 'importVerge':{
     const files={}
     let size=0
-    if(action==='importCurrent')files['active.json']=await exitFile(el)
-    else for(const file of el){
+    for(const file of el){
      const path=file.webkitRelativePath.split('/').slice(1).join('/')
-     if(!/^(profiles\.yaml|clash-verge\.yaml|profiles\/[^/]+\.ya?ml)$/i.test(path))continue
+     if(!/^(profiles\.yaml|profiles\/[^/]+\.ya?ml)$/i.test(path))continue
      size+=file.size
      if(size>16*1024*1024)throw Error('Clash Verge 的 YAML 文件合计超过 16 MB。')
      files[path]=await exitFile(file)
     }
     const imported=await exitNative('importVerge',{files})
-    const subscriptions=[...library.subscriptions],exits=[...library.exits]
-    const connection={...exitDefaultDraft(),relays:{...library.connection.relays}}
-    for(const row of imported.subscriptions||[]){
+    const subscriptions=[...library.subscriptions]
+    const {subscription,relay,relays}=library.connection
+    const selection={subscription,relay,relays:{...relays}}
+    for(const row of imported.subscriptions){
      let index=subscriptions.findIndex(item=>item.vergeID===row.vergeID||(row.url&&item.url===row.url))
      if(index<0)index=subscriptions.push({...row,formatVersion:exitSubscriptionVersion,usageStale:!!row.usage,id:uuid()})-1
      const existing=subscriptions[index]
      if(!existing.usage&&row.usage)subscriptions[index]={...existing,usage:row.usage,usageStale:true,usageUpdated:row.updated}
      const relay=existing.nodes.some(node=>node.name===row.relay)?row.relay:existing.nodes[0]?.name||''
-     connection.relays[existing.id]=relay
-     if(row.vergeID===imported.current||!connection.subscription)connection.subscription=existing.id
+     selection.relays[existing.id]=relay
+     if(row.vergeID===imported.current||!selection.subscription)selection.subscription=existing.id
     }
-    if(connection.relays[connection.subscription])connection.relay=connection.relays[connection.subscription]
-    if(imported.exit){
-     const row=imported.exit
-     const index=exits.findIndex(item=>item.server.toLowerCase()===row.server.toLowerCase()&&item.port===row.port&&item.username===row.username)
-     if(index<0)exits.push({...row,id:uuid()})
-     else exits[index]={...exits[index],password:row.password,protocol:row.protocol}
-     connection.exit=exits[index<0?exits.length-1:index].id
-     connection.useStatic=true
-    }
-    saved=await writeStaticExit(data=>({...data,subscriptions,exits,connection}))
+    if(selection.relays[selection.subscription])selection.relay=selection.relays[selection.subscription]
+    saved=await writeStaticExit(data=>({...data,subscriptions,connection:{...data.connection,...selection}}))
     if(saved){
-     exitDraft={...exitDraft,subscription:connection.subscription,relay:connection.relay,relays:connection.relays}
-     if(imported.exit)Object.assign(exitDraft,{exit:connection.exit,useStatic:true})
+     exitDraft={...exitDraft,...selection}
      cleanExitDraft(exitLibrary())
-     notify(`迁移完成，新增 ${subscriptions.length-library.subscriptions.length} 个订阅和 ${exits.length-library.exits.length} 个静态出口`)
+     const added=subscriptions.length-library.subscriptions.length
+     notify(added?`已迁移 ${added} 个订阅`:'订阅已存在，已保留原订阅')
+    }
+    redraw=saved
+    break
+   }
+   case 'importCurrent':{
+    const row=await exitNative('importCurrent',{text:await exitFile(el)})
+    const exits=[...library.exits]
+    const index=exits.findIndex(item=>item.server.toLowerCase()===row.server.toLowerCase()&&item.port===row.port&&item.username===row.username)
+    if(index<0)exits.push({...row,id:uuid()})
+    else exits[index]={...exits[index],password:row.password,protocol:row.protocol}
+    const selection={exit:exits[index<0?exits.length-1:index].id,useStatic:true}
+    saved=await writeStaticExit(data=>({...data,exits,connection:{...data.connection,...selection}}))
+    if(saved){
+     exitDraft={...exitDraft,...selection}
+     notify(index<0?'已导入静态 IP':'已更新静态 IP')
     }
     redraw=saved
     break
@@ -1351,6 +1575,7 @@ async function staticExitAction(action,el){
     const row={...await exitNative('validateExit',{exit:raw}),id:profile?.id||uuid()}
     saved=await writeStaticExit(data=>({...data,exits:profile?data.exits.map(item=>item.id===row.id?row:item):[...data.exits,row]}))
     if(saved&&row.id===library.connection.exit)appliedExitDraft=undefined
+    if(saved&&row.id===exitDraft.exit)exitPrewarmKey=''
     redraw=saved
     break
    }
@@ -1360,6 +1585,7 @@ async function staticExitAction(action,el){
     saved=await writeStaticExit(data=>({...data,exits}))
     if(saved){
      if(library.exits.some((row,i)=>row.id===library.connection.exit&&exits[i]!==row))appliedExitDraft=undefined
+     exitPrewarmKey=''
      exitQuery=''
      exitFilter='all'
      redraw=true

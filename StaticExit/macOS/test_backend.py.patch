@@ -1,0 +1,75 @@
+--- a/test_backend.py
++++ b/test_backend.py
+@@ -8,5 +8,5 @@
+ import os
+ import unittest
+-from unittest.mock import MagicMock, Mock, patch
++from unittest.mock import AsyncMock, MagicMock, Mock, patch
+
+ import backend as b
+@@ -251,6 +251,7 @@
+         with patch.object(b, 'executable', return_value='/test/app'), patch.object(b, 'run', return_value='{"ok":true,"results":[]}') as run:
+             b.service('node_delays', names=['节点' + str(index) for index in range(68)])
+-        # 68 个节点按 16 并发分 5 轮，每轮至多 5.5 秒。
+-        self.assertEqual(run.call_args.kwargs['timeout'], 35)
++        # 68 个节点按 128 并发分 1 轮，每轮至多 5.5 秒。
++        self.assertEqual(run.call_args.kwargs['timeout'], 11)
++        self.assertEqual(b.node_delay_service_timeout(range(256)), 17)
+
+     def test_delay_batches_reject_invalid_names_before_contacting_service(self):
+@@ -293,5 +294,7 @@
+             b.fcntl.flock(busy, b.fcntl.LOCK_EX | b.fcntl.LOCK_NB)
+             # 连接等操作持有操作锁时，后台测速仍可运行，不会提示另一个操作正在进行。
+-            with patch.object(b, 'dispatch', return_value={'node_delays': {}}), patch.object(b.sys, 'stdin', io.StringIO(json.dumps({'op': 'node_delays'}))), patch('builtins.print', side_effect=printed.append):
++            # b.main normally exits with its CLI process. Do not leave a
++            # polling daemon advancing other tests' simulated clocks.
++            with patch.object(b, 'watch_cancel', return_value=None), patch.object(b, 'dispatch', return_value={'node_delays': {}}), patch.object(b.sys, 'stdin', io.StringIO(json.dumps({'op': 'node_delays'}))), patch('builtins.print', side_effect=printed.append):
+                 b.main()
+         self.assertEqual(json.loads(printed[-1]), {'ok': True, 'node_delays': {}})
+@@ -317,7 +320,8 @@
+         self.assertEqual(len(config['proxies']), 68)
+         self.assertIn('timeout=5000', '/proxies/x/delay?url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204&timeout=' + str(b.NODE_DELAY_MAX_MS))
+-        # 68 个节点、16 并发分 5 轮：总预算含 3 秒启动与回收余量，不超过 40 秒。
+-        self.assertLessEqual(b.offline_delay_total_seconds(68), 40)
+-        self.assertGreaterEqual(b.offline_delay_total_seconds(68), 5 * 5.5)
++        # 68 个节点一轮测完，256 个节点分两轮，总预算含启动与回收余量。
++        self.assertLessEqual(b.offline_delay_total_seconds(68), 12)
++        self.assertGreaterEqual(b.offline_delay_total_seconds(68), 5.5)
++        self.assertGreaterEqual(b.offline_delay_total_seconds(256), 2 * 5.5)
+         with self.assertRaises(ValueError):
+             b.offline_delay_config(nodes * 4, 'en0', '/tmp/c.sock', 'secret')
+@@ -445,16 +449,15 @@
+                     b.physical_default_interface()
+
+-    def test_offline_probe_curl_uses_private_socket_and_stdin_secret(self):
+-        result = subprocess.CompletedProcess([], 0, stdout='{"delay":23}\n200', stderr='sensitive-error')
+-        with patch.dict(os.environ, {'CLASH_TUN': 'true', 'MIHOMO_PORT': '8999', 'HTTPS_PROXY': 'http://private'}), patch.object(b.subprocess, 'run', return_value=result) as run:
+-            self.assertEqual(b.offline_probe_api('/tmp/private/c.sock', 'private-token', '/version', 0.5), (0, 200, {'delay': 23}))
+-        args = run.call_args.args[0]
+-        self.assertNotIn('private-token', ' '.join(args))
+-        self.assertEqual(run.call_args.kwargs['input'], 'Authorization: Bearer private-token\n')
+-        self.assertEqual(args[args.index('--unix-socket') + 1], '/tmp/private/c.sock')
+-        self.assertEqual(args[args.index('--proxy') + 1], '')
+-        self.assertEqual(args[args.index('--noproxy') + 1], '*')
+-        self.assertEqual(set(run.call_args.kwargs['env']), {'PATH', 'HOME', 'LANG'})
+-        self.assertEqual(run.call_args.kwargs['timeout'], 0.5)
++    def test_offline_probe_uses_only_private_socket_and_no_process(self):
++        reader, writer = AsyncMock(), Mock(drain=AsyncMock())
++        reader.read.side_effect = [b'HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{"delay":23}', b'']
++        with patch.object(b.asyncio, 'open_unix_connection', return_value=(reader, writer)) as connect, \
++             patch.object(b.subprocess, 'run') as run:
++            result = b.asyncio.run(b.offline_probe_api('/tmp/private/c.sock', 'private-token', '/version', 0.5))
++        self.assertEqual(result, (0, 200, {'delay': 23}))
++        connect.assert_awaited_once_with('/tmp/private/c.sock')
++        self.assertIn(b'Authorization: Bearer private-token\r\n', writer.write.call_args.args[0])
++        writer.close.assert_called_once()
++        run.assert_not_called()
+
+     def test_offline_probe_success_cleans_process_and_private_files(self):
+@@ -518,5 +521,5 @@
+     def test_offline_probe_uses_remaining_deadline_and_encodes_entire_name(self):
+         with patch.object(b.time, 'monotonic', return_value=100.0), patch.object(b, 'offline_probe_api', return_value=(28, 0, {})) as api:
+-            result = b.offline_probe_node('../name?x=1', '/tmp/private/c.sock', 'secret', 101.0)
++            result = b.asyncio.run(b.offline_probe_node('../name?x=1', '/tmp/private/c.sock', 'secret', 101.0))
+         self.assertEqual(result['status'], 'timeout')
+         self.assertEqual(api.call_args.args[3], 1)

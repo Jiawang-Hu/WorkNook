@@ -22,6 +22,8 @@ import (
 )
 
 const delayTarget = "http://cp.cloudflare.com/generate_204"
+const latencyBatchSize = 256
+const latencyBatchBudget = 96 * time.Second
 
 var errDelayTimeout = errors.New("节点测速超时。")
 
@@ -151,7 +153,14 @@ func (m *manager) beginLatency(ctx context.Context, req request) (any, error) {
 
 func (m *manager) startLatency(req request) any {
 	m.stopLatency()
-	ctx, cancel := context.WithTimeout(context.Background(), 96*time.Second)
+	selection := req.Action == "startSelectionLatency"
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if selection {
+		ctx, cancel = context.WithCancel(context.Background())
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), latencyBatchBudget)
+	}
 	job := &latencyJob{cancel: cancel, done: make(chan struct{})}
 	m.latency = job
 	cached := delayCache(m.cache, req, nil)
@@ -159,7 +168,8 @@ func (m *manager) startLatency(req request) any {
 	go func() {
 		defer close(job.done)
 		defer cancel()
-		live := active != nil && active.control != nil && active.running()
+		// Measure the candidate in a separate core until the new route is selected.
+		live := !selection && active != nil && active.control != nil && active.running()
 		if live {
 			job.rows, job.err = active.measure(ctx, req)
 		} else {
@@ -295,7 +305,7 @@ func (p *coreProcess) measure(ctx context.Context, req request) ([]nodeLatency, 
 		aliases = append(aliases, alias)
 		rows = append(rows, nodeLatency{Name: name})
 	}
-	if len(rows) == 0 || len(rows) > 256 {
+	if len(rows) == 0 || len(rows) > latencyBatchSize {
 		return nil, errors.New("请选择 1 至 256 个订阅节点。")
 	}
 	client := p.control.client()
@@ -325,7 +335,7 @@ func (m *manager) measureNodes(ctx context.Context, req request, target string) 
 		proxy["name"] = alias
 		selected = append(selected, proxy)
 	}
-	if len(selected) > 256 {
+	if len(selected) > latencyBatchSize && req.Action != "startSelectionLatency" {
 		return nil, errors.New("单次最多可测速 256 个节点。")
 	}
 	if len(selected) == 0 {
@@ -376,7 +386,7 @@ func (m *manager) measureNodes(ctx context.Context, req request, target string) 
 		}
 		client := control.client()
 		defer client.CloseIdleConnections()
-		return probeDelays(ctx, process, client, "http://localhost", "", target, aliases, results)
+		return probeDelayBatches(ctx, process, client, "http://localhost", "", target, aliases, results)
 	}
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
@@ -399,7 +409,22 @@ func (m *manager) measureNodes(ctx context.Context, req request, target string) 
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	return probeDelays(ctx, process, client, route, secret, target, aliases, results)
+	return probeDelayBatches(ctx, process, client, route, secret, target, aliases, results)
+}
+
+// Large subscriptions use the same temporary core and the existing concurrency limit
+// for each batch. The caller can cancel the entire job between or during batches.
+func probeDelayBatches(ctx context.Context, process *coreProcess, client *http.Client, route, secret, target string, aliases []string, results []nodeLatency) ([]nodeLatency, error) {
+	for start := 0; start < len(aliases); start += latencyBatchSize {
+		end := min(start+latencyBatchSize, len(aliases))
+		batch, cancel := context.WithTimeout(ctx, latencyBatchBudget)
+		_, err := probeDelays(batch, process, client, route, secret, target, aliases[start:end], results[start:end])
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
 }
 
 func failedDelays(rows []nodeLatency) []int {

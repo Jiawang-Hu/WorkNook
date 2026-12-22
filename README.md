@@ -47,7 +47,7 @@
 
 ## 从源码构建
 
-需要带 macOS SDK 的 Xcode Command Line Tools、Go 1.24 或更新版本，以及项目当前配置的 `Nook Local Code Signing` 签名身份。
+需要带 macOS SDK 的 Xcode Command Line Tools，以及项目当前配置的 `Nook Local Code Signing` 签名身份。首次构建会下载固定版本的[静态出口管理器](https://github.com/zhilideng/static-exit-manager/tree/16a61e77b8ecf0d8e28893ad2c74f91bd96654cb)和独立 Python 3.12 运行时。
 
 ```sh
 ./build.sh

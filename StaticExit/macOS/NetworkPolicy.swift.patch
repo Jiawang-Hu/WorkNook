@@ -1,0 +1,67 @@
+--- a/NetworkPolicy.swift
++++ b/NetworkPolicy.swift
+@@ -126,10 +126,11 @@
+ // 一次延迟测试最多覆盖的节点数与同时进行的探测数；单节点超时 5 秒。
+ let nodeDelayMaxNames = 256
+-let nodeDelayConcurrency = 16
++let nodeDelayConcurrency = 128
+ let nodeDelayTimeoutMilliseconds = 5000
+
+ // 延迟探测只接受已由服务规范化并正在运行的机场节点，不能探测组或指定外部 URL。
+ func validatedNodeDelayNames(_ request: [String: Any], active: [String: Any]?) throws -> [String] {
+-    guard Set(request.keys) == Set(["op", "names"]), request["op"] as? String == "node_delays",
++    guard Set(request.keys) == Set(["op", "names"]),
++          let op = request["op"] as? String, op == "node_delays" || op == "start_node_delays",
+           let names = request["names"] as? [String], (1...nodeDelayMaxNames).contains(names.count),
+           Set(names).count == names.count,
+@@ -211,9 +212,15 @@
+           let proxies = input["proxies"] as? [[String: Any]], (1...3000).contains(proxies.count),
+           let rules = input["rules"] as? [String], rules.count <= staticExitRules.count + whitelistLimit,
+-          let groups = input["proxy-groups"] as? [[String: Any]], groups.count == 1,
+-          Set(groups[0].keys) == Set(["name", "type", "proxies"]),
+-          groups[0]["name"] as? String == "静态IP机场中转", groups[0]["type"] as? String == "select",
+-          let choices = groups[0]["proxies"] as? [String], choices.count == 1 else {
+-        throw policyFailure("配置不符合静态出口服务的范围。")
++          let groups = input["proxy-groups"] as? [[String: Any]] else { throw policyFailure() }
++    let staticOnly = groups.isEmpty && proxies.count == 1 && proxies[0]["name"] as? String == "静态IP出口"
++    var relay: String?
++    if !staticOnly {
++        guard groups.count == 1,
++              Set(groups[0].keys) == Set(["name", "type", "proxies"]),
++              groups[0]["name"] as? String == "静态IP机场中转", groups[0]["type"] as? String == "select",
++              let choices = groups[0]["proxies"] as? [String], choices.count == 1 else {
++            throw policyFailure("配置不符合静态出口服务的范围。")
++        }
++        relay = choices[0]
+     }
+     let (baseRules, whitelist, whitelistDomains) = try splitWhitelist(rules)
+@@ -223,5 +230,5 @@
+     let numbers: Set<String> = ["alterId", "heartbeat-interval", "hop-interval", "idle-session-check-interval", "idle-session-timeout", "min-idle-session"]
+     let transports: Set<String> = ["ws-opts", "grpc-opts", "h2-opts", "http-opts", "reality-opts", "ech-opts"]
+-    let keys = strings.union(bools).union(numbers).union(transports).union(["port", "alpn", "up", "down"])
++    let keys = strings.union(bools).union(numbers).union(transports).union(["port", "alpn", "up", "down", "ip-version"])
+     var names = Set<String>()
+     var normalized: [[String: Any]] = []
+@@ -237,5 +244,7 @@
+         }
+         for (key, value) in node {
+-            if strings.contains(key) { guard cleanString(value) else { throw policyFailure() } }
++            if key == "ip-version" {
++                guard let version = value as? String, ["dual", "ipv4", "ipv6", "ipv4-prefer", "ipv6-prefer"].contains(version) else { throw policyFailure() }
++            } else if strings.contains(key) { guard cleanString(value) else { throw policyFailure() } }
+             else if bools.contains(key) { guard boolean(value) else { throw policyFailure() } }
+             else if numbers.contains(key) { guard integer(value, range: 0...Int(Int32.max)) != nil else { throw policyFailure() } }
+@@ -246,5 +255,5 @@
+         var clean = node; clean["port"] = port
+         if name == "静态IP出口" {
+-            guard ["socks5", "http"].contains(type), node["dialer-proxy"] as? String == "静态IP机场中转" else { throw policyFailure("静态出口必须通过选定机场中转。") }
++            guard ["socks5", "http"].contains(type), (staticOnly ? node["dialer-proxy"] == nil : node["dialer-proxy"] as? String == "静态IP机场中转") else { throw policyFailure("静态出口必须通过选定机场中转。") }
+             clean["udp"] = false
+         } else if node["dialer-proxy"] != nil { throw policyFailure("中转节点不能再指定外部代理链。") }
+@@ -253,5 +262,5 @@
+     let relayOnly = baseRules == relayOnlyRules
+     guard names.contains("静态IP出口") != relayOnly else { throw policyFailure("配置不符合静态出口服务的范围。") }
+-    guard choices[0] != "静态IP出口", names.contains(choices[0]) else { throw policyFailure("中转节点不存在。") }
++    if let relay, relay == "静态IP出口" || !names.contains(relay) { throw policyFailure("中转节点不存在。") }
+     let globalStatic = baseRules == globalStaticRules
+     var dns: [String: Any] = [

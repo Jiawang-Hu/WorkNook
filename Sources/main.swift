@@ -215,6 +215,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"desktop")
         let content = w.contentView!
         ui = Desktop(frame:content.bounds,configuration:config)
+        staticExit.latencyReady = { [weak self] in self?.send("exitLatencyReady") }
         ui.autoresizingMask = [.width,.height]
         ui.underPageBackgroundColor = w.backgroundColor
         ui.navigationDelegate = self

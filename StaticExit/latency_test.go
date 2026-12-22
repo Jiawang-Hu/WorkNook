@@ -88,6 +88,35 @@ func TestDelayPermanentFailureReplacesSuccess(t *testing.T) {
 	}
 }
 
+func TestSelectionLatencyMeasuresNodesBeyondFirstBatch(t *testing.T) {
+	aliases := make([]string, latencyBatchSize+1)
+	rows := make([]nodeLatency, len(aliases))
+	for i := range aliases {
+		aliases[i] = nodeAlias(i)
+		rows[i].Name = fmt.Sprintf("relay %d", i)
+	}
+	lastPath := "/proxies/" + aliases[len(aliases)-1] + "/delay"
+	client := &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == lastPath {
+			return mockResponse(200, `{"delay":25}`)
+		}
+		return mockResponse(200, `{"delay":100}`)
+	})}
+	got, err := probeDelayBatches(t.Context(), &coreProcess{}, client, "http://localhost", "", delayTarget, aliases, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range got {
+		want := uint16(100)
+		if i == len(got)-1 {
+			want = 25
+		}
+		if !row.OK || row.Delay != want {
+			t.Errorf("node %d: got %+v, want %d ms", i, row, want)
+		}
+	}
+}
+
 func TestDelayCancellationDrainsWorkers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

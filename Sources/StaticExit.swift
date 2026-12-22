@@ -6,20 +6,23 @@ private struct StaticExitFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-// One exchange at a time. The Go process exits and stops Mihomo when its
+// One exchange at a time. The Python backend stops the network service when its
 // input pipe closes, including when the WorkNook process exits unexpectedly.
 private final class StaticExitWorker: @unchecked Sendable {
     let process = Process()
     let input = Pipe()
     let output = Pipe()
 
-    init(tool: URL, core: String?, cache: URL, state: URL) throws {
+    init(tool: URL, script: URL, cache: URL, state: URL, latencyReady: @escaping @Sendable () -> Void) throws {
         process.executableURL = tool
-        process.arguments = ["-cache", cache.path, "-state", state.path] + (core.map { ["-core", $0] } ?? [])
+        process.arguments = ["-I", "-B", "-u", script.path, cache.path, state.path]
+        process.environment = ["PATH":"/usr/bin:/bin:/usr/sbin:/sbin", "HOME":NSHomeDirectory(),
+                               "LANG":"en_US.UTF-8", "SSL_CERT_FILE":"/etc/ssl/cert.pem",
+                               "TMPDIR":FileManager.default.temporaryDirectory.path]
         process.standardInput = input
         process.standardOutput = output
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        do { try ExitNetworkService.launch(process) }
+        do { try ExitNetworkService.launch(process, latencyReady: latencyReady) }
         catch { throw StaticExitFailure("无法启动静态出口组件。") }
     }
 
@@ -46,6 +49,7 @@ private final class StaticExitWorker: @unchecked Sendable {
 
 @MainActor
 final class StaticExitBridge {
+    var latencyReady: (() -> Void)?
     private var worker: StaticExitWorker?
     private var working = false
     private var waiters = [CheckedContinuation<Void, Never>]()
@@ -64,7 +68,7 @@ final class StaticExitBridge {
         return resource.path
     }
 
-    func perform(_ action: String, data: [String: Any], window: NSWindow) async throws -> Any {
+    func perform(_ action: String, data: [String: Any], window: NSWindow, automaticServiceUpgrade: Bool = false) async throws -> Any {
         // Background preflight and UI actions share a single request/reply pipe.
         if working {
             await withCheckedContinuation { waiters.append($0) }
@@ -77,9 +81,9 @@ final class StaticExitBridge {
         }
         try Task.checkCancellation()
         if action == "installNetworkService" {
-            let message = await Task.detached { ExitNetworkService.install() }.value
+            let message = await Task.detached { ExitNetworkService.install(automaticUpgrade: automaticServiceUpgrade) }.value
             if !message.isEmpty { throw StaticExitFailure(message) }
-            return ["serviceInstalled":true, "serviceNeedsUpdate":false]
+            return ["serviceInstalled":ExitNetworkService.installed, "serviceNeedsUpdate":ExitNetworkService.needsUpdate]
         }
         if action == "chooseBypassApplication" {
             let picker = NSOpenPanel()
@@ -95,18 +99,15 @@ final class StaticExitBridge {
             let urls = picker.urls.map { $0.resolvingSymlinksInPath() }
             return ["paths":urls.filter { $0.pathExtension.lowercased() == "app" }.map(\.path)]
         }
-        if action == "status", worker == nil, !hasBackup("chrome-language.json"), !hasBackup("timezone.json") {
-            return ["serviceInstalled":ExitNetworkService.installed, "serviceNeedsUpdate":ExitNetworkService.needsUpdate, "state": "disconnected", "coreReady": core != nil, "chromeLanguage": "off"] as [String: Any]
-        }
-        if action == "disconnect", worker == nil, !hasBackup("timezone.json"), !hasBackup("chrome-language.json") {
-            return ["serviceInstalled":ExitNetworkService.installed, "serviceNeedsUpdate":ExitNetworkService.needsUpdate, "state": "disconnected", "coreReady": core != nil] as [String: Any]
-        }
         let statusActions = ["status", "recoverSettings", "timezone", "chromeLanguage", "connect", "disconnect", "verify"]
-        guard (statusActions + ["prewarm", "subscription", "subscriptionUsage", "importVerge", "csv", "validateExit", "validateBypass", "normalizeBypass", "latency", "startLatency", "cancelLatency", "latencyResult"]).contains(action),
-              let tool = Bundle.main.url(forAuxiliaryExecutable: "WorkNookStaticExit") else {
+        let latencyActions = ["latency", "startLatency", "startSelectionLatency"]
+        guard (statusActions + latencyActions + ["prewarm", "subscription", "subscriptionUsage", "importVerge", "importCurrent", "csv", "validateExit", "validateBypass", "normalizeBypass", "cancelLatency", "latencyResult"]).contains(action),
+              let script = Bundle.main.url(forResource:"bridge", withExtension:"py"),
+              let tool = Bundle.main.resourceURL?.appendingPathComponent("python/bin/python3.12"),
+              FileManager.default.isExecutableFile(atPath:tool.path) else {
             throw StaticExitFailure("静态出口组件不可用。")
         }
-        guard !["connect", "latency", "startLatency"].contains(action) || core != nil else { throw StaticExitFailure("内置 Mihomo 不可用，请重新安装 WorkNook。") }
+        guard action != "connect" && !latencyActions.contains(action) || core != nil else { throw StaticExitFailure("内置 Mihomo 不可用，请重新安装 WorkNook。") }
         var request = data.filter { ["url", "filename", "text", "subscriptionID", "relay", "exit", "chinaDirect", "bypass", "followTimezone", "enabled", "files", "system", "apps"].contains($0.key) }
         request["action"] = action
         if action == "connect" || action == "prewarm" { request["system"] = true }
@@ -117,10 +118,16 @@ final class StaticExitBridge {
         if let worker, worker.process.isRunning {
             current = worker
         } else {
+            #if TESTING
+            let cache = stateDirectory.appendingPathComponent("cache", isDirectory:true)
+            #else
             let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.nook.workspace", isDirectory: true)
                 .appendingPathComponent("StaticExit", isDirectory: true)
-            current = try StaticExitWorker(tool: tool, core: core, cache: cache, state: stateDirectory)
+            #endif
+            current = try StaticExitWorker(tool: tool, script: script, cache: cache, state: stateDirectory) { [weak self] in
+                Task { @MainActor in self?.latencyReady?() }
+            }
             worker = current
         }
         let chrome = action == "chromeLanguage" ? try await quitChromeIfRunning() : nil
@@ -135,8 +142,10 @@ final class StaticExitBridge {
         }
         let reopened = if let chrome { await reopenChrome(chrome) } else { false }
         guard statusActions.contains(action), var status = result as? [String: Any] else { return result }
-        status["serviceInstalled"] = ExitNetworkService.installed
-        status["serviceNeedsUpdate"] = ExitNetworkService.needsUpdate
+        let installed = ExitNetworkService.installed
+        status["serviceInstalled"] = installed
+        status["serviceNeedsUpdate"] = ExitNetworkService.needsUpdate ||
+            (installed && (status["coreStandbySupported"] as? Bool == false || status["coreStartReport"] as? Bool == false))
         if chrome != nil { status["chromeReopened"] = reopened }
         status.removeValue(forKey: "proxy")
         if action == "connect" {
@@ -197,7 +206,7 @@ final class StaticExitBridge {
     }
 
     func stop() {
-        if !working { worker?.close() }
+        worker?.close()
     }
 
     private func hasBackup(_ name: String) -> Bool {

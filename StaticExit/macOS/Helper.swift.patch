@@ -1,0 +1,466 @@
+--- a/Helper.swift
++++ b/Helper.swift
+@@ -1,12 +1,4 @@
+ import Foundation
+ import Darwin
+-
+-private final class DelayProbeResults {
+-    private let lock = NSLock()
+-    private var values: [[String: Any]]
+-    init(names: [String]) { values = names.map { ["name": $0, "status": "error"] } }
+-    func set(_ value: [String: Any], at index: Int) { lock.lock(); defer { lock.unlock() }; values[index] = value }
+-    func snapshot() -> [[String: Any]] { lock.lock(); defer { lock.unlock() }; return values }
+-}
+
+ private final class DelayProbeOutput {
+@@ -21,4 +13,35 @@
+     var child: pid_t = 0
+     var active: [String: Any]?
++    private let preflight = CorePreflight()
++    private let standby = CoreStandby()
++    private var loadedFirst: String?
++    private var coreAssets: [String] {
++        [core, runtime.appendingPathComponent("Country.mmdb").path, runtime.appendingPathComponent("geosite.dat").path]
++    }
++    private var socketPath: String { runtime.appendingPathComponent("controller.sock").path }
++    private var delayBatch: NodeDelayBatch?
++    private func cancelNodeDelays() {
++        delayBatch?.progress.cancel()
++        delayBatch = nil
++    }
++    private var owner: pid_t = 0
++    private var ownerWatch: DispatchSourceProcess?
++    private func watchClient(_ pid: pid_t) {
++        guard owner != pid else { return }
++        ownerWatch?.cancel()
++        owner = pid
++        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
++        source.setEventHandler { [weak self] in
++            guard let self, self.owner == pid else { return }
++            try? self.stop()
++        }
++        source.resume()
++        ownerWatch = source
++    }
++    private func clearConfigs() {
++        for name in ["candidate.json", "active.json", "rollback.json", "reload-request.json"] {
++            try? FileManager.default.removeItem(at: runtime.appendingPathComponent(name))
++        }
++    }
+     var lastError = ""
+     var timer: DispatchSourceTimer?
+@@ -35,5 +58,9 @@
+         timer.resume(); self.timer = timer
+         // 服务重启（含重启电脑）时不会有本服务的内核在运行，遗留的时区修改一律恢复。
+-        queue.async { self.restoreTimezone() }
++        queue.async {
++            self.clearConfigs()
++            try? FileManager.default.removeItem(at: self.runtime.appendingPathComponent("standby.json"))
++            self.restoreTimezone()
++        }
+     }
+     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
+@@ -44,9 +71,12 @@
+     }
+     func request(_ payload: Data, withReply reply: @escaping (Data) -> Void) {
+-        guard payload.count < 4_000_000 else { reply(jsonData(["ok": false, "error": "请求过大。"])); return }
++        guard let pid = NSXPCConnection.current()?.processIdentifier, pid > 0, payload.count < 4_000_000 else { reply(jsonData(["ok": false, "error": "请求过大。"])); return }
+         queue.async {
+             do {
+                 guard let request = try JSONSerialization.jsonObject(with: payload) as? [String: Any], let op = request["op"] as? String else { throw NetworkFailure.message("请求格式不正确。") }
+                 self.refresh()
++                if self.child > 0 && self.owner != pid && op != "status" {
++                    throw NetworkFailure.message("另一份 WorkNook 正在使用网络服务。")
++                }
+                 var value: [String: Any]
+                 switch op {
+@@ -57,24 +87,65 @@
+                     guard let name = request["timezone"] as? String, validTimezoneName(name) else { throw NetworkFailure.message("时区名称无效。") }
+                     try self.setTimezone(name); value = self.status()
++                case "restore_legacy_timezone":
++                    guard self.child == 0, let zone = request["timezone"] as? String,
++                          validTimezoneName(zone) || ["UTC","GMT"].contains(zone) else {
++                        throw NetworkFailure.message("无法恢复旧版时区。")
++                    }
++                    try self.applyTimezone(zone); value = self.status()
+                 case "restore_timezone": self.restoreTimezone(); value = self.status()
+-                case "start", "apply":
++                case "prepare", "start", "apply":
+                     guard let raw = request["config"] as? [String: Any] else { throw NetworkFailure.message("缺少配置。") }
+                     var config = try restrictedConfiguration(raw)
+                     config["secret"] = self.controllerSecret
+-                    try self.apply(config); value = self.status()
++                    if op == "prepare" {
++                        // No TUN, proxy ports, user nodes or timezone changes in standby.
++                        guard self.child == 0 else { throw NetworkFailure.message("连接已启动。") }
++                        defer { self.clearConfigs() }
++                        try? self.standby.prepare(owner: pid, assets: self.coreAssets, write: {
++                            let idle = CoreStandby.configuration(socket: self.socketPath, secret: self.controllerSecret)
++                            return try self.writeConfig(idle, name: "standby.json")
++                        }, spawn: self.spawnCore)
++                        try self.checkCandidate(config, owner: pid)
++                        value = [:]
++                        break
++                    }
++                    self.watchClient(pid)
++                    let mode = try self.apply(config, cold: request["cold"] as? Bool == true)
++                    if kill(pid, 0) != 0 { try self.stop() }
++                    value = self.status()
++                    value["core_start"] = mode
++                    value["core_ready"] = self.child > 0 && value["tun"] as? Bool == true
+                 case "api":
+                     let path = request["path"] as? String ?? ""
+                     guard ["/configs", "/proxies", "/rules", "/version"].contains(path), self.child > 0 else { throw NetworkFailure.message("内核未运行，或接口不受支持。") }
+                     value = ["data": try self.api(path)]
+-                case "node_delays":
++                case "cancel_node_delays":
++                    self.cancelNodeDelays()
++                    value = [:]
++                case "node_delays_result":
++                    guard let batch = self.delayBatch, request["batch"] as? String == batch.id else {
++                        throw NetworkFailure.message("没有正在进行的测速。")
++                    }
++                    value = batch.snapshot()
++                case "node_delays", "start_node_delays":
+                     guard self.child > 0 else { throw NetworkFailure.message("请先连接，再测试节点延迟。") }
+                     let names = try validatedNodeDelayNames(request, active: self.active)
++                    self.cancelNodeDelays()
++                    let batch = NodeDelayBatch(count: names.count)
++                    self.delayBatch = batch
++                    let previews = op == "start_node_delays"
+                     let secret = self.controllerSecret
+                     let socket = self.runtime.appendingPathComponent("controller.sock").path
+                     // 测速只读内核接口，耗时可达数十秒；移出串行队列，避免挡住同时发起的连接、切换或停止。
+                     DispatchQueue.global(qos: .utility).async {
+-                        reply(jsonData(["ok": true, "results": self.nodeDelays(names, secret: secret, socket: socket)]))
++                        let rows = self.nodeDelays(names, secret: secret, socket: socket, batch: batch)
++                        if previews {
++                            batch.finish(rows)
++                        } else {
++                            reply(jsonData(["ok": true, "results": rows]))
++                        }
+                     }
+-                    return
++                    guard previews else { return }
++                    value = ["batch": batch.id]
+                 default: throw NetworkFailure.message("服务不支持这个操作。")
+                 }
+@@ -84,4 +155,5 @@
+     }
+     func refresh() {
++        standby.refresh()
+         if child > 0 {
+             var status: Int32 = 0
+@@ -93,4 +165,5 @@
+         }
+         // 「自动设置时区」等系统机制改回时区时，连接期间重新套用出口时区。
++        if child > 0 && (owner == 0 || kill(owner, 0) != 0) { try? stop() }
+         if child > 0, let name = timezoneOverride, currentTimezone() != name { try? applyTimezone(name) }
+     }
+@@ -134,12 +207,15 @@
+             _ = try? command("/usr/bin/defaults", ["write", autoTimezone, "Active", "-bool", "true"], timeout: 5)
+         }
++        if let name = saved["timezone"] as? String, currentTimezone() != name { return }
+         try? FileManager.default.removeItem(at: timezoneState)
+     }
+     func status() -> [String: Any] {
+         let routed = child > 0 && routeInterface() == "utun78"
+-        return ["running": child > 0, "tun": routed, "state_known": true, "service_status": "enabled", "mixed_port": 17896,
++        return ["node_delay_progress": true, "core_standby": true, "core_start_report": true,
++                "running": child > 0, "tun": routed, "state_known": true, "service_status": "enabled", "mixed_port": 17896,
+                 "pid": Int(child), "service_pid": Int(getpid()), "timezone": timezoneOverride ?? "", "service_error": child > 0 && !routed ? "内核运行中，但整机 TUN 路由未生效；请停止后检查其他 VPN。" : lastError]
+     }
+     func routeInterface() -> String {
++        if let name = CoreRoute.interface() { return name }
+         let text = String(data: (try? command("/sbin/route", ["-n", "get", "1.1.1.1"], timeout: 2)) ?? Data(), encoding: .utf8) ?? ""
+         return text.split(separator: "\n").first(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("interface:") })?.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) ?? ""
+@@ -149,12 +225,13 @@
+         let output = Pipe(); task.standardOutput = output; task.standardError = FileHandle.nullDevice
+         let dataPipe = Pipe(); task.standardInput = dataPipe
+-        try task.run()
+-        if let input { dataPipe.fileHandleForWriting.write(input) }; try? dataPipe.fileHandleForWriting.close()
+         let done = DispatchSemaphore(value: 0)
+         task.terminationHandler = { _ in done.signal() }
++        try task.run()
++        if let input { try dataPipe.fileHandleForWriting.write(contentsOf: input) }
++        try? dataPipe.fileHandleForWriting.close()
+         // 输出大小受支持接口限制；独立读线程防止管道写满。
+         let group = DispatchGroup(); group.enter()
+-        var bytes = Data()
+-        DispatchQueue.global().async { bytes = output.fileHandleForReading.readDataToEndOfFile(); group.leave() }
++        let bytes = DelayProbeOutput()
++        DispatchQueue.global().async { bytes.data = output.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+         if done.wait(timeout: .now() + timeout) == .timedOut {
+             if task.isRunning { task.terminate() }; if done.wait(timeout: .now() + 2) == .timedOut { kill(task.processIdentifier, SIGKILL) }
+@@ -163,69 +240,22 @@
+         group.wait()
+         guard task.terminationStatus == 0 else { throw NetworkFailure.message("内核校验或控制请求失败。") }
+-        return bytes
++        return bytes.data
++    }
++    private var controller: CoreController? {
++        CoreController(socket: runtime.appendingPathComponent("controller.sock").path, secret: controllerSecret)
+     }
+     func api(_ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 8) throws -> Any {
+-        let secret = active?["secret"] as? String ?? ""
+-        var args = ["-fsS", "--max-time", String(timeout), "--unix-socket", runtime.appendingPathComponent("controller.sock").path, "--header", "Authorization: Bearer " + secret, "http://localhost" + path]
+-        // 只允许服务内部对自己的固定配置路径重载。
+-        if let body {
+-            let file = runtime.appendingPathComponent("reload-request.json")
+-            try jsonData(body).write(to: file, options: .atomic)
+-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+-            args += ["-X", "PUT", "-H", "Content-Type: application/json", "--data-binary", "@" + file.path]
+-        }
+-        let result = try command("/usr/bin/curl", args, timeout: timeout + 1)
++        guard let controller else { throw NetworkFailure.message("内核控制接口不可用。") }
++        let payload = body.map { String(decoding: jsonData($0), as: UTF8.self) }
++        let result = try controller.request(path, method: body == nil ? "GET" : "PUT", body: payload, timeout: timeout)
+         if result.isEmpty { return [:] as [String: Any] }
+         return try JSONSerialization.jsonObject(with: result)
+     }
+-    /// 断开内核当前跟踪的全部连接；失败不影响已生效的配置，旧连接自然结束后同样按新规则走。
+     func closeConnections() {
+-        let secret = active?["secret"] as? String ?? ""
+-        _ = try? command("/usr/bin/curl", ["-fsS", "--max-time", "3", "--unix-socket", runtime.appendingPathComponent("controller.sock").path,
+-                                           "--header", "Authorization: Bearer " + secret, "-X", "DELETE", "http://localhost/connections"], timeout: 4)
+-    }
+-    func nodeDelays(_ names: [String], secret: String, socket: String) -> [[String: Any]] {
+-        let results = DelayProbeResults(names: names)
+-        // 名称已在串行队列中按当时运行的配置校验；测速期间内核若被切换，未完成的探测只会记为失败。
+-        let slots = DispatchSemaphore(value: nodeDelayConcurrency)
+-        let group = DispatchGroup()
+-        for (index, name) in names.enumerated() {
+-            slots.wait(); group.enter()
+-            DispatchQueue.global(qos: .utility).async {
+-                defer { slots.signal(); group.leave() }
+-                self.probeNodeDelay(name, at: index, secret: secret, socket: socket, into: results)
+-            }
+-        }
+-        group.wait()
+-        return results.snapshot()
+-    }
+-    fileprivate func probeNodeDelay(_ name: String, at index: Int, secret: String, socket: String, into results: DelayProbeResults) {
+-        do {
+-            let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+-            task.arguments = ["-q", "-sS", "--max-time", "5.3", "--connect-timeout", "1", "--proxy", "", "--noproxy", "*", "--path-as-is", "--max-filesize", "65536",
+-                              "--unix-socket", socket, "--header", "Authorization: Bearer " + secret,
+-                              "--write-out", "\n%{http_code}", "http://localhost" + nodeDelayPath(name)]
+-            task.environment = environment; task.standardInput = FileHandle.nullDevice; task.standardError = FileHandle.nullDevice
+-            let pipe = Pipe(); task.standardOutput = pipe
+-            let done = DispatchSemaphore(value: 0)
+-            task.terminationHandler = { _ in done.signal() }
+-            do { try task.run() } catch { return }
+-            let output = DelayProbeOutput()
+-            let reader = DispatchGroup(); reader.enter()
+-            DispatchQueue.global().async { output.data = pipe.fileHandleForReading.readDataToEndOfFile(); reader.leave() }
+-            if done.wait(timeout: .now() + 5.5) == .timedOut {
+-                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+-                task.waitUntilExit(); reader.wait()
+-                results.set(["name": name, "status": "timeout"], at: index)
+-                return
+-            }
+-            reader.wait()
+-            guard let separator = output.data.lastIndex(of: 10),
+-                  let code = String(data: output.data.suffix(from: output.data.index(after: separator)), encoding: .utf8).flatMap(Int.init) else {
+-                results.set(nodeDelayResult(name: name, data: Data(), httpStatus: 0, exitCode: task.terminationStatus), at: index)
+-                return
+-            }
+-            results.set(nodeDelayResult(name: name, data: output.data.prefix(upTo: separator), httpStatus: code, exitCode: task.terminationStatus), at: index)
+-        }
++        _ = try? controller?.request("/connections", method: "DELETE", timeout: 3)
++    }
++    func nodeDelays(_ names: [String], secret: String, socket: String, batch: NodeDelayBatch) -> [[String: Any]] {
++        CoreController(socket: socket, secret: secret)?.delays(names, batch: batch) ??
++            names.map { ["name": $0, "status": "error"] }
+     }
+     func writeConfig(_ config: [String: Any], name: String) throws -> URL {
+@@ -242,19 +272,44 @@
+         return path
+     }
+-    func apply(_ config: [String: Any]) throws {
+-        let candidate = try writeConfig(config, name: "candidate.json")
+-        _ = try command(core, ["-t", "-d", runtime.path, "-f", candidate.path])
++    @discardableResult
++    private func checkCandidate(_ config: [String: Any], owner: pid_t) throws -> URL {
++        let expanded = CoreRelays.expanded(config)
++        let candidate = try writeConfig(expanded, name: "candidate.json")
++        try preflight.validate(expanded, owner: owner, assets: coreAssets) {
++            _ = try command(core, ["-t", "-d", runtime.path, "-f", candidate.path])
++        }
++        return candidate
++    }
++    func apply(_ config: [String: Any], cold: Bool) throws -> String {
++        let mode: String
++        cancelNodeDelays()
++        defer { clearConfigs() }
+         if child > 0 {
++            mode = "apply"
+             let previous = active
++            // Reconstruct the exact validated file, including the original
++            // default relay. Only the live selector may differ from that file.
++            let relay = CoreRelays.selected(config)
++            let selectOnly = relay != nil && loadedFirst != nil &&
++                preflight.matches(CoreRelays.expanded(config, first: loadedFirst), owner: owner, assets: coreAssets)
++            if !selectOnly { loadedFirst = nil }
++            let candidate = selectOnly ? nil : try checkCandidate(config, owner: owner)
+             do {
+-                _ = try api("/configs?force=true", body: ["path": candidate.path])
++                if let candidate {
++                    _ = try api("/configs?force=true", body: ["path": candidate.path])
++                    loadedFirst = relay
++                } else if let relay, let controller {
++                    try controller.selectRelay(relay)
++                } else {
++                    throw NetworkFailure.message("内核控制接口不可用。")
++                }
+                 active = config
+                 try waitReady()
+-                _ = try writeConfig(config, name: "active.json")
+                 if shouldCloseConnections(previous: previous, next: config) { closeConnections() }
+             } catch {
++                loadedFirst = nil
+                 if let previous {
+                     do {
+-                        let rollback = try writeConfig(previous, name: "rollback.json")
++                        let rollback = try writeConfig(CoreRelays.expanded(previous), name: "rollback.json")
+                         _ = try api("/configs?force=true", body: ["path": rollback.path]); active = previous
+                         try waitReady()
+@@ -267,13 +322,27 @@
+             }
+         } else {
+-            // 只检测冲突，不停止其他客户端或修改它们的配置。
+-            if routeInterface().hasPrefix("utun") || if_nametoindex("utun78") != 0 { throw NetworkFailure.message("检测到其他 VPN/TUN 正在接管网络。请先停止它，再开始连接。") }
+-            let path = try writeConfig(config, name: "active.json")
+-            try spawnCore(path); active = config
++            let candidate = try checkCandidate(config, owner: owner)
++            func checkRoute() throws {
++                if routeInterface().hasPrefix("utun") || if_nametoindex("utun78") != 0 { throw NetworkFailure.message("检测到其他 VPN/TUN 正在接管网络。请先停止它，再开始连接。") }
++            }
++            try checkRoute()
++            if let ready = standby.activate(owner: owner, assets: coreAssets, cold: cold, load: {
++                _ = try api("/configs?force=true", body: ["path": candidate.path], timeout: 2)
++            }) {
++                child = ready
++                mode = "warm"
++            } else {
++                try checkRoute()
++                child = try spawnCore(candidate)
++                mode = "cold"
++            }
++            loadedFirst = CoreRelays.selected(config)
++            active = config
+             do { try waitReady() } catch { try? stop(); throw error }
+         }
+         lastError = ""
+-    }
+-    func spawnCore(_ path: URL) throws {
++        return mode
++    }
++    func spawnCore(_ path: URL) throws -> pid_t {
+         var actions: posix_spawn_file_actions_t?; posix_spawn_file_actions_init(&actions)
+         defer { posix_spawn_file_actions_destroy(&actions) }
+@@ -298,31 +367,69 @@
+         } }
+         guard code == 0 else { throw NetworkFailure.message("无法启动内置内核。") }
+-        child = pid
+-        guard getpgid(child) == getpgrp() else { try? stop(); throw NetworkFailure.message("内核进程组不匹配，已停止以保证退出清理。") }
++        guard getpgid(pid) == getpgrp() else { Self.stopCore(pid); throw NetworkFailure.message("内核进程组不匹配，已停止以保证退出清理。") }
++        return pid
++    }
++    // Check the active group here, without sending the whole proxy list over XPC.
++    static func matchesSelection(_ active: [String: Any], _ nodes: [String: Any]) -> Bool {
++        guard let groups = active["proxy-groups"] as? [[String: Any]],
++              let rules = active["rules"] as? [String],
++              nodes["静态IP出口"] != nil || rules.last == "MATCH,静态IP机场中转" else { return false }
++        if groups.isEmpty { return true }
++        guard let expected = (groups.first?["proxies"] as? [String])?.first,
++              let group = nodes["静态IP机场中转"] as? [String: Any] else { return false }
++        return group["now"] as? String == expected
+     }
+     func waitReady() throws {
++        var interval = 0.005
+         let deadline = ProcessInfo.processInfo.systemUptime + 10
+         while ProcessInfo.processInfo.systemUptime < deadline {
+             refresh(); if child == 0 { throw NetworkFailure.message("内核启动失败，端口或 TUN 可能冲突。") }
+-            if let config = try? api("/configs", timeout: 0.5) as? [String: Any],
++            if if_nametoindex("utun78") != 0,
++               let config = try? api("/configs", timeout: 0.5) as? [String: Any],
++               config["mode"] as? String == "rule",
+                let tun = config["tun"] as? [String: Any], tun["enable"] as? Bool == true,
+-               if_nametoindex("utun78") != 0, routeInterface() == "utun78" {
++               routeInterface() == "utun78", let active,
++               let response = try? api("/proxies", timeout: 2) as? [String: Any],
++               let nodes = response["proxies"] as? [String: Any],
++               Self.matchesSelection(active, nodes) {
+                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: runtime.appendingPathComponent("controller.sock").path)
+                 return
+             }
+-            Thread.sleep(forTimeInterval: 0.1)
++            Thread.sleep(forTimeInterval: interval)
++            interval = min(0.1, interval * 1.5)
+         }
+         throw NetworkFailure.message("内核尚未就绪。")
+     }
++    static func stopCore(_ pid: pid_t) {
++        precondition(pid > 0)
++        let exited = DispatchSemaphore(value: 0)
++        let watch = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
++        watch.setEventHandler { exited.signal() }
++        watch.resume()
++        defer { watch.cancel() }
++        kill(pid, SIGTERM)
++        let deadline = DispatchTime.now() + 8
++        var state: Int32 = 0
++        while true {
++            let result = waitpid(pid, &state, WNOHANG)
++            if result == pid || (result == -1 && errno == ECHILD) { break }
++            if DispatchTime.now() >= deadline {
++                kill(pid, SIGKILL)
++                while waitpid(pid, &state, 0) == -1 && errno == EINTR {}
++                break
++            }
++            // waitpid remains authoritative, including if exit raced registration.
++            _ = exited.wait(timeout: min(deadline, .now() + .milliseconds(100)))
++        }
++    }
+     func stop() throws {
++        standby.stop()
++        loadedFirst = nil
++        cancelNodeDelays()
+         if child > 0 {
+-            let pid = child; kill(pid, SIGTERM)
+-            for _ in 0..<80 {
+-                var state: Int32 = 0
+-                if waitpid(pid, &state, WNOHANG) == pid { child = 0; break }
+-                Thread.sleep(forTimeInterval: 0.1)
+-            }
+-            if child > 0 { kill(pid, SIGKILL); var state: Int32 = 0; waitpid(pid, &state, 0); child = 0 }
+-        }
++            Self.stopCore(child)
++            child = 0
++        }
++        ownerWatch?.cancel(); ownerWatch = nil; owner = 0
+         active = nil; lastError = ""
+         restoreTimezone()
+@@ -338,21 +445,2 @@
+     return true
+ }
+-guard geteuid() == 0,
+-      ["/Library", "/Library/Application Support", networkServiceRoot, networkServiceRoot + "/geodata"].allSatisfy({ trustedRootPath($0, directory: true) }),
+-      [networkServiceRoot + "/policy.json", networkServiceRoot + "/mihomo", networkServiceRoot + "/geodata/geosite.dat", networkServiceRoot + "/geodata/Country.mmdb", "/Library/PrivilegedHelperTools/local.staticexit.network"].allSatisfy({ trustedRootPath($0, directory: false) }),
+-      let bytes = try? Data(contentsOf: URL(fileURLWithPath: networkServiceRoot + "/policy.json")),
+-      let policy = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+-      let requirement = policy["client_requirement"] as? String,
+-      let allowedUID = policy["uid"] as? Int, allowedUID > 0, allowedUID <= Int(UInt32.max) else { exit(78) }
+-umask(0o077)
+-let service = NetworkService(policy: policy, requirement: requirement)
+-let listener = NSXPCListener(machServiceName: networkServiceName)
+-listener.setConnectionCodeSigningRequirement(requirement)
+-listener.delegate = service
+-signal(SIGTERM, SIG_IGN); signal(SIGINT, SIG_IGN)
+-let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: service.queue)
+-term.setEventHandler { try? service.stop(); exit(0) }; term.resume()
+-let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: service.queue)
+-interrupt.setEventHandler { try? service.stop(); exit(0) }; interrupt.resume()
+-listener.resume()
+-RunLoop.current.run()
