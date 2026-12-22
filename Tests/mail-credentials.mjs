@@ -11,10 +11,16 @@ function fixture({failSave=false,provider}={}){
   '#dialog':{dataset:{fillOrigin:'https://accounts.google.com'}},
   '#user':{value:'unit@example.com',focus(){}},'#pass':{value:'test secret'},
   '#name':{value:'Work'},
-  '#url':provider==='custom'?{value:'https://mail.example.com'}:undefined,
-  '#mailboxSuffix':{textContent:''},
-  '.provider[aria-pressed=true]':provider&&{dataset:{id:provider}}
+  '#url':provider==='custom'?{value:'https://mail.example.com',focus(){}}:undefined,
+  '#mailboxSuffix':{textContent:''},'#loginGuide':{textContent:''}
  }
+ const submitButton={textContent:'保存'}
+ const form={
+  dataset:{provider},
+  elements:{get user(){return fields['#user']},get url(){return fields['#url']}},
+  querySelectorAll:()=>[],querySelector:()=>submitButton
+ }
+ fields['.mailboxForm']=form
  async function postMessage(msg){
   if(msg.action==='load')return new Promise(()=>{}) // skip desktop startup
   events.push(msg)
@@ -38,11 +44,11 @@ function fixture({failSave=false,provider}={}){
               {type:'mail',id:'b',url:providers.Gmail,user:'other@example.com',pass:'other'}]}
    section='mail'
    selection.mail='a'
-   render=()=>{webID=selection.mail}
+   render=()=>{webID=current()?.url?selection.mail:null}
    dismiss=()=>{}
    notify=()=>{}
    dialog=()=>{}
-   return {current,loginSummary,updateMailIdentity,saveMailbox,showMailboxSuffix,focusLocalField,submit:()=>submit(current()),
+   return {current,loginSummary,updateMailIdentity,saveMailbox,updateMailboxForm,focusLocalField,tabsFor,submit:()=>submit(current()),
            edit:()=>editor(current()),copy:key=>run('copy',{dataset:{key}})}
  })()`,ctx)
  return {model,events,fields,document:ctx.document,ctx}
@@ -73,8 +79,8 @@ test('older email logins create one passwordless mailbox per missing address, wi
  assert.equal(rows.accounts[1].mailId,created[0].id)
  assert.equal(ctx.linkedAccounts(created[0]).length,2)
  assert.equal(ctx.linkedAccounts(created[1]).length,1)
- assert.match(ctx.mailDetail(created[1]),/setMailURL/)
- assert.doesNotMatch(ctx.mailDetail(created[1]),/website-only|data-act="open"|data-act="reveal"/)
+ assert.match(ctx.mailDetail(created[1]),/未设置登录网址.*data-act="open"/s)
+ assert.doesNotMatch(ctx.mailDetail(created[1]),/website-only|data-act="reveal"/)
  assert.equal(events.length,0)
 })
 
@@ -629,7 +635,7 @@ test('adds the selected provider suffix before saving a short mailbox address',a
  ]){
   const {model,events,fields}=fixture({provider})
   fields['#user'].value=' '+account+' '
-  model.showMailboxSuffix()
+  model.updateMailboxForm(fields['.mailboxForm'])
   assert.equal(fields['#mailboxSuffix'].textContent,'@'+domain)
   await model.saveMailbox()
   assert.equal(JSON.parse(events[0].value).items[0].user,account+'@'+domain)
@@ -689,9 +695,9 @@ test('suffix follows the provider and hides while typing an explicit address',()
   ['QQ 邮箱','1','@qq.com'],['QQ 邮箱','12345','@qq.com'],
   ['Microsoft 365','demo',''],['custom','demo','']
  ]){
-  fields['.provider[aria-pressed=true]'].dataset.id=provider
+  fields['.mailboxForm'].dataset.provider=provider
   fields['#user'].value=user
-  model.showMailboxSuffix()
+  model.updateMailboxForm(fields['.mailboxForm'])
   assert.equal(fields['#mailboxSuffix'].textContent,suffix)
   assert.equal(fields['#user'].value,user)
  }
@@ -709,13 +715,57 @@ test('accepts explicit domains and requires a full address where a suffix cannot
   const {model,events,fields}=fixture({provider})
   fields['#user'].value=account
   if(account.includes('@')){
-   model.showMailboxSuffix()
+   model.updateMailboxForm(fields['.mailboxForm'])
    assert.equal(fields['#mailboxSuffix'].textContent,'')
   }
   await model.saveMailbox()
   if(expected)assert.equal(JSON.parse(events[0].value).items[0].user,expected)
   else assert.equal(events.length,0,provider+' '+account)
  }
+})
+
+test('a complete address infers only known login domains and respects a manual provider',async()=>{
+ for(const [provider,user,url] of [
+  [undefined,'unit@GMAIL.com','https://mail.google.com/'],
+  [undefined,'unit@googlemail.com','https://mail.google.com/'],
+  [undefined,'unit@hotmail.com','https://outlook.live.com/mail/'],
+  [undefined,'unit@me.com','https://www.icloud.com/mail/'],
+  [undefined,'123456@qq.com','https://mail.qq.com/'],
+  [undefined,'unit@gmail.com.example.test',''],
+  ['Microsoft 365','unit@gmail.com','https://outlook.office.com/mail/']
+ ]){
+  const {model,events,fields}=fixture({provider})
+  fields['#user'].value=user
+  await model.saveMailbox()
+  assert.deepEqual(events.map(msg=>msg.action),['save'])
+  const [saved]=JSON.parse(events[0].value).items
+  assert.equal(saved.user,user)
+  assert.equal(saved.url,url)
+  assert.equal(saved.pass,'test secret')
+  assert.equal(model.tabsFor(saved.id).length,url?1:0)
+  assert.equal(model.loginSummary()?.id,url?saved.id:undefined)
+ }
+})
+
+test('a blank custom login URL saves the mailbox once without opening a tab, while an invalid URL blocks saving',async()=>{
+ const {model,events,fields,ctx}=fixture({provider:'custom'})
+ fields['#user'].value='unit@gmail.com'
+ fields['#url'].value='file:///local'
+ await model.saveMailbox()
+ assert.deepEqual(events,[])
+ fields['#url'].value='   '
+ await model.saveMailbox()
+ assert.deepEqual(events.map(msg=>msg.action),['save'])
+ const [saved]=JSON.parse(events[0].value).items
+ assert.equal(saved.url,'')
+ assert.equal(saved.pass,'test secret')
+ assert.equal(model.tabsFor(saved.id).length,0)
+ const prompts=[]
+ ctx.confirmDuplicate=async(...args)=>{prompts.push(args);return false}
+ await model.saveMailbox()
+ assert.equal(events.length,1)
+ assert.deepEqual(prompts,[['mail','gmail.com','unit@gmail.com']])
+ assert.equal(model.current().id,saved.id)
 })
 
 test('custom mailboxes save an HTTP login URL on a single-label host',async()=>{

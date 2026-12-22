@@ -1124,11 +1124,16 @@ extension App {
             }
             print("PASS: dashboard counts, project links, status previews, shortcuts and navigation")
             return false
-        case "duplicate-add":
+        case "mailbox-add", "duplicate-add":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
-            try await runUI("const stage='duplicate-add'\n" + code)
-            print("PASS: duplicate mailbox and account cancellation preserves the form; continuing saves a separate record")
+            let stage = ProcessInfo.processInfo.environment["NOOK_PHASE"]!
+            try await runUI("const stage='\(stage)'\n" + code)
+            if stage == "mailbox-add" {
+                print("PASS: provider matching, saving without a login URL, and adding the URL later")
+            } else {
+                print("PASS: duplicate mailbox and account cancellation preserves the form; continuing saves a separate record")
+            }
             return false
         case "account":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!

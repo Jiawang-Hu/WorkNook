@@ -5,7 +5,11 @@ const nav=name=>click('[data-id="'+name+'"]')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const wait=async()=>{await pause(100);for(let i=0;i<30&&busy;i++)await pause(50)}
 const provider=async name=>{click('.provider[data-id="'+name+'"]');await wait()}
-const submitForm=async()=>{click('button[type=submit]');await wait()}
+const submitForm=async()=>{
+ $('.mailboxForm #user')?.dispatchEvent(new Event('input',{bubbles:true}))
+ click('button[type=submit]')
+ await wait()
+}
 const checkTodoFiles=async task=>{
  assert(section==='todo'&&current().id===task.id&&!$('.materials,.addMaterials'),'todo only shows shortcuts to files')
  const project=todoProject(current().projectKey)
@@ -134,6 +138,50 @@ if(stage==='dashboard-links'){
 // WebKit may pause transitions while the test window is offscreen.
 if(stage.startsWith('dashboard')){
  for(const animation of $('.dashboard').getAnimations({subtree:true}))animation.finish()
+}
+if(stage==='mailbox-add'){
+ const enter=(id,value)=>{
+  const field=$('#'+id)
+  field.value=value
+  field.dispatchEvent(new Event('input',{bubbles:true}))
+ }
+ const selected=()=>$('.provider[aria-pressed=true]')?.dataset.id
+ const submit=()=>$('.mailboxForm [type=submit]')
+ assert($('#first')&&submit().disabled&&submit().textContent==='保存','empty mailbox starts with Save')
+ $('#user').focus()
+ $('#pass').value='mail-fixture'
+ enter('user','fixture@GMAIL.com')
+ assert(selected()==='Gmail'&&submit().textContent==='保存并打开登录页','typed address selects Gmail')
+ assert(document.activeElement===$('#user')&&$('#pass').value==='mail-fixture','inference leaves focus and password alone')
+ enter('user','fixture@hotmail.com')
+ assert(selected()==='Outlook','inference follows a corrected address')
+ enter('user','fixture@unknown.example')
+ assert(!selected()&&!submit().disabled&&submit().textContent==='保存','unknown domain can be saved without a provider')
+ await submitForm()
+ const saved=current()
+ assert(saved.user==='fixture@unknown.example'&&saved.url===''&&!webID&&!tabsFor(saved.id).length&&$('.mailDetail'),
+  'save-only opens details without a browser tab')
+ assert(JSON.parse(await native('load')).items[0].pass==='mail-fixture','save-only persists the mailbox password')
+ act('open')
+ assert($('#toast').textContent.includes('请先添加邮箱登录网址')&&document.activeElement===$('#url')&&!webID,
+  'opening without a URL shows the reminder and focuses the URL field')
+ $('#url').value='mail.unknown.example'
+ await submitForm()
+ assert(current().id===saved.id&&current().pass===saved.pass&&current().url==='https://mail.unknown.example/'&&!webID&&!$('#toast.show'),
+  'adding the first URL keeps the mailbox ID and password')
+ act('new')
+ await provider('custom')
+ enter('user','custom@gmail.com')
+ enter('url','mail.custom.example')
+ assert(selected()==='custom'&&submit().textContent==='保存并打开登录页','manual custom provider overrides inference')
+ enter('url','')
+ assert(submit().textContent==='保存'&&!submit().disabled,'clearing the optional URL switches to Save')
+ await submitForm()
+ assert(current().url===''&&!webID&&!tabsFor(current().id).length,'custom mailbox also saves without a URL')
+ act('new')
+ enter('user','fixture@gmail.com')
+ await submitForm()
+ assert(current().url===providers.Gmail&&webID===current().id&&lastTab(current().id)?.primary,'auto-matched Gmail opens in its home tab')
 }
 if(stage==='duplicate-add'){
  const origin=new URL(originURL).origin
@@ -1137,7 +1185,7 @@ if(stage==='start'){
 }
 if(stage==='compact'){
  await provider('custom')
- assert($('#url').required&&$('#user').required&&!$('#pass').required,'custom account form')
+ assert(!$('#url').required&&$('#user').required&&!$('#pass').required,'custom account form has an optional URL')
  $('#user').value='demo@example.com'
  $('#url').value='file:///local'
  await submitForm()
@@ -1358,15 +1406,17 @@ if(stage==='account-mail-edit'){
  assert($('[data-act=openAccountMail]').textContent.trim()==='打开邮箱','unconfigured mailbox uses the same shortcut label')
  act('openAccountMail')
  await wait()
- assert(current().id===id&&!webID&&$('.mailDetail')&&!$('[data-act=reveal]'),'unconfigured mailbox opens details without browser or password')
- act('setMailURL')
+ assert(current().id===id&&!webID&&$('.mailDetail')&&!$('[data-act=reveal]')&&
+  $('#toast').textContent.includes('请先添加邮箱登录网址'),'unconfigured mailbox opens details and reminds the user to add a URL')
+ act('open')
  assert(document.activeElement===$('#url')&&!$('#pass').value&&!$('[data-act=confirmMailReset]'),'first setup needs no reset')
  $('#url').value='https://mail.example.test/'
  $('#name').value='工作邮箱'
  $('#pass').value='mail-only'
  await submitForm()
  const mail=current()
- assert(mail.id===id&&!webID&&mail.pass==='mail-only'&&linkedAccounts(mail).length===1,'configuring the mailbox preserves its ID and link')
+ assert(mail.id===id&&!webID&&!$('#toast.show')&&mail.pass==='mail-only'&&linkedAccounts(mail).length===1,
+  'configuring the mailbox clears the reminder and preserves its ID and link')
  act('mailAccount')
  await wait()
  const home={...mail,id:uuid(),name:'个人邮箱',user:'home@example.test',pass:'other-mail'}

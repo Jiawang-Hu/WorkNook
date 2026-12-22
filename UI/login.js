@@ -19,8 +19,7 @@ function mailDetail(r){
   ${mailAccountsField(r)}
   <div class="actions">
    <button class="outline" data-act="edit">${icon('edit',16)}编辑邮箱</button>
-   ${r.url?`<button class="primary" data-act="open">打开邮箱${icon('arrow',17)}</button>`:
-    `<button class="primary" data-act="setMailURL">设置登录网址${icon('arrow',17)}</button>`}
+   <button class="primary" data-act="open">打开邮箱${icon('arrow',17)}</button>
   </div>
  </div>`
 }
