@@ -12,13 +12,18 @@ async function mountMemo(){
   try{
    // Avoid transitioning initially unstyled controls from system button colors.
    const template=$('#memoTemplate').content.cloneNode(true)
-   const link=template.querySelector('link')
-   const styles=new Promise((resolve,reject)=>{
+   const links=[template.querySelector('link')]
+   if(!window.worknookDesktop){
+    const mac=links[0].cloneNode()
+    mac.href='memo-mac.css'
+    links.push(mac)
+   }
+   const styles=links.map(link=>new Promise((resolve,reject)=>{
     link.onload=resolve
     link.onerror=()=>reject(Error('无法加载备忘录样式。'))
-    root.prepend(link)
-   })
-   const [saved]=await Promise.all([native('memoLoad'),styles])
+   }))
+   root.prepend(...links)
+   const [saved]=await Promise.all([native('memoLoad'),...styles])
    const data=saved?JSON.parse(saved):null
    root.querySelector('.center').replaceWith(template)
    memoWorkspace=buildMemo(root,data)
@@ -908,7 +913,8 @@ function buildMemo(root,data){
  const recordButton=(label='记录')=>'<button id="record" title="'+label+'（'+modifier+'Enter）" aria-label="'+label+'" aria-keyshortcuts="Meta+Enter Control+Enter">'+label+' <span>'+modifier+'</span>'+glyph('corner-down-left',14)+'</button>'
  function dailyMarkup(){
   const isToday=day===today
-  return '<div class="dayPage"><div class="cover"></div><div class="dayColumn"><div class="dayHead"><h1>'+(isToday?'今日速记':'每日速记')+'</h1><div class="dayPicker"><button id="dayPick" aria-label="选择日期">'+dateLabel(day)+'<span>'+weekdays(day)+'</span>'+glyph('down',15)+'</button><span class="fine"></span>'+btn('yesterday','left','前一天')+btn('tomorrow','right','后一天')+(isToday?'':'<button id="today">今天</button>')+'</div></div>'+
+  const dateIcon=window.worknookDesktop?'':glyph('calendar-days',17)
+  return '<div class="dayPage"><div class="cover"></div><div class="dayColumn"><div class="dayHead"><h1>'+(isToday?'今日速记':'每日速记')+'</h1><div class="dayPicker"><button id="dayPick" aria-label="选择日期">'+dateIcon+dateLabel(day)+'<span>'+weekdays(day)+'</span>'+glyph('down',15)+'</button><span class="fine"></span>'+btn('yesterday','left','前一天')+btn('tomorrow','right','后一天')+(isToday?'':'<button id="today">今天</button>')+'</div></div>'+
   '<div id="composer"><div class="quickHead"><input id="quickTitle" type="text" placeholder="标题（选填）" aria-label="速记标题（选填）" autocomplete="off"><button id="expand" title="打开完整编辑页">'+glyph('maximize-2',16)+'展开编写</button></div>'+
   '<div id="quickBody"></div><div id="draftTags"></div><div class="composerFoot">'+pill(true)+'<button id="addTag" title="插入标签" aria-label="插入标签">'+glyph('hash',20)+'</button><span class="fine"></span><button id="pickBook" title="选择类别"></button><span class="spacer"></span><small id="draftMark"></small>'+recordButton()+'</div></div>'+
   '<section id="feed"></section></div></div>'

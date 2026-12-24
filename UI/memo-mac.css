@@ -1,0 +1,189 @@
+/* Use the workspace palette inside the memo shadow tree. */
+:host {
+ --accent:inherit;
+ --navy:inherit;
+ --line:inherit;
+ --hover:inherit;
+ --blue:inherit;
+ letter-spacing:normal;
+}
+
+/* Navigation */
+#root .library {
+ --accent:inherit;
+ background:var(--library-background);
+ box-shadow:var(--library-shadow);
+}
+.navtitle h2 {font-size:clamp(20px,1.58vw,26px);color:var(--ink)}
+#collapse,#showSide,#addBook,#manageBooks {color:var(--sub)}
+.lookup {
+ background:var(--search-background);
+ box-shadow:0 2px 10px #4357a912,inset 0 0 0 1px #6474b00c;
+ border-radius:99px;
+ color:#586796;
+ font-size:.96em;
+ padding-inline:1em;
+}
+.lookup:focus-within {box-shadow:inset 0 0 0 1.5px #7981ff,0 0 0 3px #7e8aff18}
+.lookup input::placeholder,.lookup kbd {color:#626f91}
+.destination,#bin {
+ color:#2d3b60;
+ border-radius:clamp(12px,1.1vw,18px);
+ gap:.8em;
+ font-weight:520;
+}
+.destination>.icon {color:#556898}
+.destination:hover:not(:disabled),#bin:hover {background:var(--hover);color:var(--navy)}
+.destination[aria-pressed=true],.destination[aria-pressed=true]:hover:not(:disabled) {
+ color:#242c92;
+ background:var(--item-selection);
+ font-weight:620;
+}
+.destination[aria-pressed=true]>.icon {color:var(--accent)}
+.bookTitle {border-color:var(--line);color:var(--sub)}
+#foldBooks {font-size:.94em;font-weight:590}
+#root .bookIcon svg {fill-opacity:.13}
+#root #shelves .destination {font-size:1em}
+#bin {position:relative;color:var(--sub)}
+#bin::before {content:"";position:absolute;inset:-.7em .5em auto;height:1px;background:var(--line)}
+
+/* Daily heading and date navigator */
+#root main:has(>.dayPage) {background:var(--workspace-background)}
+.dayPage>.cover {display:none}
+.dayColumn {
+ --inset-x:clamp(19px,1.7vw,28px);
+ --panel-radius:clamp(17px,1.55vw,24px);
+ --panel-shadow:0 9px 28px #274c9912,0 2px 6px #233c8610;
+}
+.dayHead {
+ position:relative;
+ padding-inline:0;
+ gap:12px;
+}
+.dayHead::after {
+ content:"";
+ position:absolute;
+ inset:12% 0 6% auto;
+ width:min(27%,185px);
+ background:url(memo-notebook.png) center right/contain no-repeat;
+ pointer-events:none;
+}
+.dayHead h1,.archiveTitle h1 {color:var(--ink);letter-spacing:-.02em;font-weight:670}
+.dayPicker {
+ gap:2px;
+ padding:3px;
+ background:#ffffffb8;
+ border:1px solid #ffffffd9;
+ box-shadow:0 2px 8px #3257a10a;
+ border-radius:99px;
+ font-size:clamp(13px,1.02vw,15px);
+ color:#314572;
+ white-space:nowrap;
+}
+.dayPicker #dayPick {gap:.55em;padding:0 .65em;border-radius:99px}
+#dayPick .lucide-calendar-days {color:var(--accent)}
+.dayPicker .fine {background:#cfd8ef;margin-inline:3px}
+.dayPicker .ib {width:2em;height:2em;background:transparent;border-radius:50%}
+.dayPicker #today {color:var(--accent);background:var(--hover);border-radius:99px}
+.dayPicker button:hover:not(:disabled) {background:white;color:var(--accent)}
+
+/* The paper and the record list share edges, with the backdrop visible between them. */
+#root #composer,#root #feed {
+ border:1px solid #ffffffeb;
+ border-radius:var(--panel-radius);
+ background:white;
+ box-shadow:var(--panel-shadow);
+ padding-inline:var(--inset-x);
+}
+#root #composer {padding-bottom:0}
+#root #composer:focus-within {
+ border-color:#b4bfff;
+ box-shadow:var(--panel-shadow),0 0 0 3px #7484ff12;
+}
+#quickTitle::placeholder {color:#5c6b8d}
+#thought:empty:before,#thought[data-blank-line]:before {color:#6b7792}
+#root #expand {
+ background:#eff1ff;
+ color:#343adb;
+ border-radius:99px;
+ font-weight:540;
+}
+.composerFoot {
+ margin:10px calc(0px - var(--inset-x)) 0;
+ padding:10px calc(var(--inset-x) - 5px);
+ border-top:1px solid #e7ebfa;
+ border-radius:0 0 var(--panel-radius) var(--panel-radius);
+ background:linear-gradient(110deg,#fafbff,#f5f7ff);
+}
+.formatBar button,#root #addTag,#pickBook {color:#3c4e78}
+.formatBar button:hover,.formatBar button[aria-expanded=true],#root #addTag:hover,#pickBook:hover {
+ background:var(--hover);
+ color:var(--accent);
+}
+#root #record,#root .archiveTitle #new {border-radius:99px;padding-inline:1.25em}
+#root #record:enabled,.archiveTitle #new {
+ background:var(--blue);
+ box-shadow:inset 0 1px 1px #ffffff5c,0 4px 10px #3939f52b;
+}
+#root #record:disabled {background:#dfe5ff;color:#4a5992;box-shadow:none}
+#record:disabled :is(span,.icon) {color:inherit}
+
+/* Record reading surface */
+#root main:has(>.archive),.archiveHead {
+ background:#fdfcff;
+}
+#root #feed {
+ margin-top:clamp(16px,2.3vh,24px);
+ padding-block:0;
+}
+.feedTitle {
+ min-height:clamp(58px,7.9vh,70px);
+ border-bottom:1px solid var(--line);
+ margin-bottom:1em;
+ padding:0;
+}
+.feedTitle h2 {font-size:clamp(17px,2.3cqw,20px);letter-spacing:-.015em;font-weight:650}
+.feedTitle #showAll {font-weight:530;color:#343ad4}
+.feedTitle #showAll:hover {color:#2429a8}
+.viewStyle,.filters #unit {background:#ebeffd}
+#root .viewStyle button {color:#495a80}
+#root .viewStyle [aria-pressed=true] {color:#333ade}
+.momentBar {font-size:clamp(13px,.98vw,15px)}
+.momentBar .lineTime {font-weight:550;color:#435883}
+.momentBar .lineBook {
+ height:24px;
+ padding-inline:8px;
+ border-radius:7px;
+ background:color-mix(in srgb,var(--entry-color) 9%,white);
+ color:#354662;
+}
+.momentBar .lineBook:hover {background:color-mix(in srgb,var(--entry-color) 16%,white)}
+.momentBar .fine {visibility:hidden;margin:0 2px}
+.momentBar button:is([data-act=pin],[data-act=trash],[data-act=export]):not(:hover,.pinned) {color:#637599}
+.moment .noteTitle {color:var(--ink)}
+.moment .snippet:not(.noteLead) {color:#3d4d6d}
+.moment .notePreview {color:#223258}
+.moment+.moment::before {background:#e6ebf7}
+#feed .moment:last-child {padding-bottom:1.35em}
+#feed .emptyDay {padding:clamp(26px,5.8vh,70px) 1em;gap:.8em;color:var(--sub)}
+#feed .emptyDay>.icon {color:#5666d8;width:40px;height:40px;stroke-width:1.5}
+#begin {font-weight:540}
+
+@container (max-width:620px) {
+ .dayColumn {--inset-x:15px}
+ .dayHead::after {width:22%}
+ .composerFoot {padding-block:8px}
+ .momentBar .lineBook {padding-inline:5px}
+}
+@container (max-width:540px) {
+ .dayHead::after {display:none}
+ #root #record {padding-inline:12px}
+ .feedTitle .viewStyle {margin-right:.55em}
+ .feedTitle #showAll {padding-left:0}
+}
+@media (max-height:665px) {
+ .feedTitle {min-height:50px;margin-bottom:8px}
+ #feed .moment {padding-bottom:2em}
+ #feed .moment+.moment::before {top:-.95em}
+ #feed .moment:last-child {padding-bottom:1em}
+}
