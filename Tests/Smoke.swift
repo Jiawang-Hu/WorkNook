@@ -1326,7 +1326,9 @@ extension App {
             try await runUI("""
                 await run('settings')
                 await run('recognitionSettings')
-                if(!$('#recognitionStats strong'))throw Error('Missing settings')
+                const form=$('#dialog.recognitionDialog')
+                if(!form||form.querySelector('[type=submit]').disabled||!form.querySelector('#documentModels')||!form.querySelector('#imageModels'))throw Error('Missing recognition settings')
+                if(form.textContent.includes('识别统计'))throw Error('Unexpected recognition statistics')
                 """)
             try await Task.sleep(for:.milliseconds(450))
             try await workspaceSnapshot("memo-cloud-settings")

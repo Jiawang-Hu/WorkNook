@@ -346,10 +346,6 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .recognitionService small{grid-column:1/-1;color:var(--sub)}
 .recognitionService small:not(:empty){margin-top:5px}
 .recognitionDialog .outline{min-height:38px}
-#recognitionStats{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:15px 0;text-align:center;color:var(--sub);font-size:13px}
-#recognitionStats strong{display:block;font-size:21px;color:var(--ink);font-variant-numeric:tabular-nums}
-#recognitionStats div+div{border-left:1px solid #dce0f2}
-#recognitionStats div:last-child strong{color:var(--accent)}
 .recognitionDialog{display:flex;flex-direction:column;overflow:hidden}
 .recognitionDialog h2,.recognitionDialog .foot{flex:none}
 .recognitionDialog .foot{margin-top:16px}

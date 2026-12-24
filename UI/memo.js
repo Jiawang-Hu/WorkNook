@@ -1858,13 +1858,13 @@ function buildMemo(root,data){
  }
  const vectors=memoPhotoSearch((op,data)=>native('memoCloud',op,data),refreshResults)
  vectors.saved(memoPhotoSources(notes.flatMap(imgs)))
- const fileSearch=memoDocuments((op,data)=>native('memoCloud',op,data),refreshResults,()=>paintRecognitionStats(recognition.counts()))
+ const fileSearch=memoDocuments((op,data)=>native('memoCloud',op,data),refreshResults)
  const recognition=memoRecognitionQueue({
   documentKey:present=>fileSearch.keys(present),documentCounts:()=>fileSearch.counts(),
   vectorKeys:present=>vectors.keys(present),
   items:()=>notes.flatMap(imgs).filter(item=>committed.has(fileKey(item))),
   request:(op,params)=>native('memoCloud',op,params),
-  persist:()=>changed(),stats:paintRecognitionStats,
+  persist:()=>changed(),
   refresh(item){
    if($('#sheet').open&&$('#resultContent'))updateRecognitionResult?.()
    if(item)refreshResults()
