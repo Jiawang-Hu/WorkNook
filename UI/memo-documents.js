@@ -137,7 +137,7 @@ if(typeof module!=='undefined')module.exports={memoSearchQuery}
 // Existing and newly committed files use the same persistent index states.
 // The hosts also check that the ID belongs to a currently committed note.
 const memoSupportedDocument=name=>/\.(pdf|docx|pptx|xlsx|txt|md|markdown|csv|tsv|log|json|xml|yaml|yml|ini|sql)$/i.test(name)
-function memoDocuments(request,refresh,stats){
+function memoDocuments(request,refresh){
  let files=new Map(),states=new Map(),epoch=0,active=false,loading=false,paddle=false
  let timer,keyVersion=0,retryAt=0,failures=0,activeId,ocrBusy=false
  const deferred=new Map()
@@ -189,7 +189,7 @@ function memoDocuments(request,refresh,stats){
   states=new Map()
   invalidate()
   const version=++epoch
-  if(!files.size){loading=false;stats();refresh();return}
+  if(!files.size){loading=false;refresh();return}
   loading=true
   async function load(){
    if(version!==epoch)return
@@ -198,7 +198,7 @@ function memoDocuments(request,refresh,stats){
     if(version!==epoch)return
     for(const id of files.keys())states.set(id,savedStates?.[id]||'queued')
     loading=false
-    wake();stats();refresh()
+    wake();refresh()
    }catch{setTimeout(load,30000)}
   }
   await load()
@@ -226,7 +226,7 @@ function memoDocuments(request,refresh,stats){
  async function run(file,ocr){
   const key=keyVersion
   active=true;activeId=file;ocrBusy=ocr
-  stats();refresh()
+  refresh()
   try{
    const result=await request(ocr?'fileOCR':'filePrepare',{file})
    if(!files.has(file))return
@@ -251,7 +251,6 @@ function memoDocuments(request,refresh,stats){
    if(files.has(file)&&(!ocr||key===keyVersion))deferred.set(file,Date.now()+60000)
   }finally{
    active=false;activeId=null;ocrBusy=false
-   stats()
    if(!loading)refresh()
    timer=setTimeout(wake,0)
   }

@@ -66,7 +66,7 @@ function memoNeeded(item){
  return route.filter(s=>!r?.[s]||r?.repeat?.[s])
 }
 
-function memoRecognitionQueue({items:allItems,request,persist,refresh,stats,vectorKeys,documentKey,documentCounts}){
+function memoRecognitionQueue({items:allItems,request,persist,refresh,vectorKeys,documentKey,documentCounts}){
  const items=()=>allItems().filter(item=>item.kind!=='file')
  const services=Object.keys(memoServices)
  const active={},paused={},failures={},generation={glm:0,paddle:0}
@@ -89,7 +89,6 @@ function memoRecognitionQueue({items:allItems,request,persist,refresh,stats,vect
   }
   return result
  }
- function report(){stats(counts());refresh()}
  function wake(){
   clearTimeout(timer)
   let next=Infinity
@@ -118,7 +117,7 @@ function memoRecognitionQueue({items:allItems,request,persist,refresh,stats,vect
    if(pictures.length)schedule('paddle','paddle',polling?[polling]:pictures)
   }
   if(next<Infinity)timer=setTimeout(wake,Math.max(50,next-now))
-  report()
+  refresh()
  }
  function retry(r,s,kind){
   r.retry??={}
@@ -257,12 +256,6 @@ function memoRecognitionQueue({items:allItems,request,persist,refresh,stats,vect
  }
 }
 
-function paintRecognitionStats(counts){
- const el=$('#recognitionStats')
- if(!el)return
- const labels={photos:'已识别图片',files:'已处理文件',running:'识别中',waiting:'等待识别'}
- el.innerHTML=Object.entries(labels).map(([key,label])=>'<div><strong>'+counts[key]+'</strong><span>'+label+'</span></div>').join('')
-}
 async function recognitionSettings(){
  const tokenName=model=>model==='paddle'?'Access Token':'API Key'
  const provider={paddle:'PaddleOCR',siliconflow:'硅基流动',glm:'智谱'}
@@ -294,18 +287,19 @@ async function recognitionSettings(){
      ${row('siliconflow')}${row('glm')}
     </section>
    </div>
-  </section>
-  <section class="settingsGroup"><h3 class="settingsGroupTitle">识别统计</h3><div id="recognitionStats" class="settingsPanel">正在读取…</div></section></div>`,
+  </section></div>`,
   'close','保存','<button type="button" class="cancel" data-act="settings">返回设置</button>','settingsDialog recognitionDialog')
  const form=$('#dialog'),save=form.querySelector('[type=submit]')
  save.disabled=true
  await mountMemo()
  if(!form.isConnected)return
  const queue=memoWorkspace?.recognition
- if(!queue){$('#recognitionStats').textContent='无法读取备忘录，请重新打开。';return}
+ if(!queue){
+  form.querySelector('.recognitionBody').innerHTML='<p role="alert">无法读取备忘录，请重新打开。</p>'
+  return
+ }
  const status=await queue.status()
  if(!form.isConnected)return
- paintRecognitionStats(queue.counts())
  save.disabled=false
 
  const edits={},rows=new Map()

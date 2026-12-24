@@ -28,7 +28,7 @@ function fixture(items,enabled,respond){
    calls.push(data)
    return respond(data,op)
   },
-  stats(){},refresh(){},persist(){saved=JSON.stringify(items)}
+  refresh(){},persist(){saved=JSON.stringify(items)}
  })
  return {ctx,calls,queue,items,restore:()=>JSON.parse(saved),async advance(ms){
   now+=ms
@@ -393,7 +393,7 @@ test('file queue indexes local work while scans wait and retries only after back
   calls.push([op,data.file])
   if(op==='filePrepare')return {state:'ready'}
   if(op==='fileOCR')return ++attempts===1?{error:'quota',state:'ocr'}:{state:'ready',updated:true}
- },()=>{},()=>{})
+ },()=>{})
  await queue.saved(['a','b'].map(file=>({file,name:file+'.pdf'})))
  await advance(1000)
  assert.deepEqual(calls,[['filePrepare','B']])
@@ -415,7 +415,7 @@ test('new document searches discard stale asynchronous results, including after 
  const queue=ctx.memoDocuments(async(op,data)=>{
   if(op==='fileList')return {A:'ready'}
   return new Promise(resolve=>pending.push(()=>resolve({hits:[{file:'A',part:'1',term:data.terms[0]}]})))
- },()=>{},()=>{})
+ },()=>{})
  await queue.saved([item])
  queue.find('保险')
  await advance(100)
@@ -441,7 +441,7 @@ test('a broken scan cannot prevent a later file from being recognized',async()=>
   if(op==='fileList')return {A:'ocr',B:'ocr'}
   attempts.push(data.file)
   return data.file==='A'?{state:'ocr',error:'expired'}:{state:'ready',updated:true}
- },()=>{},()=>{})
+ },()=>{})
  queue.keys(true)
  await queue.saved(['a','b'].map(file=>({file,name:file+'.pdf'})))
  await advance(1)

@@ -28,6 +28,12 @@ function bridge(){
 }
 async function check(){
  const expect=(ok,message)=>{if(!ok)throw Error(message)}
+ await run('settings')
+ await run('recognitionSettings')
+ const form=$('#dialog.recognitionDialog')
+ expect(form?.querySelector('#documentModels')&&form.querySelector('#imageModels'),'recognition services')
+ expect(!form.textContent.includes('识别统计')&&form.querySelector('[type=submit]:enabled'),'recognition settings ready without statistics')
+ await run('close')
  await run('note')
  const shadow=$('#memoHost').shadowRoot,q=s=>shadow.querySelector(s)
  expect(q('.lookup kbd')?.textContent==='Ctrl+F','search shortcut')
