@@ -14,6 +14,7 @@ import (
 )
 
 var publicRouteTargets = [...]netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("208.67.222.222")}
+var tunnelV6 = netip.MustParsePrefix("fd3e:2a7c:8b12::/126")
 
 func bestWindowsInterface(target netip.Addr) (int, error) {
 	var index uint32
@@ -64,7 +65,7 @@ func readWindowsAdapters(skip uint32) (map[int]networkAdapter, error) {
 			}
 			for addr := a.FirstUnicastAddress; addr != nil; addr = addr.Next {
 				ip, ok := netip.AddrFromSlice(addr.Address.IP())
-				if ok && (tunNetwork.Contains(ip.Unmap()) || ip == netip.MustParseAddr("fd3e:2a7c:8b12::1")) {
+				if ok && (tunNetwork.Contains(ip.Unmap()) || tunnelV6.Contains(ip)) {
 					adapter.tun = true
 					break
 				}
@@ -121,29 +122,16 @@ func checkedRoutes(retired uint64) ([]defaultRoute, error) {
 	return routes, nil
 }
 
-// The down Wintun adapter may advertise these three Windows defaults.
-func placeholderDNS(addresses []string) bool {
-	for _, dns := range addresses {
-		if dns != "fec0:0:0:ffff::1" && dns != "fec0:0:0:ffff::2" && dns != "fec0:0:0:ffff::3" {
-			return false
-		}
-	}
-	return true
-}
-
 func networkSnapshot(adapters map[int]networkAdapter, routes []defaultRoute) string {
 	// Enumeration order may vary. DNS priority within each adapter matters.
 	lines := []string{"windows"}
 	for index, a := range adapters {
-		if !a.up && !a.tun && strings.HasPrefix(a.name, "WorkNook-") && placeholderDNS(a.dns) {
-			continue
-		}
-		if len(a.dns) > 0 {
+		if len(a.dns) > 0 && (a.up || !strings.HasPrefix(a.name, "WorkNook-") || hasResolver(a.dns)) {
 			lines = append(lines, fmt.Sprintf("dns %d %s", index, strings.Join(a.dns, ",")))
 		}
 	}
 	for _, route := range routes {
-		lines = append(lines, fmt.Sprintf("route %d %s", route.index, route.hop))
+		lines = append(lines, fmt.Sprintf("route %d %s %d", route.index, route.hop, route.metric))
 	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
@@ -172,9 +160,7 @@ func afterTunnel(ctx context.Context, device string) (string, bool) {
 				continue
 			}
 			retired = a.luid
-			if !placeholderDNS(a.dns) {
-				return true
-			}
+			break
 		}
 		routes, err := checkedRoutes(retired)
 		if err != nil || ctx.Err() != nil {
@@ -215,11 +201,22 @@ func tunnelIndex(adapters map[int]networkAdapter, device string) int {
 	return 0
 }
 
-// A parked adapter can still be enumerated. Its link must be down and
-// the assigned tunnel address must be gone before disconnect completes.
+// Windows lists these placeholder addresses on unconfigured interfaces.
+func hasResolver(servers []string) bool {
+	for _, server := range servers {
+		switch server {
+		case "fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3":
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// A parked adapter must be down with no tunnel address or assigned DNS.
 func windowsTunnelBusy(adapters map[int]networkAdapter, device string) bool {
 	for _, a := range adapters {
-		if a.name == device && (a.tun || a.up) {
+		if a.name == device && (a.tun || a.up || hasResolver(a.dns)) {
 			return true
 		}
 	}

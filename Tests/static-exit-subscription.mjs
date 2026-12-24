@@ -47,6 +47,17 @@ function selectionFixture(running=true){
  return {ctx,db,switchSubscription:()=>ctx.staticExitAction('selectSubscription',{dataset:{id:'replacement'}})}
 }
 
+test('a previously saved automatic chain setting falls back to the saved relay',async()=>{
+ const {ctx,db}=selectionFixture(false)
+ db.staticExit.connection.autoChain={subscription:'original',exit:'static'}
+ const draft=vm.runInContext('exitDefaultDraft()',ctx)
+ const route=vm.runInContext('exitRoute(exitDefaultDraft(),exitLibrary())',ctx)
+ assert.equal(draft.relay,'当前节点')
+ assert.equal(route.relay,'当前节点')
+ assert.equal('autoChain' in draft,false)
+ assert.equal('autoChain' in route,false)
+})
+
 test('subscription switches reuse a remembered node or choose the fastest tested node',async()=>{
  for(const remembered of [false,true]){
   const {ctx,db,switchSubscription}=selectionFixture()

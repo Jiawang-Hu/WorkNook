@@ -58,7 +58,7 @@ async function upgradeExitSource(source){
  }
 }
 function exitDraftFrom(saved){
- const {scopeChosen,quickRelay,...draft}=saved
+ const {scopeChosen,autoChain,quickRelay,...draft}=saved
  return {...draft,system:true,useStatic:draft.useStatic??!!draft.exit}
 }
 const exitDefaultDraft=()=>exitDraftFrom(exitLibrary().connection)
@@ -269,7 +269,7 @@ async function readExitStatus(){
  }
  try{
   if(!job){
-   const warmKey=exitConfigurationKey(exitDraft)+JSON.stringify([source?.updated,exitProfile()?.updated])+(exitHost?.isConnected?Math.floor(Date.now()/300000):'')
+   const warmKey=exitConfigurationKey(exitDraft)+JSON.stringify([source?.updated,exitProfile()?.updated])+(exitWindows()||exitHost?.isConnected?Math.floor(Date.now()/300000):'')
    if(status.coreReady&&status.serviceInstalled!==false&&status.state==='disconnected'&&exitPrewarmKey!==warmKey){
     exitPrewarmKey=warmKey
     try{
@@ -1196,6 +1196,7 @@ function stopWindowsExit(){
  exitStopping=(async()=>{
   try{
    exitStatus=await exitNative('disconnect')
+   exitPrewarmKey=''
    if(exitStatus.state==='disconnected')measureExit('stop.confirmed',exitStopStarted)
    appliedExitDraft=undefined
    if(exitLibrary().pending&&exitStatus.state==='disconnected')await writeStaticExit(data=>({...data,pending:undefined}))
@@ -1437,6 +1438,7 @@ async function staticExitAction(action,el){
     const updated=await exitNative(action)
     if(generation!==exitGeneration)return
     exitStatus=updated
+    if(action==='disconnect')exitPrewarmKey=''
     if(action==='disconnect'&&library.pending)await writeStaticExit(data=>({...data,pending:undefined}))
     redraw=true
     break

@@ -35,7 +35,8 @@ func PrepareWorkNookDevice() {
 	standby.name = name
 	standby.device, _ = wintun.CreateAdapter(name, TunnelType, generateGUIDByDeviceName(name))
 	if standby.device != nil {
-		// Apply the same DAD setting as configure, before assigning addresses.
+		// Stage only device-local options. The media link stays down until
+		// StartSession. No address, route or resolver is assigned here.
 		luid := winipcfg.LUID(standby.device.LUID())
 		if luid.DisableDNSRegistration() == nil {
 			standby.registrationOff = standby.device
@@ -43,10 +44,23 @@ func PrepareWorkNookDevice() {
 		for _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {
 			if row, err := luid.IPInterface(family); err == nil {
 				row.DadTransmits = 0
+				row.RouterDiscoveryBehavior = winipcfg.RouterDiscoveryDisabled
+				row.ManagedAddressConfigurationSupported = false
+				row.OtherStatefulConfigurationSupported = false
+				row.NLMTU = 9000
+				row.UseAutomaticMetric = false
+				row.Metric = 0
 				_ = row.Set()
 			}
 		}
 	}
+}
+
+func setWorkNookInterface(old winipcfg.MibIPInterfaceRow, next *winipcfg.MibIPInterfaceRow) error {
+	if old == *next {
+		return nil
+	}
+	return next.Set()
 }
 
 func acquireWorkNookDevice(name string) (*wintun.Adapter, error) {

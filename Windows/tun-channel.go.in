@@ -1,0 +1,118 @@
+// WorkNook additions to Mihomo v1.19.35.
+package tunnel
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	C "github.com/metacubex/mihomo/constant"
+)
+
+// Race the outbound TCP handshake against Windows network provisioning.
+// A connection is single-use, scoped to the exact outbound object and host.
+// TLS, SNI, certificate checks and the HTTP exchange remain on the TUN path.
+type workNookChannel struct {
+	proxy  C.Proxy
+	host   string
+	cancel context.CancelFunc
+	done   chan struct{}
+	conn   C.Conn
+}
+
+var workNookMu sync.Mutex
+var workNookSetup sync.Mutex
+var reserved *workNookChannel
+
+func ResetWorkNookChannel() {
+	workNookSetup.Lock()
+	defer workNookSetup.Unlock()
+	resetWorkNookChannel()
+}
+
+func resetWorkNookChannel() {
+	workNookMu.Lock()
+	old := reserved
+	reserved = nil
+	workNookMu.Unlock()
+	if old != nil {
+		old.cancel()
+		<-old.done
+		if old.conn != nil {
+			_ = old.conn.Close()
+		}
+	}
+}
+
+func PrimeWorkNookChannel(host string) {
+	workNookSetup.Lock()
+	defer workNookSetup.Unlock()
+	if host != "api.ipify.org" && host != "api6.ipify.org" {
+		resetWorkNookChannel()
+		return
+	}
+	p := Proxies()["WorkNook-Exit"]
+	if p == nil {
+		p = Proxies()["WorkNook-Relay"]
+	}
+	if p == nil {
+		return
+	}
+	workNookMu.Lock()
+	reuse := reserved != nil && reserved.proxy == p && reserved.host == host
+	workNookMu.Unlock()
+	if reuse {
+		return
+	}
+	resetWorkNookChannel()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	job := &workNookChannel{p, host, cancel, make(chan struct{}), nil}
+	workNookMu.Lock()
+	reserved = job
+	workNookMu.Unlock()
+	go func() {
+		defer close(job.done)
+		defer cancel()
+		conn, err := p.DialContext(ctx, &C.Metadata{NetWork: C.TCP, Host: host, DstPort: 443})
+		if err != nil {
+			workNookMu.Lock()
+			if reserved == job {
+				reserved = nil
+			}
+			workNookMu.Unlock()
+			return
+		}
+		job.conn = conn
+		time.AfterFunc(6*time.Second, func() {
+			workNookMu.Lock()
+			unused := reserved == job
+			if unused {
+				reserved = nil
+			}
+			workNookMu.Unlock()
+			if unused {
+				_ = conn.Close()
+			}
+		})
+	}()
+}
+
+func dialWorkNook(ctx context.Context, p C.Proxy, m *C.Metadata) (C.Conn, error) {
+	if m.Type == C.TUN && m.DstPort == 443 && (m.Host == "api.ipify.org" || m.Host == "api6.ipify.org") {
+		workNookMu.Lock()
+		job := reserved
+		if job != nil && job.proxy == p && job.host == m.Host {
+			select {
+			case <-job.done:
+				reserved = nil
+				if job.conn != nil {
+					workNookMu.Unlock()
+					return job.conn, nil
+				}
+			default:
+			}
+		}
+		workNookMu.Unlock()
+	}
+	return p.DialContext(ctx, m)
+}

@@ -286,6 +286,11 @@ func TestWindowsLocalTunnelTiming(t *testing.T) {
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "8.8.4.4") }))
 	defer origin.Close()
 	host := "wn-" + strconv.FormatInt(time.Now().UnixNano(), 10) + ".example.com"
+	// The local SOCKS fixture terminates this destination at origin. Use
+	// the real probe name to exercise reservation and consumption over TUN.
+	if mode == "warm" {
+		host = "api.ipify.org"
+	}
 	proxy := socksFixture(t, host+":443", origin.Listener.Addr().String())
 	_, raw, _ := net.SplitHostPort(proxy.address)
 	port, _ := strconv.Atoi(raw)
@@ -387,7 +392,19 @@ func TestWindowsLocalTunnelTiming(t *testing.T) {
 		tr := check.Transport.(*http.Transport)
 		tr.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 		tr.TLSClientConfig.ServerName = "example.com"
-		ip, probeErr := verifySystemPath(probe, check, []string{"https://" + host + "/"}, "8.8.4.4", systemDNSIntercepted)
+		var dialTime, dnsTime atomic.Int64
+		dial := tr.DialContext
+		tr.DialContext = func(ctx context.Context, network, target string) (net.Conn, error) {
+			conn, err := dial(ctx, network, target)
+			dialTime.Store(int64(time.Since(routed)))
+			return conn, err
+		}
+		ip, probeErr := verifySystemPath(probe, check, []string{"https://" + host + "/"}, "8.8.4.4", func(ctx context.Context, name string) bool {
+			ok := systemDNSIntercepted(ctx, name)
+			dnsTime.Store(int64(time.Since(routed)))
+			return ok
+		})
+		t.Log("DNS challenge", time.Duration(dnsTime.Load()), "DNS+TCP", time.Duration(dialTime.Load()), "SOCKS dials", proxy.hits.Load())
 		ok := systemRouteActive(probe, reply.Device) && ip == "8.8.4.4" && proxy.hits.Load() > int64(i)
 		done()
 		check.CloseIdleConnections()

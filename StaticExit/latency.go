@@ -532,6 +532,7 @@ func mergeDelayRetry(first, retry []nodeLatency) {
 const delayParallelism = 64
 const delayPerHost = 24
 const windowsNodeBudget = 5 * time.Second
+const delayPrimaryHeadStart = 950 * time.Millisecond
 const delayRequestBudget = 5500 * time.Millisecond
 
 func probeDelays(ctx context.Context, process *coreProcess, client *http.Client, route, secret, target string, nodes []delayNode, updates chan<- nodeLatency) ([]nodeLatency, error) {
@@ -555,7 +556,7 @@ func probeDelays(ctx context.Context, process *coreProcess, client *http.Client,
 		}
 		return row
 	}
-	probe := func(ctx context.Context, i int, slots delaySlots) nodeLatency {
+	probe := func(ctx context.Context, i int) nodeLatency {
 		row := attempt(ctx, i, results[i].Attempts+1)
 		if row.OK && updates != nil && ctx.Err() == nil {
 			select {
@@ -596,12 +597,12 @@ func probeDelays(ctx context.Context, process *coreProcess, client *http.Client,
 	return results, nil
 }
 
-func runDelayRound(ctx context.Context, indices []int, workers int, nodes []delayNode, rows []nodeLatency, probe func(context.Context, int, delaySlots) nodeLatency) {
+func runDelayRound(ctx context.Context, indices []int, workers int, nodes []delayNode, rows []nodeLatency, probe func(context.Context, int) nodeLatency) {
 	if len(indices) == 0 {
 		return
 	}
 	if runtime.GOOS == "windows" {
-		adaptiveRound(ctx, indices, workers, nodes, rows, probe)
+		adaptiveRound(ctx, indices, workers, nodes, rows, func(task context.Context, i int, _ delaySlots) nodeLatency { return probe(task, i) })
 		return
 	}
 	slots := make(chan struct{}, workers)
@@ -632,7 +633,7 @@ func runDelayRound(ctx context.Context, indices []int, workers int, nodes []dela
 			if deadline, ok := ctx.Deadline(); ok && rows[i].Attempts > 0 && time.Until(deadline) < delayRequestBudget {
 				return
 			}
-			row := probe(ctx, i, delaySlots{})
+			row := probe(ctx, i)
 			if ctx.Err() == nil {
 				rows[i] = row
 			}

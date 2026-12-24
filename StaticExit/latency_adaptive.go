@@ -162,7 +162,7 @@ func windowsDelay(ctx context.Context, process *coreProcess, slots delaySlots, a
 	deadline, _ := task.Deadline()
 	replies := make(chan nodeLatency, 2)
 	go func() { replies <- attempt(task, 1) }()
-	timer := time.NewTimer(950 * time.Millisecond)
+	timer := time.NewTimer(delayPrimaryHeadStart)
 	defer timer.Stop()
 	var row nodeLatency
 	select {

@@ -47,6 +47,17 @@ export async function compileWindowsCore(cache){
   await patch(core,'hub/route/proxies.go',[
    ['context.WithTimeout(context.Background(), time.Millisecond*time.Duration(timeout))','context.WithTimeout(r.Context(), time.Millisecond*time.Duration(timeout))']
   ])
+  await fs.writeFile(path.join(core,'tunnel/worknook_windows.go'),(await fs.readFile(path.join(here,'tun-channel.go.in'),'utf8')).replaceAll('\r',''))
+  await patch(core,'tunnel/tunnel.go',[
+   ['remoteConn, err = proxy.DialContext(ctx, dialMetadata)','remoteConn, err = dialWorkNook(ctx, proxy, dialMetadata)']
+  ])
+  await patch(core,'hub/route/configs.go',[
+   ['listener.ReCreateTun(pointerOrDefaultTun',`if general.Tun!=nil {
+     if general.Tun.Enable {tunnel.PrimeWorkNookChannel(r.Header.Get("X-WorkNook-Probe"))} else {defer tunnel.ResetWorkNookChannel()}
+    }
+    listener.ReCreateTun(pointerOrDefaultTun`],
+   ['func updateConfigs(w http.ResponseWriter, r *http.Request) {','func updateConfigs(w http.ResponseWriter, r *http.Request) {\n tunnel.ResetWorkNookChannel()']
+  ])
   await patch(core,'adapter/adapter.go',[
    ['t = uint16(time.Since(start) / time.Millisecond)',
     'if !satisfied && expectedStatus != nil { return 0, fmt.Errorf("unexpected delay probe status") }\n t = uint16(time.Since(start) / time.Millisecond)']
@@ -55,6 +66,10 @@ export async function compileWindowsCore(cache){
    ['\n\t"net"\n','\n'],
    ['net.InterfaceByName(t.options.Name)','winipcfg.LUID(t.adapter.LUID()).Interface()'],
    ['uint32(netInterface.Index)','netInterface.InterfaceIndex'],
+   ['inetIf.ForwardingEnabled = true','prior4 := *inetIf\n inetIf.ForwardingEnabled = true'],
+   ['err = inetIf.Set()', 'err = setWorkNookInterface(prior4,inetIf)'],
+   ['inet6If.RouterDiscoveryBehavior =','prior6 := *inet6If\n inet6If.RouterDiscoveryBehavior ='],
+   ['err = inet6If.Set()', 'err = setWorkNookInterface(prior6,inet6If)'],
    ['wintun.CreateAdapter(options.Name, TunnelType, generateGUIDByDeviceName(options.Name))','acquireWorkNookDevice(options.Name)'],
    ['t.adapter.Close()\n\t\tif t.fwpmSession != 0 {\n\t\t\twinsys.FwpmEngineClose0(t.fwpmSession)\n\t\t}', 't.parkWorkNookDevice()'],
    ['_ = luid.DisableDNSRegistration()', 'if !workNookRegistrationDisabled(t.adapter) { _ = luid.DisableDNSRegistration() }'],

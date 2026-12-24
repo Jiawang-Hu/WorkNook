@@ -81,6 +81,10 @@ func withTunnelEnabled(config []byte, enabled bool) ([]byte, error) {
 // Mihomo's PATCH changes the listener without reparsing proxies, geodata or
 // restarting the process. GET and the OS route check confirm the actual state.
 func (c *coreControl) setTunnel(ctx context.Context, enabled bool) error {
+	return c.switchTunnel(ctx, enabled, "")
+}
+
+func (c *coreControl) switchTunnel(ctx context.Context, enabled bool, host string) error {
 	next, err := withTunnelEnabled(c.config, enabled)
 	if err != nil {
 		return err
@@ -95,6 +99,9 @@ func (c *coreControl) setTunnel(ctx context.Context, enabled bool) error {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if enabled && host != "" {
+		request.Header.Set("X-WorkNook-Probe", host)
+	}
 	reply, err := client.Do(request)
 	if err != nil {
 		return err

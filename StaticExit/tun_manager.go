@@ -542,6 +542,22 @@ func (m *manager) disconnectSystem(ctx context.Context) error {
 	}
 	m.networkWarning = ""
 	actual, released := afterTunnel(ctx, device)
+	if runtime.GOOS == "windows" && m.networkBefore != "" && (!released || actual != m.networkBefore) {
+		// Retry transient IP Helper notifications. Never rewrite another
+		// adapter (e.g. a Wi-Fi change) to force the old snapshot to match.
+		if !released && m.tunnel != nil {
+			m.tunnel.close()
+			m.tunnel = nil
+		}
+		retry, cancel := context.WithTimeout(ctx, time.Second)
+		waitTunnelRelease(retry, time.Second, func() bool {
+			if next, ok := afterTunnel(retry, device); ok {
+				actual, released = next, true
+			}
+			return !released || actual != m.networkBefore
+		})
+		cancel()
+	}
 	m.timing.RestoreMS = time.Since(begin).Milliseconds()
 	if !released {
 		if m.tunnel != nil {
@@ -566,6 +582,10 @@ func (m *manager) disconnectSystem(ctx context.Context) error {
 	m.networkBefore = ""
 	if stopErr != nil && m.networkWarning == "" {
 		m.networkWarning = stopErr.Error()
+	}
+	if runtime.GOOS == "windows" && m.networkWarning != "" {
+		m.closeWarm()
+		return errors.New(m.networkWarning)
 	}
 	return nil
 }

@@ -33,7 +33,7 @@ const maxCoreSize = 96 << 20
 // adapter lifecycle patch, all other targets use the upstream binaries.
 var tunCoreHashes = map[string]string{
 	"darwin/arm64":  "059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05",
-	"windows/amd64": "b20433f22a8af3d4574524194827acf34c64b9ed1b7f1f8d14188d35b68f9687",
+	"windows/amd64": "a111eb918773c9eb31b61e7480520d033b4059dcb452bf42f566464746527cd6",
 	"windows/arm64": "3e673a3fe151bc27648a04a48067512fc51cf2995703869d4d0ce4045b9a4d16",
 }
 
@@ -625,6 +625,10 @@ func serveTunnelSession(ctx context.Context, connection net.Conn, validate func(
 				}
 				fast := runtime.GOOS == "windows" && active && err == nil && current != nil && current.running() && current.control != nil && sameRelayPolicy(preparedRoute, command.Route) && selectedAlias(config) != ""
 				ready := err == nil && !active && current != nil && current.running() && current.control != nil && bytes.Equal(prepared, config)
+				if command.Action == "activate" && !ready {
+					reply.Error = "预加载的线路已失效，请重新连接。"
+					break
+				}
 				if fast {
 					err = current.control.switchRelay(ctx, config)
 					reply.Fast = err == nil
@@ -634,7 +638,7 @@ func serveTunnelSession(ctx context.Context, connection net.Conn, validate func(
 						prepared = nil
 					}
 				} else if ready {
-					err = current.control.setTunnel(ctx, true)
+					err = current.control.switchTunnel(ctx, true, systemProbeHost(command.Route.Exit))
 					if err != nil {
 						_ = stop(current, device)
 						current, prepared = nil, nil

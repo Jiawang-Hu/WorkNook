@@ -5,7 +5,7 @@ const {spawn}=require('node:child_process')
 const {createHash}=require('node:crypto')
 
 const coreVersion='v1.19.35'
-const coreHash='b20433f22a8af3d4574524194827acf34c64b9ed1b7f1f8d14188d35b68f9687'
+const coreHash='a111eb918773c9eb31b61e7480520d033b4059dcb452bf42f566464746527cd6'
 const maxDocument=16*1024*1024
 const maxMessage=64*1024*1024
 const unavailable='静态出口组件通信中断，请重试。'

@@ -85,7 +85,7 @@ export async function buildStaticExit() {
       await fs.writeFile(dest,await fs.readFile(file))
     }),
     fs.writeFile(path.join(notices,'sing-tun-LICENSE'),patched.license),
-    ...['tun-core-build.mjs','tun-idle.go.in'].map(file=>fs.copyFile(path.join(root,'Windows',file),path.join(notices,file))),
+    ...['tun-core-build.mjs','tun-idle.go.in','tun-channel.go.in'].map(file=>fs.copyFile(path.join(root,'Windows',file),path.join(notices,file))),
     fs.writeFile(path.join(notices,'Mihomo-SOURCE.txt'),`Mihomo ${coreVersion}-worknook (Windows adapter reuse)\nGo 1.27.5, see tun-core-build.mjs and tun-idle.go.in.\nhttps://github.com/MetaCubeX/sing-tun/tree/v0.4.30\n${project}/tree/${coreVersion}\nhttps://github.com/${geoProject}/tree/${geoRevision}/vendor/geodata\n`)
   ])
   return folder

@@ -151,7 +151,7 @@ func TestDelayCancellationDrainsWorkers(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDelayRound(ctx, failedDelays(rows), 4, make([]delayNode, len(rows)), rows, func(ctx context.Context, i int, _ delaySlots) nodeLatency {
+		runDelayRound(ctx, failedDelays(rows), 4, make([]delayNode, len(rows)), rows, func(ctx context.Context, i int) nodeLatency {
 			started <- struct{}{}
 			<-ctx.Done()
 			return nodeLatency{OK: true, Delay: 99}

@@ -4,9 +4,30 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestStandbyRequiresCleanDNSAndUnchangedRouteMetric(t *testing.T) {
+	const device = "WorkNook-test"
+	routes := []defaultRoute{{2, netip.MustParseAddr("192.0.2.1"), 10}}
+	base := networkSnapshot(nil, routes)
+	parked := map[int]networkAdapter{9: {name: device, dns: []string{"fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"}}}
+	if windowsTunnelBusy(parked, device) || networkSnapshot(parked, routes) != base {
+		t.Fatal("Windows placeholders were mistaken for configured DNS")
+	}
+	for _, resolver := range []string{"198.18.0.2", "2001:db8::53"} {
+		parked[9] = networkAdapter{name: device, dns: []string{"fec0:0:0:ffff::1", resolver}}
+		if !windowsTunnelBusy(parked, device) || networkSnapshot(parked, routes) == base {
+			t.Fatal("a stopped interface retained a DNS server")
+		}
+	}
+	routes[0].metric++
+	if networkSnapshot(nil, routes) == base {
+		t.Fatal("default route priority changed")
+	}
+}
 
 func TestWindowsSnapshotOrderAndUplink(t *testing.T) {
 	v4 := netip.MustParseAddr("192.0.2.1")
@@ -62,6 +83,9 @@ func TestWindowsBatchRetryIndependentOfStalledPeer(t *testing.T) {
 	attempt := 0
 	client := &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/proxies/slow/delay" {
+			if req.URL.Query().Get("url") == delayBackup {
+				return mockResponse(503, "")
+			}
 			select {
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
@@ -141,6 +165,50 @@ func TestWindowsBackupRescuesStuckProbe(t *testing.T) {
 	}
 }
 
+func TestWindowsBackupRescuesFullBatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	var started, stopped atomic.Int32
+	allStarted := make(chan struct{})
+	client := &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Query().Get("url") {
+		case delayTarget:
+			if started.Add(1) == delayParallelism {
+				close(allStarted)
+			}
+			<-req.Context().Done()
+			stopped.Add(1)
+			return nil, req.Context().Err()
+		case delayBackup:
+			select {
+			case <-allStarted:
+				return mockResponse(200, `{"delay":77}`)
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+		default:
+			t.Error("unexpected probe target")
+			return mockResponse(500, "")
+		}
+	})}
+	hosts := []string{"a.example", "b.example", "c.example"}
+	nodes := make([]delayNode, delayParallelism)
+	for i := range nodes {
+		alias := nodeAlias(i)
+		nodes[i] = delayNode{alias, alias, hosts[i/delayPerHost]}
+	}
+	updates := make(chan nodeLatency, len(nodes))
+	rows, err := probeDelays(ctx, &coreProcess{}, client, "http://localhost", "", delayTarget, nodes, updates)
+	if err != nil || len(rows) != len(nodes) || len(updates) != len(nodes) || stopped.Load() != delayParallelism {
+		t.Fatalf("full batch did not recover: rows=%d updates=%d canceled=%d err=%v", len(rows), len(updates), stopped.Load(), err)
+	}
+	for _, row := range rows {
+		if !row.OK || row.Timeout || row.Delay != 77 || row.Attempts != 2 {
+			t.Fatal(row)
+		}
+	}
+}
+
 func TestWindowsSingleProbeSharesDeadlineAcrossRetries(t *testing.T) {
 	var first time.Time
 	calls := 0
@@ -181,7 +249,7 @@ func TestWindowsDelayLimitsAndIndependentHosts(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runDelayRound(ctx, failedDelays(rows), delayParallelism, nodes, rows, func(ctx context.Context, i int, _ delaySlots) nodeLatency {
+		runDelayRound(ctx, failedDelays(rows), delayParallelism, nodes, rows, func(ctx context.Context, i int) nodeLatency {
 			started <- i
 			<-ctx.Done()
 			return nodeLatency{OK: true}
