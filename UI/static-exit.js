@@ -58,7 +58,7 @@ async function upgradeExitSource(source){
  }
 }
 function exitDraftFrom(saved){
- const {scopeChosen,...draft}=saved
+ const {scopeChosen,quickRelay,...draft}=saved
  return {...draft,system:true,useStatic:draft.useStatic??!!draft.exit}
 }
 const exitDefaultDraft=()=>exitDraftFrom(exitLibrary().connection)
@@ -446,7 +446,6 @@ function drawStaticExit(){
       <label class="exitSetting"><span><strong>时区跟随出口</strong><small class="exitZoneLabel">系统时区与出口所在地保持一致</small></span><input class="exitSwitch" type="checkbox" role="switch" name="followTimezone" ${exitDraft.followTimezone?'checked':''}></label>
       <label class="exitSetting"><span><strong>国内也走静态 IP</strong><small>${exitDraft.useStatic?'国内网站也经静态出口，关闭则直连更快':'需先开启「使用静态 IP」'}</small></span><input class="exitSwitch" type="checkbox" role="switch" name="routeChinaThroughExit" ${!exitDraft.chinaDirect?'checked':''}></label>
       <label class="exitSetting"><span><strong>Chrome 英文语言</strong><small>浏览器界面与请求语言设为英文</small></span><input class="exitSwitch" type="checkbox" role="switch" name="chromeLanguage" title="切换时会退出并重开正在运行的 Chrome"></label>
-      ${exitWindows()?`<label class="exitSetting"><span><strong>快速选点</strong><small>无历史节点时，连接优先使用首批可用节点</small></span><input class="exitSwitch" type="checkbox" role="switch" name="quickRelay" ${exitDraft.quickRelay?'checked':''}></label>`:''}
       <div class="exitSetting exitBypass"><span><strong>直连白名单</strong><small>${esc(exitBypassSummary())}</small></span><button class="outline" data-act="exit:bypass">编辑</button></div>
      </div>
      <p class="exitSettingStatus" role="status" hidden></p>
@@ -478,14 +477,6 @@ function drawStaticExit(){
   if(exitWorking)return
   const field=event.target
   switch(field.name){
-   case 'quickRelay':{
-    const previous=!!exitDraft.quickRelay
-    exitDraft.quickRelay=field.checked
-    writeStaticExit(data=>({...data,connection:{...data.connection,quickRelay:field.checked}})).then(saved=>{
-     if(!saved)field.checked=exitDraft.quickRelay=previous
-    }).catch(report)
-    break
-   }
    case 'exitQuery':exitQuery=field.value;paintExitLibrary();break
    case 'relay':
     staticExitAction('selectRelay',field).catch(report)
@@ -1380,7 +1371,7 @@ async function staticExitAction(action,el){
      if(!relay)break
      draft={...draft,relay}
     }else if(reconnect&&source&&!rememberedExitRelay(source,draft)){
-     const relay=await chooseFastestExitRelay(source,exitWindows()&&!!draft.quickRelay)
+     const relay=await chooseFastestExitRelay(source,exitWindows())
      if(!relay)break
      draft={...draft,relay}
     }

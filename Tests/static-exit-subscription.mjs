@@ -523,9 +523,11 @@ test('Windows ignores a verification that returns after stop',async()=>{
  assert.equal(vm.runInContext("exitStatus.state==='disconnected'&&!exitWorking&&!exitInterrupted",ctx),true)
 })
 
-test('Windows shares full measurements and only uses early successes with fast selection enabled',async()=>{
- for(const quick of [false,true]){
-  const {ctx,db}=selectionFixture(false)
+test('Windows connects from early results by default and explicit automatic selection waits for the full batch',async()=>{
+ assert.doesNotMatch(view,/name="quickRelay"|快速选点/)
+ for(const mode of ['default','previously-off','previously-on','explicit']){
+  const explicit=mode==='explicit'
+  const {ctx,db}=selectionFixture(explicit)
   ctx.candidate.nodes.push({name:'第三节点'},{name:'最后节点'})
   const calls=[]
   ctx.native=async(_,action,payload)=>{
@@ -534,16 +536,19 @@ test('Windows shares full measurements and only uses early successes with fast s
    if(action==='latencyResult')return {rows:[{name:'最后节点',ok:true,delay:8},{name:'替换节点',ok:true,delay:40}]}
    return {state:'connected',system:true,dns:true,relay:payload.relay}
   }
-  vm.runInContext(`db.staticExit.connection=subscriptionSelection(candidate,exitDraft)
-    exitDraft={...exitDefaultDraft(),quickRelay:${quick}}
+  vm.runInContext('db.staticExit.connection=subscriptionSelection(candidate,exitDraft)',ctx)
+  if(mode.startsWith('previously-'))db.staticExit.connection.quickRelay=mode==='previously-on'
+  vm.runInContext(`exitDraft=exitDefaultDraft()
     exitLatencyJob={id:candidate.id,text:candidate.text,stream:10,ready:new Set()}`,ctx)
   const updates=['替换节点','较快节点','第三节点'].map((name,i)=>({name,ok:true,delay:40-i*10}))
   ctx.exitDelayEvent({stream:9,result:{rows:updates}})
   assert.equal(vm.runInContext('exitLatencyJob.ready.size',ctx),0)
   ctx.exitDelayEvent({stream:10,result:{pending:true,updates}})
-  await ctx.staticExitAction('connect')
-  assert.deepEqual(calls,['startSelectionLatency',quick?'cancelLatency':'latencyResult','connect'])
-  assert.equal(db.staticExit.connection.relay,quick?'第三节点':'最后节点')
+  if(explicit)await ctx.staticExitAction('selectRelay',{value:''})
+  else await ctx.staticExitAction('connect')
+  assert.deepEqual(calls,['startSelectionLatency',explicit?'latencyResult':'cancelLatency','connect'])
+  assert.equal(db.staticExit.connection.relay,explicit?'最后节点':'第三节点')
+  assert.equal('quickRelay' in db.staticExit.connection,false)
  }
 })
 
