@@ -47,3 +47,8 @@ func tunnelInterfaceActive(device string) bool {
 	}
 	return false
 }
+
+func delayNetwork() string { return "" }
+
+func networkSignal() <-chan struct{} { return nil }
+func closeNetworkSignals()           {}

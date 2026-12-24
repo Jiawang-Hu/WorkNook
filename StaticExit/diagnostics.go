@@ -9,6 +9,16 @@ import (
 // Only fixed categories and counters reach disk. Neither Mihomo messages nor
 // proxy addresses, names, URLs or authentication fields belong in diagnostics.
 type networkCheck struct {
+	TCPMS       int64 `json:",omitempty"`
+	TLSMS       int64 `json:",omitempty"`
+	FirstByteMS int64 `json:",omitempty"`
+	WarmHit     bool  `json:",omitempty"`
+	FastRelay   bool  `json:",omitempty"`
+	StopMS      int64 `json:",omitempty"`
+	RouteMS     int64 `json:",omitempty"`
+	DNSMS       int64 `json:",omitempty"`
+	ExitMS      int64 `json:",omitempty"`
+
 	At        time.Time
 	ElapsedMS int64 `json:",omitempty"`
 	PrepareMS int64 `json:",omitempty"`
@@ -20,8 +30,8 @@ type networkCheck struct {
 	Nodes     map[string]nodeCounts `json:",omitempty"`
 }
 type nodeCounts struct {
-	Total, Passed, TimedOut, SkipCertVerify int
-	Retried, Recovered                      int
+	Total, Passed, TimedOut, SkipCertVerify    int
+	Retried, Recovered, Unconfirmed, Alternate int
 }
 
 var checkLock sync.Mutex
@@ -77,6 +87,12 @@ func (m *manager) saveMeasurements(req request, rows []nodeLatency, live bool, e
 			count.Passed++
 		} else {
 			check.Result = "errors"
+		}
+		if row.Unconfirmed {
+			count.Unconfirmed++
+		}
+		if row.Site == 2 {
+			count.Alternate++
 		}
 		if row.Timeout {
 			count.TimedOut++

@@ -1,6 +1,20 @@
 'use strict'
 
-const exitNative=(action,payload={})=>native('staticExit',action,payload)
+const exitWindows=()=>!!globalThis.window?.worknookDesktop
+let exitGeneration=0,exitStopping,exitForwardingStopped=false,exitInterrupted=false,exitStopStarted
+// Renderer timings include IPC, selection and vault writes. Keep only fixed
+// names and durations, in memory for this window.
+const exitClock=()=>exitWindows()?globalThis.performance?.now():undefined
+function measureExit(stage,start){
+ if(start===undefined)return
+ const name='worknook.exit.'+stage
+ if(performance.getEntriesByName(name).length>=64)performance.clearMeasures(name)
+ performance.measure(name,{start})
+}
+const exitNative=(action,payload={})=>{
+ if(exitInterrupted&&action!=='disconnect')return Promise.reject(Error('已请求断开连接。'))
+ return native('staticExit',action,payload)
+}
 const exitLibrary=()=>db.staticExit||{subscriptions:[],exits:[],connection:{chinaDirect:true}}
 const emptyExitStatus={state:'disconnected',coreReady:null,chromeLanguage:'off'}
 let exitStatus=emptyExitStatus,exitWorking='',exitPoll,exitDraft,exitHost,exitStatusPending,appliedExitDraft
@@ -80,23 +94,23 @@ function mountStaticExit(host){
 
 async function refreshExitStatus(settingsOnly=false){
  clearTimeout(exitPoll)
- const host=exitHost
+ const host=exitHost,generation=exitGeneration
  if(exitWorking||exitStatusPending||!exitDraft)return
  const pending=settingsOnly?exitNative('status'):readExitStatus()
  exitStatusPending=pending
  paintExitSettings()
  try{
   const status=await pending
-  if(!exitWorking)exitStatus=status
+  if(generation===exitGeneration&&!exitWorking)exitStatus=status
  }catch(e){
-  if(host===exitHost&&!exitWorking){
+  if(generation===exitGeneration&&host===exitHost&&!exitWorking){
    exitStatus={...exitStatus,serviceInstalled:null,coreReady:exitStatus.coreReady??false,state:exitStatus.state==='disconnected'?'disconnected':'failed'}
   }
  }finally{
   exitStatusPending=null
   if(!exitWorking)paintExitStatus()
   if(!exitWorking&&(exitHost?.isConnected||exitLatencyJob||exitSource()||exitRunning())){
-   const interval=exitLatencyJob?exitLatencyJob.background?500:exitLatencyInterval(exitLatencyJob):exitHost?.isConnected?4000:30000
+   const interval=exitLatencyJob?.stream?2000:exitLatencyJob?exitLatencyJob.background?500:exitLatencyInterval(exitLatencyJob):exitHost?.isConnected?4000:30000
    exitPoll=setTimeout(refreshExitStatus,interval)
   }
  }
@@ -139,7 +153,7 @@ function mountExitSettings(){
 
 const exitLatencyInterval=job=>Date.now()-job.started<5500?50:150
 
-async function startExitLatency(relay,background=false,coreReady=exitStatus.coreReady){
+async function startExitLatency(relay,background=false,coreReady=exitStatus.coreReady,clicked){
  const source=exitSource()
  if(!source||!source.nodes.length||!coreReady)return
  if(!relay&&source.nodes.length>256){
@@ -147,51 +161,123 @@ async function startExitLatency(relay,background=false,coreReady=exitStatus.core
   throw Error("单次最多可测速 256 个节点，请使用「测当前节点」。")
  }
  if(exitLatencyJob&&exitLatencyJob.id===source.id&&exitLatencyJob.text===source.text&&exitLatencyJob.relay===relay){
+  if(exitLatencyJob.background&&!background)exitLatencyJob.clicked=clicked
   exitLatencyJob.background=exitLatencyJob.background&&background
   if(!exitLatencyJob.background)showExitDelays(source.id,[])
   return
  }
  // startLatency cancels a different in-flight batch before measuring this selection.
- exitLatencyJob=null
- const response=await exitNative('startLatency',{text:source.text,relay,subscriptionID:source.id})
- exitLatencyJob={id:source.id,text:source.text,relay,background,count:source.nodes.length,started:Date.now(),ready:new Set()}
- if(exitSource()?.id===source.id)showExitDelays(source.id,response?.cached||[])
- exitMeasuredAt.set(source.id,Date.now())
+ const job={id:source.id,text:source.text,relay,background,clicked,count:source.nodes.length,started:Date.now(),ready:new Set(),review:new Set()}
+ // A short batch can finish before Electron resolves the initial IPC promise.
+ // Only replay early events bearing this request's own stream ID.
+ const streamed=exitWindows()
+ if(streamed)job.early=[]
+ exitLatencyJob=streamed?job:null
+ try{
+  const response=await exitNative('startLatency',{text:source.text,relay,subscriptionID:source.id,...(streamed?{stream:true}:{})})
+  if(streamed&&job!==exitLatencyJob)return
+  exitLatencyJob=job
+  if(streamed)job.stream=response?.stream
+  if(exitSource()?.id===source.id)showExitDelays(source.id,response?.cached||[])
+  exitMeasuredAt.set(source.id,Date.now())
+  const early=job.early||[]
+  delete job.early
+  for(const event of early)exitDelayEvent(event)
+ }catch(error){
+  if(exitLatencyJob===job)exitLatencyJob=null
+  throw error
+ }
 }
 
-function showExitDelays(id,rows){
+function showExitDelays(id,rows,partial=false){
  const measurements=exitLatencies.get(id)||new Map()
  for(const row of rows)measurements.set(row.name,row)
  exitLatencies.set(id,measurements)
  const select=exitHost?.querySelector('[name=relay]')
  if(select&&id===exitSource()?.id){
+  const changed=partial?new Set(rows.map(row=>row.name)):null
   for(const option of select.options){
-   if(option.value)option.textContent=exitNodeLabel(id,option.value)
+   if(option.value&&(!changed||changed.has(option.value)))option.textContent=exitNodeLabel(id,option.value)
   }
   updateExitNodeDelays(select)
  }
  return measurements
 }
 
+function measureExitProgress(job,count){
+ if(job.clicked===undefined)return
+ if(count&&!job.first){measureExit('batch.first',job.clicked);job.first=true}
+ if(count>=job.count*0.9&&!job.nearlyDone){measureExit('batch.90',job.clicked);job.nearlyDone=true}
+}
+
+function acceptExitDelays(job,result){
+   if(job!==exitLatencyJob||job.id!==exitSource()?.id||job.text!==exitSource()?.text)return
+   if(result.pending){
+    if(result.updates?.length){
+     job.review??=new Set()
+     for(const row of result.updates){
+      if(row.ok){
+       job.ready.add(row.name)
+       job.review.delete(row.name)
+      }else if(!job.ready.has(row.name))job.review.add(row.name)
+     }
+     showExitDelays(job.id,result.updates,exitWindows())
+     measureExitProgress(job,job.ready.size+job.review.size)
+    }
+    return
+   }
+   exitLatencyJob=null
+   const measurements=showExitDelays(job.id,result.rows)
+   measureExitProgress(job,result.rows.length)
+   measureExit('batch.complete',job.clicked)
+   if(!job.background){
+    const succeeded=result.rows.filter(row=>row.ok).length
+    const selected=measurements.get(job.relay)
+    if(job.relay)notify(selected?.ok?`${job.relay} · ${selected.delay} ms`:selected?.unconfirmed?'当前节点未确认，请稍后复测':selected?.timeout?'当前节点测速超时':'当前节点测速失败',!selected?.ok)
+    else{
+     const timedOut=result.rows.filter(row=>row.timeout).length
+     const unknown=result.rows.filter(row=>row.unconfirmed).length
+     notify(`${succeeded} / ${result.rows.length} 个节点测速成功${timedOut?'，'+timedOut+' 个超时':''}${unknown?'，'+unknown+' 个未确认':''}`,succeeded===0)
+    }
+   }
+}
+
+function exitDelayEvent({stream,result,error}){
+ const job=exitLatencyJob
+ if(!job||job.id!==exitSource()?.id||job.text!==exitSource()?.text)return
+ if(job.early){job.early.push({stream,result,error});return}
+ if(!stream||job.stream!==stream)return
+ if(error){
+  exitLatencyJob=null
+  if(!job.background)report(Error(error))
+ }else acceptExitDelays(job,result)
+ paintExitStatus()
+}
 async function readExitStatus(){
  // Poll the active test without rechecking the Windows service on every tick.
+ const generation=exitGeneration
  const refresh=!exitLatencyJob||!exitLatencyJob.nextStatus||Date.now()>=exitLatencyJob.nextStatus
  const status=refresh?await exitNative('status'):exitStatus
+ if(generation!==exitGeneration)return status
  if(refresh&&exitLatencyJob)exitLatencyJob.nextStatus=Date.now()+2000
  if(exitWorking||exitLibrary().pending)return status
  const job=exitLatencyJob
  let source=exitSource()
  if(!job&&source&&status.state==='disconnected'){
   source=await upgradeExitSource(source)
-  if(exitWorking||source!==exitSource())return status
+  if(generation!==exitGeneration||exitWorking||source!==exitSource())return status
  }
  try{
   if(!job){
-   const warmKey=exitConfigurationKey(exitDraft)+(exitHost?.isConnected?Math.floor(Date.now()/300000):'')
+   const warmKey=exitConfigurationKey(exitDraft)+JSON.stringify([source?.updated,exitProfile()?.updated])+(exitHost?.isConnected?Math.floor(Date.now()/300000):'')
    if(status.coreReady&&status.serviceInstalled!==false&&status.state==='disconnected'&&exitPrewarmKey!==warmKey){
     exitPrewarmKey=warmKey
-    try{await exitNative('prewarm',exitRoute(exitDraft,exitLibrary()))}catch{}
-    if(exitWorking||source!==exitSource())return status
+    try{
+     const blank=exitWindows()&&source&&!exitDraft.relay
+     const prepared=await exitNative('prewarm',blank?{system:true}:exitRoute(exitDraft,exitLibrary()))
+     if(prepared===false)exitPrewarmKey=''
+    }catch{exitPrewarmKey=''}
+    if(generation!==exitGeneration||exitWorking||source!==exitSource())return status
    }
    const last=source&&exitMeasuredAt.get(source.id)
    if(source&&status.coreReady&&(!last||Date.now()-last>=600000)){
@@ -201,30 +287,11 @@ async function readExitStatus(){
    await exitNative('cancelLatency')
    exitLatencyJob=null
   }else{
-   const result=await exitNative('latencyResult')
-   if(job!==exitLatencyJob||job.id!==exitSource()?.id||job.text!==exitSource()?.text)return status
-   if(result.pending){
-    if(result.updates?.length){
-     for(const row of result.updates)job.ready.add(row.name)
-     showExitDelays(job.id,result.updates)
-    }
-    return status
-   }
-   exitLatencyJob=null
-   const measurements=showExitDelays(job.id,result.rows)
-   if(!job.background){
-    const succeeded=result.rows.filter(row=>row.ok).length
-    const selected=measurements.get(job.relay)
-    if(job.relay)notify(selected?.ok?`${job.relay} · ${selected.delay} ms`:selected?.timeout?'当前节点测速超时':'当前节点测速失败',!selected?.ok)
-    else{
-     const timedOut=result.rows.filter(row=>row.timeout).length
-     notify(`${succeeded} / ${result.rows.length} 个节点测速成功${timedOut?'，'+timedOut+' 个超时':''}`,succeeded===0)
-    }
-   }
+   if(!job.stream)acceptExitDelays(job,await exitNative('latencyResult'))
   }
  }catch(error){
-  exitLatencyJob=null
-  if(job&&!job.background){showExitDelays(job.id,[]);report(error)}
+  if(exitLatencyJob===job)exitLatencyJob=null
+  if(job&&!job.background&&!exitWorking){showExitDelays(job.id,[]);report(error)}
  }
  return status
 }
@@ -237,7 +304,7 @@ function exitOptions(rows,chosen,empty){
 // Keep the existing select/input path for both offline edits and live route changes.
 function exitNodePending(id,name){
  const job=exitLatencyJob
- return !!(job&&!job.background&&job.id===id&&(!job.relay||job.relay===name)&&!job.ready.has(name))
+ return !!(job&&!job.background&&job.id===id&&(!job.relay||job.relay===name)&&!job.ready.has(name)&&!job.review?.has(name))
 }
 
 function updateExitNodeDelays(select){
@@ -379,6 +446,7 @@ function drawStaticExit(){
       <label class="exitSetting"><span><strong>时区跟随出口</strong><small class="exitZoneLabel">系统时区与出口所在地保持一致</small></span><input class="exitSwitch" type="checkbox" role="switch" name="followTimezone" ${exitDraft.followTimezone?'checked':''}></label>
       <label class="exitSetting"><span><strong>国内也走静态 IP</strong><small>${exitDraft.useStatic?'国内网站也经静态出口，关闭则直连更快':'需先开启「使用静态 IP」'}</small></span><input class="exitSwitch" type="checkbox" role="switch" name="routeChinaThroughExit" ${!exitDraft.chinaDirect?'checked':''}></label>
       <label class="exitSetting"><span><strong>Chrome 英文语言</strong><small>浏览器界面与请求语言设为英文</small></span><input class="exitSwitch" type="checkbox" role="switch" name="chromeLanguage" title="切换时会退出并重开正在运行的 Chrome"></label>
+      ${exitWindows()?`<label class="exitSetting"><span><strong>快速选点</strong><small>无历史节点时，连接优先使用首批可用节点</small></span><input class="exitSwitch" type="checkbox" role="switch" name="quickRelay" ${exitDraft.quickRelay?'checked':''}></label>`:''}
       <div class="exitSetting exitBypass"><span><strong>直连白名单</strong><small>${esc(exitBypassSummary())}</small></span><button class="outline" data-act="exit:bypass">编辑</button></div>
      </div>
      <p class="exitSettingStatus" role="status" hidden></p>
@@ -410,6 +478,14 @@ function drawStaticExit(){
   if(exitWorking)return
   const field=event.target
   switch(field.name){
+   case 'quickRelay':{
+    const previous=!!exitDraft.quickRelay
+    exitDraft.quickRelay=field.checked
+    writeStaticExit(data=>({...data,connection:{...data.connection,quickRelay:field.checked}})).then(saved=>{
+     if(!saved)field.checked=exitDraft.quickRelay=previous
+    }).catch(report)
+    break
+   }
    case 'exitQuery':exitQuery=field.value;paintExitLibrary();break
    case 'relay':
     staticExitAction('selectRelay',field).catch(report)
@@ -479,8 +555,8 @@ function paintExitStatus(){
  const place=exitPlaceLabel(exitStatus.location)||'地点暂不可用'
  const verified=exitStatus.verifiedAt?new Date(exitStatus.verifiedAt).toLocaleTimeString('zh-CN',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:false}):''
  const headline=exitStatus.ip||({disconnected:'尚未连接',connected:'等待检测',unverified:'等待检测',failed:'状态待确认'}[state]||'尚未连接')
- const label={disconnected:'未连接',connected:'已连接',unverified:'待验证',failed:'状态未知'}[state]||'未连接'
- const detail=exitWorking==='connect'||exitWorking==='verify'?'正在通过当前线路检测…':
+ const label=exitWorking==='disconnect'?(exitForwardingStopped?'恢复网络中':'断开中'):{disconnected:'未连接',connected:'已连接',unverified:'待验证',failed:'状态未知'}[state]||'未连接'
+ const detail=exitWorking==='disconnect'?(exitForwardingStopped?'已停止转发，正在恢复网络…':'正在停止转发…'):exitWorking==='connect'||exitWorking==='verify'?'正在通过当前线路检测…':
   exitStatus.ip?`${icon('locationPin',16)}${place}${exitStatus.location?.stale?' 历史缓存':''}${verified?' · 已实测 '+verified:''}`:
   running?'检测后显示实际公网出口':state==='failed'?'无法确认连接状态，请刷新或停止连接':
   exitStatus.coreReady?'选择订阅与中转节点（静态 IP 可选），然后开始连接':
@@ -496,7 +572,7 @@ function paintExitStatus(){
  const saved=valid&&exitConfigurationKey(exitDraft)===exitConfigurationKey(exitDefaultDraft())
  const choice=saved&&(!active||!needsApply)?`<span class="exitDefaultStatus">${icon('check',16)}已保存为默认</span>`:
   valid?`<button class="outline" data-act="exit:${active?'connect':'saveChoice'}">${icon('bookmark',15)}${active?'应用所选出口':'保存选择'}</button>`:''
- const actionMarkup=exitConnectAttempt?`<button class="outline exitDisconnect" data-act="exit:cancelConnect" ${exitConnectAttempt.cancelled?'disabled':''}>${exitConnectAttempt.cancelled?'正在取消…':'取消连接'}</button>`:exitLibrary().pending?'<button class="outline" data-act="exit:disconnect">停止并清除恢复记录</button><button class="primary" data-act="exit:restore">恢复上次配置</button>':
+ const actionMarkup=exitWorking==='disconnect'?'<button class="outline exitDisconnect" disabled>正在断开…</button>':exitConnectAttempt?`<button class="outline exitDisconnect" data-act="exit:cancelConnect" ${exitConnectAttempt.cancelled?'disabled':''}>${exitConnectAttempt.cancelled?'正在取消…':'取消连接'}</button>`:exitLibrary().pending?'<button class="outline" data-act="exit:disconnect">停止并清除恢复记录</button><button class="primary" data-act="exit:restore">恢复上次配置</button>':
   `${running?'<button class="exitRecheck" data-act="exit:verify">重新检测</button>':''}${choice}${active?disconnect:connect}`
  const actions=exitHost.querySelector('.exitConnectionActions')
  if(actions.dataset.markup!==actionMarkup){actions.innerHTML=actionMarkup;actions.dataset.markup=actionMarkup}
@@ -507,7 +583,7 @@ function paintExitStatus(){
  const badge=exitHost.querySelector('.exitNodeMeasurement')
  const nodeName=exitHost.querySelector('.exitNodeName')
  const progress=exitLatencyJob&&!exitLatencyJob.background&&exitLatencyJob.id===exitDraft.subscription
- const measuring=progress&&!exitLatencyJob.ready.has(exitDraft.relay)&&(!exitLatencyJob.relay||exitLatencyJob.relay===exitDraft.relay)
+ const measuring=progress&&!exitLatencyJob.ready.has(exitDraft.relay)&&!exitLatencyJob.review?.has(exitDraft.relay)&&(!exitLatencyJob.relay||exitLatencyJob.relay===exitDraft.relay)
  nodeName.textContent=exitDraft.relay||(source?'自动选择':'请选择订阅')
  nodeName.title=measurement?.testedAt?exitDraft.relay+' · '+new Date(measurement.testedAt).toLocaleString():exitDraft.relay||''
  badge.hidden=!exitDraft.relay
@@ -517,9 +593,11 @@ function paintExitStatus(){
   if(badge.dataset.label!==text){badge.innerHTML=icon('activity',14)+esc(text);badge.dataset.label=text}
  }
  const mayTest=exitStatus.coreReady&&!!exitDraft.subscription
+ const passed=exitLatencyJob?.ready.size||0,review=exitLatencyJob?.review?.size||0
+ const batchLabel=progress&&(exitWindows()?`已测 ${passed+review}/${exitLatencyJob.count} · 可用 ${passed} · 待确认 ${review}`:`测速中，${passed} / ${exitLatencyJob.count} 个可用`)
  const nodeMarkup=exitSelectionJob?
   `<span role="status"><i class="exitSpinner" aria-hidden="true"></i>${exitSelectionJob.cancelled?'正在取消…':'正在测速以选择中转节点…'}</span><button class="outline" data-act="exit:cancelSubscriptionSwitch" ${exitSelectionJob.cancelled?'disabled':''}>${exitWorking==='selectSubscription'?'取消切换':'取消测速'}</button>`:progress?
-  `<span role="status"><i class="exitSpinner" aria-hidden="true"></i>${exitLatencyJob.relay?'正在测当前节点…':`测速中，${exitLatencyJob.ready.size} / ${exitLatencyJob.count} 个可用`}</span><button class="outline" data-act="exit:cancelLatency">取消测速</button>`:
+  `<span role="status"><i class="exitSpinner" aria-hidden="true"></i>${exitLatencyJob.relay?'正在测当前节点…':batchLabel}</span><button class="outline" data-act="exit:cancelLatency">取消测速</button>`:
   `<button class="outline" data-act="exit:testNode" ${mayTest&&exitDraft.relay?'':'disabled'}>${icon('gauge',16)}测当前节点</button>
   <button class="outline exitAccent" data-act="exit:testAll" ${mayTest?'':'disabled'}>${icon('exitRefresh',16)}测全部节点</button>`
  if(nodeTest.dataset.markup!==nodeMarkup){nodeTest.innerHTML=nodeMarkup;nodeTest.dataset.markup=nodeMarkup}
@@ -551,7 +629,7 @@ function paintExitBusy(){
  if(!working&&!exitHost.hasAttribute('data-working'))return
  exitHost.toggleAttribute('data-working',working)
  for(const control of exitHost.querySelectorAll('button[data-act^="exit:"], [name=exitQuery]')){
-  control.inert=working&&!['exit:cancelConnect','exit:cancelSubscriptionSwitch'].includes(control.dataset.act)
+  control.inert=working&&!(exitWindows()&&control.dataset.act==='exit:disconnect')&&!['exit:cancelConnect','exit:cancelSubscriptionSwitch'].includes(control.dataset.act)
  }
  for(const control of exitHost.querySelectorAll('.exitPlan button')){
   if(control.dataset.act==='exit:'+exitWorking)control.setAttribute('aria-busy','true')
@@ -654,6 +732,7 @@ function exitPlan(row){
 }
 
 function exitDelayLabel(result){
+ if(result.unconfirmed)return '未确认'
  if(result.ok)return `${result.delay} ms`
  return result.timeout?'超时':'失败'
 }
@@ -905,6 +984,8 @@ function exitRoute(draft,library){
 }
 
 async function applyExitSelection(draft,subscriptions=exitLibrary().subscriptions,reconnect=exitRunning(),restoring=false){
+ const generation=exitGeneration
+ if(exitInterrupted)return false
  draft=exitDraftFrom(draft)
  const previous=exitLibrary(),wasRunning=exitRunning()
  const current=exitDefaultDraft()
@@ -922,6 +1003,11 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
  if(switching&&!previous.pending){
   if(!await writeStaticExit(data=>({...data,pending:{connection:current,running:wasRunning}})))return false
  }
+ if(generation!==exitGeneration){
+  // A pending vault write may complete after the stop acknowledgement.
+  if(!previous.pending&&!exitStopping&&exitStatus.state==='disconnected'&&exitLibrary().pending)await clearPending()
+  return false
+ }
  let next
  try{
   if(route){
@@ -929,6 +1015,7 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
    if(interruptible){exitConnectAttempt={cancelled:false};paintExitStatus()}
    try{
     next=await exitNative('connect',route)
+    if(generation!==exitGeneration)return false
    }catch(error){
     if(exitConnectAttempt?.cancelled)throw Error('已请求取消连接。')
     throw error
@@ -951,9 +1038,10 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
   }
   else if(switching)next=await exitNative('disconnect')
  }catch(error){
+  if(generation!==exitGeneration)return false
   if(!previous.pending){
    const status=await exitNative('status').catch(()=>null)
-   if(status){
+   if(status&&generation===exitGeneration){
     exitStatus=status
     if(wasRunning?exitRunning():status.state==='disconnected')await clearPending()
    }
@@ -962,9 +1050,12 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
  }
  const changed=next||exitConfigurationKey(current)!==exitConfigurationKey(draft)
  if(!await writeStaticExit(data=>({...data,pending:undefined,subscriptions,connection:{...draft},previous:changed?snapshot:data.previous}))){
+  if(generation!==exitGeneration)return false
   if(next){
    try{
-    exitStatus=wasRunning?await exitNative('connect',exitRoute(current,previous)):await exitNative('disconnect')
+    const restored=wasRunning?await exitNative('connect',exitRoute(current,previous)):await exitNative('disconnect')
+    if(generation!==exitGeneration)return false
+    exitStatus=restored
    }catch{
     throw Error('保存失败且无法恢复原出口，请恢复上次配置或停止连接。')
    }
@@ -972,6 +1063,7 @@ async function applyExitSelection(draft,subscriptions=exitLibrary().subscription
   }
   return false
  }
+ if(generation!==exitGeneration)return false
  if(next){
   exitStatus=next
   appliedExitDraft=reconnect?exitConfigurationKey(draft):undefined
@@ -1026,9 +1118,11 @@ async function selectExitSubscription(source,draft,running){
  }
 }
 
-async function chooseFastestExitRelay(source){
+async function chooseFastestExitRelay(source,quick=false){
  if(!source?.nodes.length)throw Error('当前订阅没有可用的中转节点。')
+ const prior=exitLatencyJob
  const job={cancelled:false,started:Date.now()}
+ exitLatencyJob=null
  exitSelectionJob=job
  paintExitStatus()
  exitHost?.querySelector('[data-act="exit:cancelSubscriptionSwitch"]')?.focus({preventScroll:true})
@@ -1036,20 +1130,37 @@ async function chooseFastestExitRelay(source){
  try{
   let result=await exitNative('startSelectionLatency',{text:source.text,subscriptionID:source.id})
   pending=!result?.rows
+  const usable=new Map()
+  const update=rows=>{for(const row of rows||[])if(row.ok&&row.delay>0)usable.set(row.name,row)}
+  if(result?.joined){
+   if(prior?.id===source.id&&prior.text===source.text)update([...prior.ready].map(name=>exitLatencies.get(source.id)?.get(name)).filter(Boolean))
+   update(result.updates)
+  }
+  let since=0
   while(pending&&!job.cancelled){
-   await new Promise(resolve=>setTimeout(resolve,exitLatencyInterval(job)))
+   if(quick&&usable.size){
+    since||=Date.now()
+    if(usable.size>=3||Date.now()-since>=150){
+     result={rows:[...usable.values()]}
+     break
+    }
+   }
+   await new Promise(resolve=>setTimeout(resolve,quick&&since?Math.min(25,Math.max(0,150-(Date.now()-since))):exitLatencyInterval(job)))
    if(job.cancelled)break
    result=await exitNative('latencyResult')
    pending=!!result.pending
+   if(result.updates){update(result.updates);showExitDelays(source.id,result.updates)}
   }
   if(job.cancelled)return null
   showExitDelays(source.id,result.rows)
-  exitMeasuredAt.set(source.id,Date.now())
+  if(!pending)exitMeasuredAt.set(source.id,Date.now())
   const measurements=new Map(result.rows.map(row=>[row.name,row]))
+  const ranked=exitWindows()&&source.nodes.some(node=>measurements.get(node.name)?.rank>0)
+  const score=row=>ranked?row.rank:row.delay
   let fastest
   for(const node of source.nodes){
    const row=measurements.get(node.name)
-   if(row?.ok&&row.delay>0&&(!fastest||row.delay<fastest.delay))fastest=row
+   if(row?.ok&&score(row)>0&&(!fastest||score(row)<score(fastest)))fastest=row
   }
   if(!fastest)throw Error('没有节点测速成功，请手动选择中转节点。')
   return fastest.name
@@ -1057,7 +1168,7 @@ async function chooseFastestExitRelay(source){
   if(job.cancelled)return null
   throw error
  }finally{
-  if(pending)await exitNative('cancelLatency').catch(()=>{})
+  if(pending&&!exitInterrupted)await exitNative('cancelLatency').catch(()=>{})
   exitSelectionJob=null
   paintExitStatus()
  }
@@ -1076,7 +1187,43 @@ async function installExitService(){
  exitStatus={...exitStatus,serviceInstalled:true,serviceNeedsUpdate:false}
 }
 
+// A stop owns the state until the interrupted action has unwound. The
+// bridge drops stale replies too, including requests already in its queue.
+function stopWindowsExit(){
+ if(exitStopping)return exitStopping
+ if(exitInterrupted)return
+ exitStopStarted=exitClock()
+ ++exitGeneration
+ exitInterrupted=!!exitWorking
+ if(exitSelectionJob)exitSelectionJob.cancelled=true
+ exitForwardingStopped=false
+ exitWorking='disconnect'
+ exitLatencyJob=null
+ clearTimeout(exitPoll)
+ paintExitStatus()
+ measureExit('stop.ui',exitStopStarted)
+ exitStopping=(async()=>{
+  try{
+   exitStatus=await exitNative('disconnect')
+   if(exitStatus.state==='disconnected')measureExit('stop.confirmed',exitStopStarted)
+   appliedExitDraft=undefined
+   if(exitLibrary().pending&&exitStatus.state==='disconnected')await writeStaticExit(data=>({...data,pending:undefined}))
+  }catch(error){
+   exitStatus={...exitStatus,state:'failed',networkWarning:error.message}
+   throw error
+  }finally{
+   exitStopping=null
+   if(!exitInterrupted)exitWorking=''
+   paintExitStatus()
+   if(!exitInterrupted)refreshExitStatus()
+  }
+ })()
+ return exitStopping
+}
 async function staticExitAction(action,el){
+ if(action==='disconnect'&&exitWindows())return stopWindowsExit()
+ const clicked=exitClock()
+ const generation=exitGeneration
  if(action==='cancelConnect'&&exitConnectAttempt&&!exitConnectAttempt.cancelled){
   exitConnectAttempt.cancelled=true
   paintExitStatus()
@@ -1200,11 +1347,16 @@ async function staticExitAction(action,el){
  paintExitStatus()
  let saved=false,redraw=false
  try{
-  await exitStatusPending?.catch(()=>{})
+  if(!(exitWindows()&&action==='connect'&&exitStatus.coreReady&&exitStatus.serviceInstalled))await exitStatusPending?.catch(()=>{})
+  if(generation!==exitGeneration)return
   const replacingLatency=action==='selectRelay'&&(!requestedRelay||exitRunning())
   if(exitLatencyJob&&(replacingLatency||['connect','disconnect','selectSubscription','selectProfile','routingSetting','saveBypass','refresh','saveSubscription','importVerge','importCurrent','restore'].includes(action))){
-   await exitNative('cancelLatency')
-   exitLatencyJob=null
+   const join=exitWindows()&&!exitLatencyJob.relay&&(
+    action==='connect'&&!rememberedExitRelay(exitSource(),exitDraft)||action==='selectRelay'&&!requestedRelay)
+   if(!join){
+    if(!(exitWindows()&&action==='connect'))await exitNative('cancelLatency')
+    exitLatencyJob=null
+   }
    if(exitDraft.subscription)showExitDelays(exitDraft.subscription,[])
   }
   switch(action){
@@ -1228,7 +1380,7 @@ async function staticExitAction(action,el){
      if(!relay)break
      draft={...draft,relay}
     }else if(reconnect&&source&&!rememberedExitRelay(source,draft)){
-     const relay=await chooseFastestExitRelay(source)
+     const relay=await chooseFastestExitRelay(source,exitWindows()&&!!draft.quickRelay)
      if(!relay)break
      draft={...draft,relay}
     }
@@ -1291,7 +1443,9 @@ async function staticExitAction(action,el){
     break
    }
    case 'disconnect':case 'verify':
-    exitStatus=await exitNative(action)
+    const updated=await exitNative(action)
+    if(generation!==exitGeneration)return
+    exitStatus=updated
     if(action==='disconnect'&&library.pending)await writeStaticExit(data=>({...data,pending:undefined}))
     redraw=true
     break
@@ -1346,7 +1500,7 @@ async function staticExitAction(action,el){
     break
    }
    case 'testNode':case 'testAll':
-    await startExitLatency(action==='testNode'?exitDraft.relay:'')
+    await startExitLatency(action==='testNode'?exitDraft.relay:'',false,exitStatus.coreReady,action==='testAll'?clicked:undefined)
     break
    case 'cancelLatency':
     if(exitLatencyJob)await exitNative('cancelLatency')
@@ -1486,12 +1640,14 @@ async function staticExitAction(action,el){
    }
   }
  }catch(error){
+  if(generation!==exitGeneration)return
   if(!['saveSubscriptionLink','saveBypass','addBypassApp'].includes(action)||!form?.isConnected)throw error
   const notice=form.querySelector('.exitFormError')
   notice.textContent=error.message||'操作失败，请重试。'
   notice.hidden=false
  }finally{
-  exitWorking=''
+  if(generation!==exitGeneration)exitInterrupted=false
+  if(!exitStopping)exitWorking=''
   form?.removeAttribute('aria-busy')
   if(form)form.querySelector('[type=submit]').disabled=action==='saveSubscriptionLink'&&!subscriptionLinkValid(form.querySelector('#exitSourceURL').value)
   if(bypassEditor){
@@ -1501,6 +1657,9 @@ async function staticExitAction(action,el){
   if(saved&&form&&form===$('#dialog'))dismiss(false)
   if(redraw)drawStaticExit()
   else paintExitStatus()
+  if(generation===exitGeneration&&['connect','selectRelay'].includes(action)){
+   measureExit(action+(redraw&&exitStatus.state==='connected'?'.verified':'.incomplete'),clicked)
+  }
   refreshExitStatus()
   if((saved&&action==='saveSubscriptionLink')||action==='importSubscription')focusExitAddButton()
   if(action==='selectRelay'&&exitHost?.isConnected)exitHost.querySelector('.exitNodeTrigger')?.focus({preventScroll:true})

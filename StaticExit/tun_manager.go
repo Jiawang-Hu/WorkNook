@@ -35,17 +35,27 @@ type tunnelWarmJob struct {
 // The main loop alone adopts or closes the resulting session.
 func (m *manager) prewarmSystem(req request) {
 	m.warmUntil = time.Now().Add(10 * time.Minute)
-	if runtime.GOOS != "windows" || m.current != nil || m.tunnel != nil || m.latency != nil || m.tunnelDevice != "" {
+	if runtime.GOOS != "windows" || m.current != nil || m.tunnel != nil || m.tunnelDevice != "" {
 		return
 	}
 	m.collectWarm()
-	if m.warming != nil {
+	if m.warming != nil || m.latency != nil {
+		// Keep only the newest choice. All operations on the exclusive
+		// service session remain serialized by the main loop.
+		m.nextWarm = &req
 		return
 	}
+	m.nextWarm = nil
 	if installed, _ := networkServiceState(); installed == nil || !*installed {
 		return
 	}
-	if _, err := systemConfig(req, "WorkNook", systemProbeHost(req.Exit)); err != nil {
+	command := tunnelCommand{Action: "prepare", Route: req}
+	if req.Relay == "" && req.Exit == nil {
+		command = tunnelCommand{Action: "standby"}
+	} else if req.Exit != nil && req.Exit.validate() != nil {
+		return
+	}
+	if session := m.idle.session(); session != nil && (command.Action == "standby" || session.prepared == routeFingerprint(req)) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -60,7 +70,9 @@ func (m *manager) prewarmSystem(req request) {
 		if job.err == nil {
 			client := job.client
 			stop := context.AfterFunc(ctx, client.close)
-			_, job.err = client.send(ctx, tunnelCommand{Action: "prepare", Route: req})
+			if command.Action != "standby" || client.session() != nil {
+				_, job.err = client.send(ctx, command)
+			}
 			if !stop() && ctx.Err() != nil && job.err == nil {
 				job.err = ctx.Err()
 			}
@@ -105,6 +117,7 @@ func (m *manager) takeWarm(ctx context.Context) {
 }
 
 func (m *manager) closeWarm() {
+	m.nextWarm = nil
 	if job := m.warming; job != nil {
 		job.cancel()
 		<-job.done
@@ -121,16 +134,34 @@ func (m *manager) closeWarm() {
 
 func (m *manager) connectSystem(ctx context.Context, route request) (connection, error) {
 	begin := time.Now()
+	if runtime.GOOS == "windows" && m.current == nil && m.tunnelDevice != "" {
+		return connection{}, errors.New("上次连接尚未确认释放，请再次断开并检查网络。")
+	}
 	if m.current != nil && !m.current.info.System && m.current.running() {
 		return connection{}, errors.New("请先断开内置浏览器连接，再启动系统级 TUN。")
 	}
 	// The worker independently validates its final configuration before applying it.
 	before := m.current
+	// The service has not touched the active routes yet. If the network
+	// changes during preparation, sample it again immediately before activation.
+	type baseline struct {
+		value string
+		err   error
+	}
+	var snapshotReady chan baseline
+	var changed <-chan struct{}
+	if runtime.GOOS == "windows" && before == nil {
+		changed = networkSignal()
+		if changed != nil {
+			snapshotReady = make(chan baseline, 1)
+			go func() { value, err := beforeTunnel(ctx); snapshotReady <- baseline{value, err} }()
+		}
+	}
 	previousRoute := m.tunnelRoute
 	if before == nil {
 		// Normalize the expected IP locally. The service validates the full
 		// route at prepare time, including any changes since preloading.
-		if runtime.GOOS == "windows" && (m.idle != nil || m.warming != nil) {
+		if runtime.GOOS == "windows" {
 			if route.Exit != nil {
 				if err := route.Exit.validate(); err != nil {
 					return connection{}, err
@@ -156,7 +187,9 @@ func (m *manager) connectSystem(ctx context.Context, route request) (connection,
 		m.tunnel = client
 	}
 	if runtime.GOOS == "windows" && before == nil {
-		if result, err := m.tunnel.send(ctx, tunnelCommand{Action: "prepare", Route: route}); err != nil {
+		if session := m.tunnel.session(); session != nil && session.ticket != "" && session.prepared == routeFingerprint(route) {
+			m.timing.WarmHit = true
+		} else if result, err := m.tunnel.send(ctx, tunnelCommand{Action: "prepare", Route: route}); err != nil {
 			// An idle service can have exited. A fresh session is safe because
 			// no TUN has been activated yet.
 			m.tunnel.close()
@@ -177,7 +210,24 @@ func (m *manager) connectSystem(ctx context.Context, route request) (connection,
 		}
 	}
 	if before == nil {
-		snapshot, err := beforeTunnel(ctx)
+		var snapshot string
+		var err error
+		if snapshotReady != nil {
+			select {
+			case sample := <-snapshotReady:
+				snapshot, err = sample.value, sample.err
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+			select {
+			case <-changed:
+				snapshot = ""
+			default:
+			}
+		}
+		if snapshot == "" && ctx.Err() == nil {
+			snapshot, err = beforeTunnel(ctx)
+		}
 		if err != nil || ctx.Err() != nil {
 			m.tunnel.close()
 			m.tunnel = nil
@@ -188,6 +238,9 @@ func (m *manager) connectSystem(ctx context.Context, route request) (connection,
 	m.cancelChecks()
 	m.timing.PrepareMS = time.Since(begin).Milliseconds()
 	candidate, err := m.startSystemRoute(ctx, route)
+	if errors.Is(context.Cause(ctx), errUserStop) {
+		return connection{}, errUserStop
+	}
 	if err != nil {
 		if candidate == before && before != nil {
 			// The worker rejected the replacement without stopping the verified route.
@@ -199,6 +252,12 @@ func (m *manager) connectSystem(ctx context.Context, route request) (connection,
 		}
 		if before != nil && before.info.System && previousRoute != nil {
 			rollback, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			stopRollback := context.AfterFunc(ctx, func() {
+				if errors.Is(context.Cause(ctx), errUserStop) {
+					cancel()
+				}
+			})
+			defer stopRollback()
 			defer cancel()
 			if restored, restoreErr := m.startSystemRoute(rollback, *previousRoute); restoreErr == nil {
 				m.current = restored
@@ -216,14 +275,18 @@ func (m *manager) connectSystem(ctx context.Context, route request) (connection,
 	}
 	m.current = candidate
 	m.tunnelRoute = &route
+	previousFollow := m.followTimezone
 	m.followTimezone = route.FollowTimezone && m.stateDir != ""
 	m.startDeferredChecks()
-	if runtime.GOOS == "windows" && m.followTimezone && m.location != nil {
+	if runtime.GOOS == "windows" && previousFollow && !m.followTimezone && before != nil {
+		m.restoreTimezone(ctx)
+	}
+	if runtime.GOOS == "windows" && m.location != nil {
 		m.startLocation(candidate.info.IP)
 	} else {
 		m.updateLocation(ctx, candidate)
 	}
-	return m.status(), nil
+	return m.routeStatus(), nil
 }
 
 func (m *manager) startSystemRoute(ctx context.Context, route request) (*coreProcess, error) {
@@ -231,10 +294,15 @@ func (m *manager) startSystemRoute(ctx context.Context, route request) (*corePro
 	if runtime.GOOS == "windows" && m.current == nil {
 		// prepare and activate are serialized on the same authenticated session.
 		command = tunnelCommand{Action: "activate"}
+		if session := m.tunnel.session(); session != nil {
+			command.Ticket = session.ticket
+			m.tunnelDevice = session.device
+		}
 	}
 	begin := time.Now()
 	started, err := m.tunnel.send(ctx, command)
 	m.timing.SwitchMS += time.Since(begin).Milliseconds()
+	m.timing.FastRelay = started.Fast
 	if err != nil {
 		if started.Running && started.Device == m.tunnelDevice {
 			return m.current, err
@@ -253,7 +321,7 @@ func (m *manager) startSystemRoute(ctx context.Context, route request) (*corePro
 	verify, done := context.WithTimeout(ctx, 25*time.Second)
 	defer done()
 	begin = time.Now()
-	ip, err := probeSystem(verify, started.Device, candidate.probeURL, candidate.info.Expected)
+	ip, err := probeSystemTimed(verify, started.Device, candidate.probeURL, candidate.info.Expected, &m.timing)
 	m.timing.VerifyMS += time.Since(begin).Milliseconds()
 	if err != nil {
 		return nil, err
@@ -265,16 +333,26 @@ func (m *manager) startSystemRoute(ctx context.Context, route request) (*corePro
 }
 
 func probeSystem(ctx context.Context, device, address, expected string) (string, error) {
-	for pause := 20 * time.Millisecond; !systemRouteActive(ctx, device); pause = min(pause*2, 200*time.Millisecond) {
+	return probeSystemTimed(ctx, device, address, expected, &networkCheck{})
+}
+func probeSystemTimed(ctx context.Context, device, address, expected string, timing *networkCheck) (string, error) {
+	start := time.Now()
+	for pause := 20 * time.Millisecond; ; pause = min(pause*2, 200*time.Millisecond) {
+		signal := networkSignal()
+		if systemRouteActive(ctx, device) {
+			break
+		}
 		select {
 		case <-ctx.Done():
 			return "", errors.New("系统路径验证失败：公网路由未切换到本次 TUN。")
+		case <-signal:
 		case <-time.After(pause):
 		}
 	}
+	timing.RouteMS += time.Since(start).Milliseconds()
 	client := systemProbeClient()
 	defer client.CloseIdleConnections()
-	ip, err := verifySystemPath(ctx, client, probeTargets(address, true), expected, systemDNSIntercepted)
+	ip, err := verifySystemPathTimed(ctx, client, probeTargets(address, true), expected, systemDNSIntercepted, timing)
 	if err != nil {
 		return "", err
 	}
@@ -287,16 +365,30 @@ func probeSystem(ctx context.Context, device, address, expected string) (string,
 // The fresh DNS challenge proves interception. Cached addresses of individual
 // HTTPS sites must not prevent testing the actual system route.
 func verifySystemPath(ctx context.Context, client *http.Client, targets []string, expected string, lookup func(context.Context, string) bool) (string, error) {
+	return verifySystemPathTimed(ctx, client, targets, expected, lookup, &networkCheck{})
+}
+func verifySystemPathTimed(ctx context.Context, client *http.Client, targets []string, expected string, lookup func(context.Context, string) bool, timing *networkCheck) (string, error) {
+	start := time.Now()
 	task, cancel := context.WithCancel(ctx)
 	defer cancel()
 	dns := make(chan bool, 1)
 	go func() {
+		if runtime.GOOS == "windows" {
+			ok := raceDNS(task, lookup)
+			if !ok {
+				cancel()
+			}
+			timing.DNSMS += time.Since(start).Milliseconds()
+			dns <- ok
+			return
+		}
 		for attempt := 0; attempt < 3 && task.Err() == nil; attempt++ {
 			var nonce [8]byte
 			if _, err := rand.Read(nonce[:]); err != nil {
 				break
 			}
 			if lookup(task, "se-"+hex.EncodeToString(nonce[:])+".google.com") {
+				timing.DNSMS += time.Since(start).Milliseconds()
 				dns <- true
 				return
 			}
@@ -308,9 +400,11 @@ func verifySystemPath(ctx context.Context, client *http.Client, targets []string
 			}
 		}
 		cancel()
+		timing.DNSMS += time.Since(start).Milliseconds()
 		dns <- false
 	}()
-	ip, err := checkExitSites(task, client, targets, expected)
+	ip, err := checkExitSitesTimed(task, client, targets, expected, timing)
+	timing.ExitMS += time.Since(start).Milliseconds()
 	if err != nil || ip == "" {
 		cancel()
 	}
@@ -381,6 +475,9 @@ func (m *manager) verifySystem(ctx context.Context) (connection, error) {
 		done()
 	}
 	warning := <-web
+	if errors.Is(context.Cause(ctx), errUserStop) {
+		return connection{}, errUserStop
+	}
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 		defer cancel()
@@ -395,14 +492,42 @@ func (m *manager) verifySystem(ctx context.Context) (connection, error) {
 }
 
 func (m *manager) disconnectSystem(ctx context.Context) error {
-	m.stopLatency()
-	m.cancelChecks()
+	fast := m.tunnel.session() != nil
+	if fast {
+		// Invalidate the callbacks now. Buffered completions have no access to
+		// the new connection. The service cancels its own probes on stop.
+		if job := m.latency; job != nil {
+			if job.cancel != nil {
+				job.cancel()
+			}
+			m.latency = nil
+		}
+		if m.web != nil {
+			m.web.cancel()
+			m.web = nil
+		}
+		if m.locating != nil {
+			m.locating.cancel()
+			m.locating = nil
+		}
+	} else {
+		m.stopLatency()
+		m.cancelChecks()
+	}
 	var stopErr error
 	if m.tunnel != nil {
 		var reply tunnelReply
 		begin := time.Now()
 		reply, stopErr = m.tunnel.send(ctx, tunnelCommand{Action: "stop"})
 		m.timing.SwitchMS += time.Since(begin).Milliseconds()
+		if fast && stopErr == nil {
+			m.timing.StopMS = reply.StopMS
+			m.timezoneWarning = reply.ZoneError
+			m.zonePending = reply.ZonePending
+			if m.stopNotice != nil {
+				m.stopNotice()
+			}
+		}
 		if stopErr != nil || !reply.Warm {
 			m.tunnel.close()
 			m.tunnel = nil
@@ -412,7 +537,9 @@ func (m *manager) disconnectSystem(ctx context.Context) error {
 	m.current = nil
 	m.tunnelRoute = nil
 	begin := time.Now()
-	m.restoreTimezone(ctx)
+	if !fast || stopErr != nil {
+		m.restoreTimezone(ctx)
+	}
 	m.networkWarning = ""
 	actual, released := afterTunnel(ctx, device)
 	m.timing.RestoreMS = time.Since(begin).Milliseconds()
@@ -448,6 +575,13 @@ func (m *manager) inspectSystem(ctx context.Context) {
 		return
 	}
 	status, err := m.tunnel.send(ctx, tunnelCommand{Action: "status"})
+	if ctx.Err() == context.Canceled {
+		return
+	}
+	if m.zonePending && err == nil {
+		m.zonePending = status.ZonePending
+		m.timezoneWarning = status.ZoneError
+	}
 	if err == nil && status.Running && systemRouteActive(ctx, m.tunnelDevice) {
 		return
 	}
@@ -457,4 +591,37 @@ func (m *manager) inspectSystem(ctx context.Context) {
 	if m.networkWarning == "" {
 		m.networkWarning = "系统级网络服务已退出，已释放网络接管。"
 	}
+}
+
+// Windows DNS can stall during an interface transition. The first completed
+// positive challenge wins. Never use cached answers or the physical resolver.
+func raceDNS(ctx context.Context, lookup func(context.Context, string) bool) bool {
+	task, cancel := context.WithCancel(ctx)
+	defer cancel()
+	replies := make(chan bool, 3)
+	for _, pause := range []time.Duration{0, 120 * time.Millisecond, 500 * time.Millisecond} {
+		go func() {
+			if pause > 0 {
+				select {
+				case <-task.Done():
+					return
+				case <-time.After(pause):
+				}
+			}
+			var nonce [8]byte
+			_, err := rand.Read(nonce[:])
+			replies <- err == nil && task.Err() == nil && lookup(task, "se-"+hex.EncodeToString(nonce[:])+".google.com")
+		}()
+	}
+	for range 3 {
+		select {
+		case <-ctx.Done():
+			return false
+		case ok := <-replies:
+			if ok {
+				return ctx.Err() == nil
+			}
+		}
+	}
+	return false
 }

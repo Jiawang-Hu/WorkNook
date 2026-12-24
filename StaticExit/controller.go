@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -151,12 +152,15 @@ func (c *coreControl) update(ctx context.Context, config []byte) error {
 	if err = send(http.MethodPut, "/configs?force=true", payload); err != nil {
 		return err
 	}
-	var previous, next struct{ Rules, Proxies json.RawMessage }
+	var previous, next struct {
+		Rules, Proxies json.RawMessage
+		Groups         json.RawMessage `json:"proxy-groups"`
+	}
 	if json.Unmarshal(c.config, &previous) != nil || json.Unmarshal(config, &next) != nil {
 		return errors.New("无法确认分流规则。")
 	}
 	c.config = config
-	if !bytes.Equal(previous.Rules, next.Rules) || !bytes.Equal(previous.Proxies, next.Proxies) {
+	if !bytes.Equal(previous.Rules, next.Rules) || !bytes.Equal(previous.Proxies, next.Proxies) || !bytes.Equal(previous.Groups, next.Groups) {
 		// Existing connections may still use the old outbound. Treat a failed
 		// reset as a failed switch so apply can restore the previous policy.
 		if err := send(http.MethodDelete, "/connections", nil); err != nil {
@@ -173,6 +177,12 @@ func (c *coreControl) apply(ctx context.Context, base []byte) error {
 	}
 	old := c.config
 	if err = c.update(ctx, config); err != nil {
+		if runtime.GOOS == "windows" && ctx.Err() != nil {
+			// The caller may be stopping an active tunnel. Never re-enable it
+			// from a detached background rollback after cancellation.
+			c.config = nil
+			return err
+		}
 		if rollback := c.update(context.Background(), old); rollback != nil {
 			c.config = nil
 			return errors.New("热切换和回退均失败，请恢复上次配置。")

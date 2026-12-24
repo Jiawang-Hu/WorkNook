@@ -29,6 +29,7 @@ type networkAdapter struct {
 	name         string
 	up, vpn, tun bool
 	metric       uint32
+	luid         uint64
 	dns          []string
 }
 
@@ -59,11 +60,11 @@ func readWindowsAdapters(skip uint32) (map[int]networkAdapter, error) {
 			adapter := networkAdapter{
 				name: name, up: a.OperStatus == windows.IfOperStatusUp,
 				vpn:    windowsVPNAdapter(a.IfType, windowsAdapterText(a.Description)+" "+name),
-				metric: a.Ipv4Metric,
+				metric: a.Ipv4Metric, luid: a.Luid,
 			}
 			for addr := a.FirstUnicastAddress; addr != nil; addr = addr.Next {
 				ip, ok := netip.AddrFromSlice(addr.Address.IP())
-				if ok && tunNetwork.Contains(ip.Unmap()) {
+				if ok && (tunNetwork.Contains(ip.Unmap()) || ip == netip.MustParseAddr("fd3e:2a7c:8b12::1")) {
 					adapter.tun = true
 					break
 				}
@@ -90,7 +91,9 @@ type defaultRoute struct {
 	metric uint32
 }
 
-func windowsDefaultRoutes() ([]defaultRoute, error) {
+func windowsDefaultRoutes() ([]defaultRoute, error) { return checkedRoutes(0) }
+func checkedRoutes(retired uint64) ([]defaultRoute, error) {
+	const routeProtocolNetMgmt = 3 // MIB_IPPROTO_NETMGMT
 	var table *windows.MibIpForwardTable2
 	if err := windows.GetIpForwardTable2(windows.AF_UNSPEC, &table); err != nil {
 		return nil, err
@@ -98,6 +101,9 @@ func windowsDefaultRoutes() ([]defaultRoute, error) {
 	defer windows.FreeMibTable(unsafe.Pointer(table))
 	var routes []defaultRoute
 	for _, row := range table.Rows() {
+		if retired != 0 && row.InterfaceLuid == retired && row.Protocol == routeProtocolNetMgmt {
+			return nil, errors.New("TUN 路由尚未释放。")
+		}
 		if row.DestinationPrefix.PrefixLength != 0 {
 			continue
 		}
@@ -115,10 +121,23 @@ func windowsDefaultRoutes() ([]defaultRoute, error) {
 	return routes, nil
 }
 
+// The down Wintun adapter may advertise these three Windows defaults.
+func placeholderDNS(addresses []string) bool {
+	for _, dns := range addresses {
+		if dns != "fec0:0:0:ffff::1" && dns != "fec0:0:0:ffff::2" && dns != "fec0:0:0:ffff::3" {
+			return false
+		}
+	}
+	return true
+}
+
 func networkSnapshot(adapters map[int]networkAdapter, routes []defaultRoute) string {
 	// Enumeration order may vary. DNS priority within each adapter matters.
 	lines := []string{"windows"}
 	for index, a := range adapters {
+		if !a.up && !a.tun && strings.HasPrefix(a.name, "WorkNook-") && placeholderDNS(a.dns) {
+			continue
+		}
 		if len(a.dns) > 0 {
 			lines = append(lines, fmt.Sprintf("dns %d %s", index, strings.Join(a.dns, ",")))
 		}
@@ -141,19 +160,30 @@ func snapshotWithAdapters(ctx context.Context, adapters map[int]networkAdapter) 
 // Usually the worker has already released the interface. Verify removal and
 // DNS restoration from the same fresh enumeration in that common case.
 func afterTunnel(ctx context.Context, device string) (string, bool) {
-	var adapters map[int]networkAdapter
-	var err error
+	var snapshot string
 	released := waitTunnelRelease(ctx, 3200*time.Millisecond, func() bool {
-		adapters, err = windowsAdapters()
-		return device != "" && (err != nil || windowsTunnelBusy(adapters, device))
+		adapters, err := windowsAdapters()
+		if err != nil || windowsTunnelBusy(adapters, device) {
+			return true
+		}
+		var retired uint64
+		for _, a := range adapters {
+			if a.name != device {
+				continue
+			}
+			retired = a.luid
+			if !placeholderDNS(a.dns) {
+				return true
+			}
+		}
+		routes, err := checkedRoutes(retired)
+		if err != nil || ctx.Err() != nil {
+			return true
+		}
+		snapshot = networkSnapshot(adapters, routes)
+		return false
 	})
-	if !released {
-		return "", false
-	}
-	if err != nil {
-		return "", true
-	}
-	return snapshotWithAdapters(ctx, adapters), true
+	return snapshot, released
 }
 
 func beforeTunnel(ctx context.Context) (string, error) {
@@ -261,4 +291,24 @@ func delayInterface(ctx context.Context, tunnel string) (string, error) {
 		}
 	}
 	return "", errors.New("无法确认测速所用的外网网卡，请检查 Wi-Fi、以太网或 VPN 的默认路由。")
+}
+
+// Scope delay caches to the physical uplink. A parked WorkNook adapter must
+// not split caches just because Windows assigned it placeholder DNS entries.
+func delayNetwork() string {
+	adapters, err := windowsAdapters()
+	if err != nil {
+		return unknownNetwork
+	}
+	routes, err := windowsDefaultRoutes()
+	if err != nil {
+		return unknownNetwork
+	}
+	for index, a := range adapters {
+		if a.tun || strings.HasPrefix(a.name, "WorkNook-") {
+			delete(adapters, index)
+		}
+	}
+	routes = slices.DeleteFunc(routes, func(r defaultRoute) bool { _, ok := adapters[r.index]; return !ok })
+	return "win9|" + delayUplink(adapters, routes, -1) + "|" + networkSnapshot(adapters, routes)
 }

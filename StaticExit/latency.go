@@ -14,11 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
 
+const unknownNetwork = "unavailable"
 const delayTarget = "http://cp.cloudflare.com/generate_204"
 const delayBackup = "https://www.google.com/generate_204"
 const selectionDelayAge = 10 * time.Minute
@@ -29,6 +29,11 @@ const delayCacheVersion = "v8:"
 var errDelayTimeout = errors.New("节点测速超时。")
 
 type nodeLatency struct {
+	Rank uint16 `json:"rank,omitempty"` // same-site tie-breaker only
+
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
+	Site        int  `json:"site,omitempty"`
+
 	Attempts int    `json:"attempts,omitempty"`
 	TestedAt int64  `json:"testedAt,omitempty"`
 	Name     string `json:"name"`
@@ -39,6 +44,9 @@ type nodeLatency struct {
 
 // Keep measurements off the command loop so disconnect and route changes can preempt them.
 type latencyJob struct {
+	stream     uint64
+	delivered  []nodeLatency
+	source     request
 	started    time.Time
 	remote     *request
 	idleClient *tunnelClient
@@ -73,17 +81,30 @@ func (m *manager) stopLatency() {
 
 // Never store node names, addresses or credentials in the delay cache.
 type delayRecord struct {
-	Delay   uint16
-	OK      bool
-	Timeout bool
-	Tested  time.Time
+	Rank        uint16
+	Site        int
+	Unconfirmed bool
+	Delay       uint16
+	OK          bool
+	Timeout     bool
+	Tested      time.Time
 }
 
 func delayCache(path string, req request, results []nodeLatency) []nodeLatency {
-	if req.SubscriptionID == "" || !filepath.IsAbs(path) {
+	return delayCacheFile(path, req, results, false)
+}
+func delayCacheFile(path string, req request, results []nodeLatency, full bool) []nodeLatency {
+	if req.network == unknownNetwork || req.SubscriptionID == "" || !filepath.IsAbs(path) {
 		return nil
 	}
-	key := sha256.Sum256([]byte(req.SubscriptionID))
+	scope := req.SubscriptionID
+	if req.network != "" {
+		scope += "\x00" + req.network
+	}
+	key := sha256.Sum256([]byte(scope))
+	if full {
+		path = filepath.Join(path, "complete")
+	}
 	file := filepath.Join(path, "node-delays", hex.EncodeToString(key[:])+".json")
 	saved, _ := readSettingsFile[map[string]delayRecord](file)
 	if saved == nil && results == nil {
@@ -91,6 +112,9 @@ func delayCache(path string, req request, results []nodeLatency) []nodeLatency {
 	}
 	nodes, err := parseProxies([]byte(req.Text))
 	if err != nil {
+		return nil
+	}
+	if full && saved != nil && len(*saved) != len(nodes) {
 		return nil
 	}
 	byName := make(map[string]nodeLatency)
@@ -109,18 +133,26 @@ func delayCache(path string, req request, results []nodeLatency) []nodeLatency {
 		sum := sha256.Sum256(append([]byte(delayCacheVersion+delayTarget+"\n"), encoded...))
 		id := hex.EncodeToString(sum[:])
 		if row, ok := byName[name]; ok {
-			records[id] = delayRecord{row.Delay, row.OK, row.Timeout, now}
+			records[id] = delayRecord{Rank: row.Rank, Site: row.Site, Unconfirmed: row.Unconfirmed, Delay: row.Delay, OK: row.OK, Timeout: row.Timeout, Tested: now}
 		} else if saved != nil {
 			row, ok := (*saved)[id]
 			if !ok || row.Tested.IsZero() || row.Tested.After(now) || row.Delay > 5000 || row.OK != (row.Delay > 0) {
 				continue
 			}
 			records[id] = row
-			cached = append(cached, nodeLatency{TestedAt: row.Tested.UnixMilli(), Name: name, Delay: row.Delay, OK: row.OK, Timeout: row.Timeout})
+			cached = append(cached, nodeLatency{TestedAt: row.Tested.UnixMilli(), Name: name, Delay: row.Delay, OK: row.OK, Timeout: row.Timeout, Rank: row.Rank, Site: row.Site, Unconfirmed: row.Unconfirmed})
 		}
 	}
 	if results != nil {
 		_ = writeSettingsFile(file, records)
+		if !full && req.network != "" && req.Relay == "" && len(results) == len(nodes) && len(nodes) == len(records) {
+			for _, r := range results {
+				if r.Unconfirmed {
+					return cached
+				}
+			}
+			_ = writeSettingsFile(filepath.Join(path, "complete", "node-delays", filepath.Base(file)), records)
+		}
 	}
 	return cached
 }
@@ -151,14 +183,21 @@ func (m *manager) beginLatency(ctx context.Context, req request) (any, error) {
 	if m.current != nil && m.current.running() && m.current.source != req.Text {
 		return nil, errors.New("订阅与当前连接不一致，请重新应用所选订阅。")
 	}
+	if req.network == "" {
+		req.network = delayNetwork()
+	}
+	if m.sameBatch(req) {
+		m.latency.stream = 0
+		return map[string]any{"joined": true, "updates": m.latency.delivered}, nil
+	}
 	m.stopLatency()
-	job := &latencyJob{started: time.Now(), remote: &req}
+	job := &latencyJob{source: req, started: time.Now(), remote: &req}
 	command := tunnelCommand{Action: "startLatency", Route: request{Relay: req.Relay}}
 	if m.tunnel == nil {
 		// Do not wait for preloading. Fall back to a separate unprivileged
 		// controller if it isn't ready or the requested source differs.
 		m.collectWarm()
-		if m.idle == nil || m.current != nil {
+		if m.idle == nil || m.current != nil || (m.idle.session() != nil && m.idle.session().prepared == "") {
 			return m.startLatency(req, m.current), nil
 		}
 		job.idleClient = m.idle
@@ -174,20 +213,29 @@ func (m *manager) beginLatency(ctx context.Context, req request) (any, error) {
 	return map[string]any{"cached": delayCache(m.cache, req, nil)}, nil
 }
 
-func (m *manager) beginSelectionLatency(req request) (any, error) {
-	m.stopLatency()
+func (m *manager) sameBatch(req request) bool {
+	j := m.latency
+	return req.network != "" && req.network != unknownNetwork && j != nil && req.SubscriptionID != "" && req.Relay == "" && j.source.Relay == "" && j.source.SubscriptionID == req.SubscriptionID && j.source.Text == req.Text && j.source.network == req.network
+}
+func (m *manager) beginSelectionLatency(ctx context.Context, req request) (any, error) {
 	req.Relay = ""
+	req.network = delayNetwork()
+	if m.sameBatch(req) {
+		m.latency.stream = 0
+		return map[string]any{"joined": true, "updates": m.latency.delivered}, nil
+	}
+	m.stopLatency()
 	nodes, err := parseProxies([]byte(req.Text))
 	if err != nil {
 		return nil, err
 	}
-	cached := delayCache(m.cache, req, nil)
+	cached := delayCacheFile(m.cache, req, nil, req.network != "")
 	if len(cached) == len(nodes) && len(cached) > 0 {
 		testedAt := cached[0].TestedAt
 		complete := testedAt >= time.Now().Add(-selectionDelayAge).UnixMilli()
 		passed := false
 		for _, row := range cached {
-			complete = complete && row.TestedAt == testedAt
+			complete = complete && row.TestedAt == testedAt && !row.Unconfirmed
 			passed = passed || row.OK
 		}
 		if complete && passed {
@@ -197,15 +245,18 @@ func (m *manager) beginSelectionLatency(req request) (any, error) {
 	if len(nodes) > 256 {
 		return nil, errors.New("单次最多可测速 256 个节点。请手动选择节点。")
 	}
+	if runtime.GOOS == "windows" && (m.tunnel == nil || m.current != nil && m.current.source == req.Text) {
+		return m.beginLatency(ctx, req)
+	}
 	return m.startLatency(req, nil), nil
 }
 
 func (m *manager) startLatency(req request, active *coreProcess) any {
 	m.stopLatency()
 	ctx, cancel := context.WithTimeout(context.Background(), 96*time.Second)
-	// Each of at most 256 nodes publishes at most one success. Completion
+	// At most one provisional notice and one success per node. Completion
 	// and cancellation must never wait for the UI to read progress.
-	job := &latencyJob{started: time.Now(), cancel: cancel, done: make(chan struct{}), updates: make(chan nodeLatency, 256)}
+	job := &latencyJob{source: req, started: time.Now(), cancel: cancel, done: make(chan struct{}), updates: make(chan nodeLatency, 512)}
 	m.latency = job
 	cached := delayCache(m.cache, req, nil)
 	device := m.tunnelDevice
@@ -218,6 +269,9 @@ func (m *manager) startLatency(req request, active *coreProcess) any {
 		} else {
 			job.rows, job.err = m.measureNodes(ctx, req, delayTarget, device, job.updates)
 		}
+		if job.err == nil && req.network != "" && req.network != delayNetwork() {
+			job.err = errors.New("网络已变化，请重新测速。")
+		}
 		if job.err == nil && ctx.Err() == nil && m.cache != "" {
 			m.saveMeasurements(req, job.rows, live, time.Since(job.started))
 		}
@@ -228,7 +282,7 @@ func (m *manager) startLatency(req request, active *coreProcess) any {
 	return true
 }
 
-// Only successful rows are final before retries finish. The cache is updated
+// Only successful progress rows are final. The cache is updated
 // once, from the complete batch. Only the command loop consumes these deltas.
 func (job *latencyJob) progress() []nodeLatency {
 	rows := make([]nodeLatency, len(job.updates))
@@ -245,13 +299,14 @@ func pendingDelays(rows []nodeLatency) any {
 	return map[string]any{"pending": true, "updates": rows}
 }
 
-func (m *manager) latencyResult() (any, error) {
+func (m *manager) latencyResult() (any, error) { return m.latencyResultContext(context.Background()) }
+func (m *manager) latencyResultContext(ctx context.Context) (any, error) {
 	job := m.latency
 	if job == nil {
 		return nil, errors.New("测速已结束。")
 	}
 	if job.remote != nil {
-		reply, err := m.latencyClient(job).send(context.Background(), tunnelCommand{Action: "latencyResult"})
+		reply, err := m.latencyClient(job).send(ctx, tunnelCommand{Action: "latencyResult"})
 		if err == nil && reply.Pending {
 			return pendingDelays(reply.Rows), nil
 		}
@@ -272,6 +327,9 @@ func (m *manager) latencyResult() (any, error) {
 			}
 		}
 		m.latency = nil
+		if err == nil && job.source.network != "" && job.source.network != delayNetwork() {
+			return nil, errors.New("网络已变化，请重新测速。")
+		}
 		if err == nil {
 			if len(job.first) > 0 {
 				mergeDelayRetry(job.first, reply.Rows)
@@ -336,7 +394,7 @@ func (p *coreProcess) measure(ctx context.Context, req request, updates chan<- n
 			continue
 		}
 		alias := nodeAlias(i)
-		if name == p.info.Relay {
+		if name == p.info.Relay && !(runtime.GOOS == "windows" && len(nodes) > 1) {
 			alias = relayName
 		}
 		probes = append(probes, delayNode{name, alias, node["server"].(string)})
@@ -476,120 +534,29 @@ const delayPerHost = 24
 const windowsNodeBudget = 5 * time.Second
 const delayRequestBudget = 5500 * time.Millisecond
 
-// A second connection is allowed only when both pools have spare capacity.
-// Never cut short the original handshake to make room for a retry.
-type delaySlots struct{ all, host chan struct{} }
-
-func (s delaySlots) tryExtra() bool {
-	select {
-	case s.host <- struct{}{}:
-	default:
-		return false
-	}
-	select {
-	case s.all <- struct{}{}:
-		return true
-	default:
-		<-s.host
-		return false
-	}
-}
-
-func windowsDelay(ctx context.Context, process *coreProcess, slots delaySlots, attempt func(context.Context, int) nodeLatency) nodeLatency {
-	task, cancel := context.WithTimeout(ctx, windowsNodeBudget)
-	defer cancel()
-	deadline, _ := task.Deadline()
-	replies := make(chan nodeLatency, 2)
-	go func() { replies <- attempt(task, 1) }()
-	timer := time.NewTimer(950 * time.Millisecond)
-	defer timer.Stop()
-	var row nodeLatency
-	select {
-	case row = <-replies:
-	case <-timer.C:
-		if task.Err() == nil && process.running() && slots.tryExtra() {
-			go func() { replies <- attempt(task, 2) }()
-			row = <-replies
-			if row.OK {
-				cancel()
-			}
-			other := <-replies
-			<-slots.all
-			<-slots.host
-			if !row.OK {
-				row = other
-			}
-			row.Attempts = 2
-		} else {
-			row = <-replies
-		}
-	}
-	for !row.OK && row.Attempts < 3 && process.running() {
-		pause := 70 * time.Millisecond
-		if row.Attempts == 2 {
-			pause = 180 * time.Millisecond
-		}
-		if time.Until(deadline) < pause+200*time.Millisecond {
-			break
-		}
-		select {
-		case <-task.Done():
-			return row
-		case <-time.After(pause):
-		}
-		row = attempt(task, row.Attempts+1)
-	}
-	return row
-}
-
 func probeDelays(ctx context.Context, process *coreProcess, client *http.Client, route, secret, target string, nodes []delayNode, updates chan<- nodeLatency) ([]nodeLatency, error) {
-	suffix := "/delay?url=" + url.QueryEscape(target) + "&timeout="
-	backup := suffix
-	if runtime.GOOS == "windows" && target == delayTarget {
-		backup = "/delay?url=" + url.QueryEscape(delayBackup) + "&timeout="
+	if runtime.GOOS == "windows" {
+		return adaptiveDelays(ctx, process, client, route, secret, target, nodes, updates)
 	}
+	suffix := "/delay?url=" + url.QueryEscape(target) + "&timeout=5000"
 	results := make([]nodeLatency, len(nodes))
 	workers := max(8, (len(nodes)+15)/16)
-	if runtime.GOOS == "windows" {
-		workers = delayParallelism
-	}
 	attempt := func(ctx context.Context, i, number int) nodeLatency {
 		check, cancel := context.WithTimeout(ctx, delayRequestBudget)
 		defer cancel()
 		var result struct{ Delay *uint16 }
-		timeout := int64(5000)
-		if runtime.GOOS == "windows" {
-			// Round up to whole milliseconds for Mihomo. The parent context
-			// enforces the precise limit even during retries.
-			deadline, _ := check.Deadline()
-			timeout = max(1, (time.Until(deadline) + time.Millisecond - 1).Milliseconds())
-		}
-		query := suffix
-		if number == 2 {
-			query = backup
-		}
-		address := route + "/proxies/" + nodes[i].alias + query + strconv.FormatInt(timeout, 10)
-		if runtime.GOOS == "windows" {
-			address += "&expected=204"
-		}
+		address := route + "/proxies/" + nodes[i].alias + suffix
 		err := controllerJSON(check, client, address, secret, &result)
 		row := nodeLatency{Name: nodes[i].name, TestedAt: time.Now().UnixMilli(), Attempts: number}
 		if err == nil && result.Delay != nil && *result.Delay > 0 && *result.Delay <= 5000 {
 			row.Delay, row.OK = *result.Delay, true
-		} else if errors.Is(err, errDelayTimeout) || (errors.Is(err, context.DeadlineExceeded) && (runtime.GOOS != "windows" || check.Err() == context.DeadlineExceeded)) {
+		} else if errors.Is(err, errDelayTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			row.Timeout = true
 		}
 		return row
 	}
 	probe := func(ctx context.Context, i int, slots delaySlots) nodeLatency {
-		var row nodeLatency
-		if runtime.GOOS == "windows" {
-			row = windowsDelay(ctx, process, slots, func(task context.Context, n int) nodeLatency {
-				return attempt(task, i, n)
-			})
-		} else {
-			row = attempt(ctx, i, results[i].Attempts+1)
-		}
+		row := attempt(ctx, i, results[i].Attempts+1)
 		if row.OK && updates != nil && ctx.Err() == nil {
 			select {
 			case updates <- row:
@@ -599,7 +566,7 @@ func probeDelays(ctx context.Context, process *coreProcess, client *http.Client,
 		return row
 	}
 	runDelayRound(ctx, failedDelays(results), workers, nodes, results, probe)
-	if runtime.GOOS != "windows" {
+	{
 		// Only retry failed entries within the same job and on the same route.
 		// A retry cannot turn an unmeasured node into a cached success.
 		retryCtx, done := context.WithTimeout(ctx, 13*time.Second)
@@ -633,24 +600,17 @@ func runDelayRound(ctx context.Context, indices []int, workers int, nodes []dela
 	if len(indices) == 0 {
 		return
 	}
-	// Acquire the host slot first so one busy upstream cannot block unrelated
-	// relays. There are at most 256 entries, and each writes its own row.
+	if runtime.GOOS == "windows" {
+		adaptiveRound(ctx, indices, workers, nodes, rows, probe)
+		return
+	}
 	slots := make(chan struct{}, workers)
-	hosts := make(map[string]chan struct{})
 	var group sync.WaitGroup
 	for n, i := range indices {
 		if ctx.Err() != nil {
 			break
 		}
-		var gate chan struct{}
-		if runtime.GOOS == "windows" {
-			host := strings.ToLower(strings.TrimSuffix(nodes[i].host, "."))
-			gate = hosts[host]
-			if gate == nil {
-				gate = make(chan struct{}, min(delayPerHost, workers))
-				hosts[host] = gate
-			}
-		} else if n > 0 {
+		if n > 0 {
 			select {
 			case <-ctx.Done():
 				continue
@@ -660,14 +620,6 @@ func runDelayRound(ctx context.Context, indices []int, workers int, nodes []dela
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if gate != nil {
-				select {
-				case gate <- struct{}{}:
-					defer func() { <-gate }()
-				case <-ctx.Done():
-					return
-				}
-			}
 			select {
 			case slots <- struct{}{}:
 				defer func() { <-slots }()
@@ -680,7 +632,7 @@ func runDelayRound(ctx context.Context, indices []int, workers int, nodes []dela
 			if deadline, ok := ctx.Deadline(); ok && rows[i].Attempts > 0 && time.Until(deadline) < delayRequestBudget {
 				return
 			}
-			row := probe(ctx, i, delaySlots{slots, gate})
+			row := probe(ctx, i, delaySlots{})
 			if ctx.Err() == nil {
 				rows[i] = row
 			}
@@ -706,7 +658,9 @@ func controllerJSON(ctx context.Context, client *http.Client, address, secret st
 		return errDelayTimeout
 	}
 	if response.StatusCode != http.StatusOK {
-		return errors.New("Mihomo API rejected the request")
+		return errControllerRejected
 	}
 	return json.NewDecoder(io.LimitReader(response.Body, maxDocument)).Decode(result)
 }
+
+var errControllerRejected = errors.New("Mihomo API rejected the request")

@@ -2,6 +2,15 @@
 ;(()=>{
   const desktop=window.webkit.messageHandlers.desktop
   desktop.onCommand((cmd,data)=>{
+    if(cmd==='exitDelay'){exitDelayEvent(data);return}
+    if(cmd==='exitStopped'){
+      if(exitWorking==='disconnect'){
+        exitForwardingStopped=true
+        paintExitStatus()
+        measureExit('stop.acknowledged',exitStopStarted)
+      }
+      return
+    }
     if (cmd==='browserFailure') {
       const slot=$('.webPage')
       if (!slot || webID!==data.id || lastTab(webID)?.id!==data.tab) return

@@ -18,6 +18,9 @@ const maxMessage = 64 << 20
 const ipv4Probe = "https://api.ipify.org/"
 
 type request struct {
+	Stream         bool              `json:"stream,omitempty"`
+	Seq            uint64            `json:"seq,omitempty"`
+	network        string            // local cache scope, never supplied by IPC
 	SubscriptionID string            `json:"subscriptionID,omitempty"`
 	Action         string            `json:"action"`
 	URL            string            `json:"url"`
@@ -35,13 +38,17 @@ type request struct {
 }
 
 type response struct {
+	Stream uint64 `json:"stream,omitempty"`
+	Seq    uint64 `json:"seq,omitempty"`
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
 
 var networkBridge bool
+var errUserStop = errors.New("已请求断开连接。")
 
 func main() {
+	defer closeNetworkSignals()
 	if runPlatformServiceCommand() {
 		return
 	}
@@ -76,18 +83,25 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// The reader can also interrupt a periodic status check or an
+	// asynchronous timezone apply between ordinary requests.
+	background, stopBackground := context.WithCancel(ctx)
+	manager.background = background
 	type operation struct {
-		release context.CancelFunc
-		req     request
-		ctx     context.Context
+		nextBackground context.Context
+		release        context.CancelFunc
+		req            request
+		ctx            context.Context
 	}
 	requests := make(chan operation)
 	go func() {
 		defer cancel()
+		defer func() { stopBackground() }()
 		defer close(requests)
 		scanner := bufio.NewScanner(os.Stdin)
 		scanner.Buffer(nil, maxMessage)
-		var interrupt context.CancelFunc
+		var interrupt context.CancelCauseFunc
+		var connecting bool
 		for scanner.Scan() {
 			var req request
 			if json.Unmarshal(scanner.Bytes(), &req) != nil {
@@ -96,16 +110,26 @@ func main() {
 			// The bridge serializes normal commands. A cancellation signal has
 			// no separate reply and only targets the current system connection.
 			if req.Action == "cancelConnect" {
-				if interrupt != nil {
-					interrupt()
+				if interrupt != nil && connecting {
+					interrupt(context.Canceled)
 				}
 				continue
 			}
+			if req.Action == "disconnect" && interrupt != nil {
+				interrupt(errUserStop)
+			}
 			interrupt = nil
+			connecting = req.Action == "connect" && req.System
 			op := operation{req: req, ctx: ctx}
-			if req.Action == "connect" && req.System && runtime.GOOS == "windows" {
-				op.ctx, op.release = context.WithCancel(ctx)
-				interrupt = op.release
+			if runtime.GOOS == "windows" && req.Action == "disconnect" {
+				stopBackground()
+				op.nextBackground, stopBackground = context.WithCancel(ctx)
+			}
+			if runtime.GOOS == "windows" && req.Action != "disconnect" && req.Action != "installNetworkService" {
+				task, stop := context.WithCancelCause(ctx)
+				interrupt = stop
+				op.ctx = task
+				op.release = func() { stop(nil) }
 			}
 			select {
 			case requests <- op:
@@ -120,7 +144,15 @@ func main() {
 	encoder := json.NewEncoder(os.Stdout)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var updates <-chan time.Time
 	for {
+		if manager.latency != nil && manager.latency.stream != 0 {
+			if updates == nil {
+				updates = time.After(60 * time.Millisecond)
+			}
+		} else {
+			updates = nil
+		}
 		var req request
 		var requestCtx context.Context
 		var release context.CancelFunc
@@ -128,7 +160,46 @@ func main() {
 		if manager.locating != nil {
 			location = manager.locating.done
 		}
+		var warmed <-chan struct{}
+		if manager.warming != nil {
+			warmed = manager.warming.done
+		}
+		if manager.warming == nil && manager.nextWarm != nil && manager.latency == nil {
+			latest := manager.nextWarm
+			manager.nextWarm = nil
+			manager.prewarmSystem(*latest)
+			continue
+		}
 		select {
+		case <-warmed:
+			manager.collectWarm()
+			continue
+		case <-updates:
+			updates = nil
+			id := manager.latency.stream
+			batch, err := manager.latencyResultContext(manager.background)
+			if fields, ok := batch.(map[string]any); ok && manager.latency != nil {
+				// The renderer can adopt the job while an update is still in
+				// transit. Keep its successes available for quick selection.
+				rows, _ := fields["updates"].([]nodeLatency)
+				for _, row := range rows {
+					if row.OK {
+						manager.latency.delivered = append(manager.latency.delivered, row)
+					}
+				}
+			}
+			message := response{Stream: id, Result: batch}
+			if err != nil {
+				message.Error = err.Error()
+				message.Result = nil
+			}
+			if pending, ok := batch.(map[string]bool); ok && pending["pending"] && err == nil {
+				continue
+			}
+			if encoder.Encode(message) != nil {
+				return
+			}
+			continue
 		case result := <-location:
 			manager.finishLocation(result)
 			continue
@@ -138,8 +209,21 @@ func main() {
 			if manager.latency == nil && (manager.warming != nil || manager.idle != nil) && time.Now().After(manager.warmUntil) {
 				manager.closeWarm()
 			}
+			if manager.zonePending && manager.idle != nil && manager.latency == nil {
+				poll, finish := context.WithTimeout(ctx, time.Second)
+				result, err := manager.idle.send(poll, tunnelCommand{Action: "status"})
+				finish()
+				if err != nil {
+					manager.zonePending = false
+					manager.timezoneWarning = "暂时无法确认原系统时区是否恢复。"
+					manager.closeWarm()
+				} else {
+					manager.zonePending = result.ZonePending
+					manager.timezoneWarning = result.ZoneError
+				}
+			}
 			if manager.tunnel != nil {
-				inspect, done := context.WithTimeout(ctx, 3*time.Second)
+				inspect, done := context.WithTimeout(manager.background, 3*time.Second)
 				manager.inspectSystem(inspect)
 				done()
 			}
@@ -154,6 +238,9 @@ func main() {
 			if !open || ctx.Err() != nil {
 				return
 			}
+			if next.nextBackground != nil {
+				manager.background = next.nextBackground
+			}
 			req, requestCtx, release = next.req, next.ctx, next.release
 		}
 		limit := 40 * time.Second
@@ -163,7 +250,11 @@ func main() {
 		task, done := context.WithTimeout(requestCtx, limit)
 		started := time.Now()
 		manager.timing = networkCheck{Phase: req.Action}
+		if req.Action == "disconnect" && req.Seq != 0 && runtime.GOOS == "windows" {
+			manager.stopNotice = func() { _ = encoder.Encode(response{Seq: req.Seq, Result: map[string]bool{"forwardingStopped": true}}) }
+		}
 		result, err := manager.handle(task, req)
+		manager.stopNotice = nil
 		if release != nil {
 			release()
 		}
@@ -173,6 +264,7 @@ func main() {
 		if err != nil {
 			reply = response{Error: err.Error()}
 		}
+		reply.Seq = req.Seq
 		if encoder.Encode(reply) != nil {
 			return
 		}
@@ -279,7 +371,13 @@ func (m *manager) handle(ctx context.Context, req request) (any, error) {
 		}
 		return m.validateRoute(ctx, req) == nil, nil
 	case "connect":
-		m.stopLatency()
+		m.nextWarm = nil
+		if req.System && runtime.GOOS == "windows" && m.latency != nil && m.latency.remote != nil && m.latencyClient(m.latency).session() != nil {
+			// activate/start/prepare cancels in-service probes on the same connection.
+			m.latency = nil
+		} else {
+			m.stopLatency()
+		}
 		if runtime.GOOS == "windows" && req.System {
 			// The pinned worker validates every new route before applying it.
 			if !filepath.IsAbs(m.core) || !filepath.IsAbs(m.cache) {
@@ -299,14 +397,24 @@ func (m *manager) handle(ctx context.Context, req request) (any, error) {
 		m.closeWarm()
 		return m.connect(ctx, req)
 	case "startLatency":
-		return m.beginLatency(ctx, req)
+		result, err := m.beginLatency(ctx, req)
+		if err == nil && runtime.GOOS == "windows" && req.Stream && req.Seq != 0 && m.latency != nil {
+			m.latency.stream = req.Seq
+			fields, ok := result.(map[string]any)
+			if !ok {
+				fields = map[string]any{}
+			}
+			fields["stream"] = req.Seq
+			return fields, nil
+		}
+		return result, err
 	case "startSelectionLatency":
-		return m.beginSelectionLatency(req)
+		return m.beginSelectionLatency(ctx, req)
 	case "cancelLatency":
 		m.stopLatency()
 		return true, nil
 	case "latencyResult":
-		return m.latencyResult()
+		return m.latencyResultContext(ctx)
 	case "latency":
 		return m.measureNow(ctx, req)
 	case "verify":
@@ -315,14 +423,21 @@ func (m *manager) handle(ctx context.Context, req request) (any, error) {
 		}
 		return m.verify(ctx)
 	case "disconnect":
-		m.stopLatency()
+		m.nextWarm = nil
+		if m.warming != nil {
+			m.warming.cancel()
+		}
 		if m.tunnel != nil || m.tunnelDevice != "" {
 			if err := m.disconnectSystem(ctx); err != nil {
 				return nil, err
 			}
-			return m.status(), nil
+			return m.routeStatus(), nil
 		}
+		m.stopLatency()
 		m.stop()
+		if runtime.GOOS == "windows" && (m.zonePending || m.idle != nil) {
+			return m.routeStatus(), nil
+		}
 		m.restoreTimezone(ctx)
 		return m.status(), nil
 	default:

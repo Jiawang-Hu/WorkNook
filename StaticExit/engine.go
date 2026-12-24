@@ -87,6 +87,11 @@ func (p *coreProcess) stop() {
 }
 
 type manager struct {
+	background            context.Context
+	nextWarm              *request
+	zonePending           bool
+	stopNotice            func()
+	lastStatus            connection
 	core, cache, probeURL string
 	current               *coreProcess
 	stateDir              string
@@ -110,6 +115,9 @@ type manager struct {
 func (m *manager) status() connection {
 	m.collectChecks()
 	status := connection{State: "disconnected"}
+	if m.tunnelDevice != "" && m.current == nil {
+		status.State = "failed"
+	}
 	if m.current != nil {
 		if m.current.running() {
 			status = m.current.info
@@ -124,7 +132,32 @@ func (m *manager) status() connection {
 	status.ChromeLanguage = m.chromeLanguageState()
 	status.NetworkWarning = m.networkWarning
 	status.ServiceInstalled, status.ServiceNeedsUpdate = networkServiceState()
+	m.lastStatus = connection{ChromeLanguage: status.ChromeLanguage, ServiceInstalled: status.ServiceInstalled, ServiceNeedsUpdate: status.ServiceNeedsUpdate}
 	return status
+}
+
+// The next ordinary status refresh samples SCM and browser settings. Those
+// probes must not delay a verified route reply.
+func (m *manager) routeStatus() connection {
+	if runtime.GOOS != "windows" {
+		return m.status()
+	}
+	result := connection{State: "disconnected"}
+	if m.current != nil {
+		result = m.current.info
+		result.Proxy = nil
+		if !m.current.running() {
+			result.State = "failed"
+		}
+	} else if m.tunnelDevice != "" {
+		result.State = "failed"
+	}
+	result.ChromeLanguage = m.lastStatus.ChromeLanguage
+	result.ServiceInstalled = m.lastStatus.ServiceInstalled
+	result.ServiceNeedsUpdate = m.lastStatus.ServiceNeedsUpdate
+	result.NetworkWarning = m.networkWarning
+	result.TimezoneWarning = m.timezoneWarning
+	return result
 }
 
 func (m *manager) stop() {
@@ -356,7 +389,12 @@ func coreEnvironment() []string {
 }
 
 func makeConfig(req request, endpoint *proxyEndpoint, probeHost string) ([]byte, error) {
+	return buildRouteConfig(req, endpoint, probeHost, req.System && runtime.GOOS == "windows")
+}
+
+func buildRouteConfig(req request, endpoint *proxyEndpoint, probeHost string, selector bool) ([]byte, error) {
 	var proxies []map[string]any
+	var selected string
 	if req.Relay != "" {
 		nodes, err := parseProxies([]byte(req.Text))
 		if err != nil {
@@ -377,6 +415,10 @@ func makeConfig(req request, endpoint *proxyEndpoint, probeHost string) ([]byte,
 			if active {
 				found = true
 				node["name"] = relayName
+				if selector && len(nodes) > 1 {
+					selected = nodeAlias(i)
+					node["name"] = selected
+				}
 			} else {
 				node["name"] = nodeAlias(i)
 			}
@@ -442,14 +484,27 @@ func makeConfig(req request, endpoint *proxyEndpoint, probeHost string) ([]byte,
 	if runtime.GOOS == "darwin" && req.Relay != "" && !req.System {
 		dns = map[string]any{"enable": true, "ipv6": false, "enhanced-mode": "redir-host", "nameserver": []string{"system"}, "proxy-server-nameserver": []string{directResolver}}
 	}
-	return json.Marshal(map[string]any{
+	config := map[string]any{
 		"port": endpoint.Port, "allow-lan": false, "bind-address": "127.0.0.1",
 		"authentication": []string{endpoint.Username + ":" + endpoint.Password},
 		"mode":           "rule", "log-level": "silent", "find-process-mode": "off",
 		"tun": map[string]bool{"enable": false}, "dns": dns,
 		"profile":         map[string]bool{"store-selected": false, "store-fake-ip": false},
 		"geo-auto-update": false, "tcp-concurrent": true, "unified-delay": runtime.GOOS != "windows", "geodata-mode": false, "proxies": proxies, "rules": rules,
-	})
+	}
+	if selected != "" {
+		// Stable aliases allow changing the dialer of a static exit without
+		// recreating the adapter. Only whitelisted nodes reach the selector.
+		names := []string{selected}
+		for _, p := range proxies {
+			name := p["name"].(string)
+			if name != selected && name != exitName {
+				names = append(names, name)
+			}
+		}
+		config["proxy-groups"] = []any{map[string]any{"name": relayName, "type": "select", "proxies": names}}
+	}
+	return json.Marshal(config)
 }
 
 const whitelistLimit = 500

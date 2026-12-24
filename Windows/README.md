@@ -45,6 +45,8 @@ Gmail、Outlook、Microsoft 365、QQ 邮箱、iCloud 和部分自定义 HTTPS �
 
 首次使用时在应用设置中安装「网络服务」，安装或更新服务时由 Windows UAC 请求一次授权。服务使用 Program Files 中受管理员保护的 WorkNook 组件和校验过的 Mihomo，授权的 Windows 用户可按需启动服务。此后「开始连接」使用系统级 TUN，无需重复 UAC 授权。关窗到托盘会保持当前连接，退出或安装更新时会清理连接并恢复时区。启动后需要手动连接。
 
+本次升级包含网络服务变更。若设置页提示「更新网络服务」，完成更新后再测试连接和优先断开。预加载只在当前服务会话内有效。修改订阅、账号、静态 IP 或直连规则后会重新校验。后台准备失败时仍可按需启动服务。
+
 [Mac 原生源码逐文件对照记录](parity.md)列出了对应实现和平台差异。
 
 ## 构建和验证
@@ -71,13 +73,42 @@ npm.cmd run build
 
 Windows x64 的 Mihomo 使用 Go 1.27.5、Mihomo v1.19.35 和 sing-tun v0.4.30。构建脚本会选用固定工具链，首次构建需要下载缺少的 Go 模块。Windows 补丁见 `tun-core-build.mjs` 和 `tun-idle.go.in`。构建和服务安装均校验内核 SHA-256。切换路由时只复用本次会话创建的网卡，停用时结束数据包会话、移除路由并清空该网卡的地址和 DNS。
 
-真实网卡测试会临时切换系统路由，测试期间其他外网流量会中断。取得用户同意并关闭其他 VPN 和正在运行的 WorkNook 后，将 `WORKNOOK_TEST_NETWORK_SERVICE` 设为匹配已安装版本的 `WorkNookStaticExit.exe` 绝对路径，`WORKNOOK_TEST_LOCAL_TUN` 设为 `warm`，在 StaticExit 中运行 `go test -run TestWindowsLocalTunnelTiming -v -count=1`。测试通过本机 SOCKS 和临时 HTTPS 服务验证实测路径，检查网卡复用以及断开后原路由和 DNS 的恢复。
+真实网卡测试会临时切换系统路由，测试期间其他外网流量会中断。取得用户同意并关闭其他 VPN 和正在运行的 WorkNook 后，将 `WORKNOOK_TEST_NETWORK_SERVICE` 设为匹配已安装版本的 `WorkNookStaticExit.exe` 绝对路径，`WORKNOOK_TEST_LOCAL_TUN` 分别设为 `cold` 和 `warm`，在 StaticExit 中运行 `go test -run TestWindowsLocalTunnelTiming -v -count=1`。测试通过本机 SOCKS 和临时 HTTPS 服务验证实测路径，检查网卡复用以及断开后原路由和 DNS 的恢复。
 
 静态出口测试使用临时资料库和模拟服务回包，覆盖安装与更新状态、CSV 加密入库、旧版资料兼容以及系统出口和 DNS 验证。真实系统接管可在已安装网络服务和具备测试出口的机器上检查首次安装 UAC、后续免 UAC 连接、DNS、第三方应用流量、`.exe` 直连、断开或退出后的时区和路由恢复。在 `StaticExit/` 中运行 `go test ./...` 可测试共享后端，设置 `WORKNOOK_TEST_MIHOMO` 为构建产物中 `mihomo.exe` 的绝对路径可运行真实内核用例。
 
 已安装网络服务且未连接时，以普通用户身份设置 `WORKNOOK_TEST_NETWORK_SERVICE` 为当前安装版本对应的打包 `WorkNookStaticExit.exe` 的绝对路径，再运行 `go test -run TestWindowsInstalledServiceReconnect -count=1`，可验证重复建立和关闭网络服务会话无需管理员权限，也无需订阅或出口账号。
 
 在 `StaticExit/` 中运行 `go test -run '^$' -bench BenchmarkWindows -benchtime=1x -count=5` 可分别测量系统网卡、DNS 和默认路由读取，以及 256 个节点的并发调度。设置 `WORKNOOK_TEST_MIHOMO` 后还会测量真实内核冷启动并通过同一本机模拟代理测试 256 个节点的总耗时。这些基准不修改系统路由，不读取订阅，无法代表真实公网线路的完整连接时间。
+
+### 静态出口性能验收
+
+在仓库根目录运行 `node --test Tests/*.mjs Windows/tests/static-exit-priority.test.cjs`。在 `StaticExit/` 中使用 Go 1.25 或更新版本运行 `go test -run '^TestAdaptiveProbeReplay$' -count=21 -v`。虚拟时钟回放覆盖同主机拥塞、主站中断、双站无响应和慢握手，记录整批耗时、峰值并发及漏测数。回放不加载网卡驱动。验证 HTTP 204 时使用打包的 Windows 内核，它包含随请求取消和拒绝非预期状态码的补丁。
+
+Windows 测试窗口可通过 `performance.getEntriesByType('measure').filter(row=>row.name.startsWith('worknook.exit.'))` 查看本次窗口的操作耗时。每个名称最多保留 64 条，单位为毫秒。名称不含节点、地址或账号。后端的 `network-checks.json` 仅供本机排查，计时从后端收到请求开始。
+
+| 项目 | 窗口计时名称（省略 `worknook.exit.`） | 核对方法 |
+| --- | --- | --- |
+| 连接 | `connect.verified`、`selectRelay.verified` | 分开比较冷启动、预热命中、自动选点和在线换线。另计失败、取消和重试。查看后端的 WarmHit、FastRelay、PrepareMS、RouteMS、DNSMS、TCPMS、TLSMS、FirstByteMS 和 VerifyMS。并发阶段不可直接相加。 |
+| 断开 | `stop.ui`、`stop.acknowledged`、`stop.confirmed` | 分别表示界面更新、服务确认停转、管理端确认网络释放。用持续传输的模拟流量额外核对最后一个转发包。核对断开后默认路由、DNS、时区和外网访问。 |
+| 测全部节点 | `batch.first`、`batch.90`、`batch.complete` | 记录首条进度、90% 节点有首轮结果、整批结束。分别统计成功、失败、超时、未确认。 |
+
+在相同 Windows 设备、订阅、网络、缓存状态和选点模式下交替运行新旧版本。旧版没有窗口计时时，用同一套界面自动化记录两个版本的点击和完成时间。分场景报告中位数和 P95。连接目标要求同场景旧版中位数除以新版中位数达到 20。断开目标为 P95 界面响应 50 毫秒内、实际停转 300 毫秒内、正常网络恢复确认 1 秒内。全量测速目标为 256 个混合节点的中位数缩短至少 30%，P95 不回退，已知样本无误判。
+
+#### 调度回放结果
+
+以分支提交 `4b9526a` 为旧版，两版各回放 51 轮。以下时间来自 Go 虚拟时钟，排除了内核启动、界面、网卡和公网连接时间。混合场景包含 160 个正常节点、32 个仅备用站可用的节点、32 个首站需 4.2 秒的慢节点和 32 个双站无响应的节点。
+
+| 256 个不同主机 | 旧版整批中位数 | 新版整批中位数 | 新版测通数 |
+| --- | ---: | ---: | ---: |
+| 混合场景 | 10.10 秒 | 6.25 秒 | 224 |
+| 首站失联，备用站 80 毫秒 | 20.00 秒 | 1.51 秒 | 256 |
+| 首站 100 毫秒 | 0.40 秒 | 0.30 秒 | 256 |
+| 两站均无响应 | 20.00 秒 | 20.00 秒 | 0，均未确认 |
+
+混合场景 P95 从 10.10 秒降到 9.75 秒。旧版漏测可用节点的中位数为 21，新版 51 轮都找全了 224 个可用节点，未把失联节点判为可用。此回放只用于评估调度和结果分类。
+
+### 打包
 
 可直接运行 `node build.mjs --output-name=WorkNook-win-x64-<名称>` 创建独立输出目录。`--verification` 构建独立验收 EXE，启动后生成三条示例项目、导入来源和拖出目标，数据均位于新建的系统临时目录。正式 EXE 也可通过 `--verify-materials` 使用相同的独立验收模式。
 

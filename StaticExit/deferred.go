@@ -69,7 +69,11 @@ func (m *manager) finishLocation(location *exitLocation) {
 	}
 	m.current.info.Location = location
 	if m.followTimezone {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		parent := m.background
+		if parent == nil {
+			parent = context.Background()
+		}
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
 		m.applyLocationTimezone(ctx, m.current)
 	}

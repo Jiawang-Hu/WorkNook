@@ -16,13 +16,13 @@ import (
 
 func TestSelectionLatencyUsesCompleteRecentBatch(t *testing.T) {
 	m := manager{cache: t.TempDir()}
-	req := request{SubscriptionID: "fixture", Text: `proxies:
+	req := request{network: delayNetwork(), SubscriptionID: "fixture", Text: `proxies:
 - {name: first, type: socks5, server: relay.example, port: 1080}
 - {name: second, type: socks5, server: other.example, port: 1080}`}
 	first := nodeLatency{Name: "first", OK: true, Delay: 100}
 	second := nodeLatency{Name: "second", Timeout: true}
 	delayCache(m.cache, req, []nodeLatency{first})
-	result, err := m.beginSelectionLatency(req)
+	result, err := m.beginSelectionLatency(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestSelectionLatencyUsesCompleteRecentBatch(t *testing.T) {
 	}
 	m.stopLatency()
 	delayCache(m.cache, req, []nodeLatency{first, second})
-	result, err = m.beginSelectionLatency(req)
+	result, err = m.beginSelectionLatency(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,8 @@ func TestDelayPermanentFailureReplacesSuccess(t *testing.T) {
 	m := manager{cache: dir}
 	m.saveMeasurements(req, rows, false, 0)
 	cached := delayCache(dir, req, nil)
-	if len(cached) != 2 || !cached[0].Timeout || cached[1].Timeout || cached[0].OK || cached[1].OK || cached[0].Delay != 0 || cached[1].Delay != 0 {
+	wantTimeout := runtime.GOOS != "windows"
+	if len(cached) != 2 || cached[0].Timeout != wantTimeout || cached[0].Unconfirmed == wantTimeout || cached[1].Timeout || cached[0].OK || cached[1].OK || cached[0].Delay != 0 || cached[1].Delay != 0 {
 		t.Fatal(cached)
 	}
 	checks, err := readSettingsFile[[]networkCheck](filepath.Join(dir, "network-checks.json"))
@@ -137,7 +138,7 @@ func TestDelayPermanentFailureReplacesSuccess(t *testing.T) {
 		t.Fatal("missing diagnostics")
 	}
 	counts := (*checks)[0].Nodes["socks5"]
-	if counts.Retried != 2 || counts.Recovered != 0 || counts.TimedOut != 1 {
+	if counts.Retried != 2 || counts.Recovered != 0 || counts.TimedOut+counts.Unconfirmed != 1 {
 		t.Fatal(counts)
 	}
 }
@@ -209,5 +210,69 @@ func TestAlreadyInstalledWorkerRetry(t *testing.T) {
 	rows := reply.(map[string]any)["rows"].([]nodeLatency)
 	if len(rows) != 2 || rows[0].Delay != 101 || rows[1].Delay != 111 || rows[1].Timeout || rows[1].Attempts != 2 {
 		t.Fatal(rows)
+	}
+}
+
+func TestCompleteDelayCacheAndInFlightIsolation(t *testing.T) {
+	req := request{Text: "proxies: [{name: a, type: socks5, server: a.invalid, port: 80}, {name: b, type: socks5, server: b.invalid, port: 81}]", SubscriptionID: "fixture", network: "wifi-1"}
+	m := manager{cache: t.TempDir(), latency: &latencyJob{source: req}}
+	if !m.sameBatch(req) {
+		t.Fatal("identical measurement not reused")
+	}
+	rows := []nodeLatency{{Name: "a", OK: true, Delay: 70}, {Name: "b", OK: true, Delay: 55}}
+	delayCache(m.cache, req, rows)
+	single := req
+	single.Relay = "a"
+	delayCache(m.cache, single, []nodeLatency{{Name: "a", OK: true, Delay: 1}})
+	if m.sameBatch(single) {
+		t.Fatal("single probe joined a full batch")
+	}
+	rows[0] = nodeLatency{Name: "a", Unconfirmed: true}
+	delayCache(m.cache, req, rows)
+	if got := delayCacheFile(m.cache, req, nil, true); len(got) != 2 || got[0].Delay != 70 {
+		t.Fatal("incomplete measurement replaced full batch")
+	}
+	for _, change := range []func(*request){
+		func(r *request) { r.network = "wifi-2" },
+		func(r *request) { r.network = unknownNetwork },
+		func(r *request) { r.SubscriptionID = "other" },
+		func(r *request) { r.Text = "proxies: [{name: a, type: socks5, server: changed.invalid, port: 80}]" },
+	} {
+		other := req
+		change(&other)
+		if m.sameBatch(other) || len(delayCacheFile(m.cache, other, nil, true)) != 0 {
+			t.Fatal("crossed cache boundary")
+		}
+	}
+}
+
+func TestShortGatewayTimeoutIsNotProof(t *testing.T) {
+	client := &http.Client{Transport: mockTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/proxies/ok/delay" {
+			return mockResponse(200, `{"delay":50}`)
+		}
+		return mockResponse(504, "")
+	})}
+	rows, err := adaptiveDelays(t.Context(), &coreProcess{}, client, "http://localhost", "", delayTarget, []delayNode{{"ok", "ok", "a"}, {"error", "error", "b"}}, nil)
+	if err != nil || !rows[0].OK || rows[1].OK || rows[1].Timeout || !rows[1].Unconfirmed || rows[1].Attempts != 3 {
+		t.Fatal("premature gateway error", rows, err)
+	}
+}
+
+func TestRankingDoesNotReplaceMeasurements(t *testing.T) {
+	rows := []nodeLatency{
+		{Site: 1, OK: true, Delay: 75, Attempts: 1},
+		{Site: 2, OK: true, Delay: 45, Attempts: 2},
+		{Site: 2, OK: true, Delay: 120, Attempts: 3},
+		{Site: 1, OK: true, Delay: 110, Attempts: 1},
+	}
+	compareSites(t.Context(), rows, func(ctx context.Context, i, site, attempt int) nodeLatency {
+		if i != 1 || site != 1 || attempt != 3 {
+			t.Error("unexpected recheck")
+		}
+		return nodeLatency{OK: true, Delay: 105}
+	})
+	if rows[0].Rank != 75 || rows[1].Rank != 105 || rows[1].Delay != 45 || rows[2].Rank != 0 || rows[3].Rank != 110 {
+		t.Fatal("different sites compared as equivalent", rows)
 	}
 }

@@ -486,3 +486,154 @@ test('a browser-only reply cannot satisfy a system connection',async()=>{
  assert.deepEqual(actions,['connect','disconnect','status'])
  assert.equal(db.staticExit.pending,undefined)
 })
+
+test('Windows stop bypasses a stalled poll and live measurement, coalesces clicks and rejects late events',async()=>{
+ const {ctx}=selectionFixture()
+ const actions=[]
+ let stop
+ ctx.native=(_,action)=>{
+  actions.push(action)
+  return new Promise(resolve=>{stop=resolve})
+ }
+ vm.runInContext("exitStatusPending=new Promise(()=>{});exitLatencyJob={stream:4,id:'original',text:'original-yaml',ready:new Set()}",ctx)
+ const first=ctx.staticExitAction('disconnect'),again=ctx.staticExitAction('disconnect')
+ assert.deepEqual(actions,['disconnect'])
+ assert.equal(vm.runInContext("exitWorking",ctx),'disconnect')
+ ctx.exitDelayEvent({stream:4,result:{rows:[{name:'当前节点',ok:true,delay:10}]}})
+ stop({state:'disconnected'})
+ await Promise.all([first,again])
+ assert.equal(vm.runInContext("exitStatus.state==='disconnected'&&!exitLatencyJob&&!exitLatencies.size&&!exitWorking",ctx),true)
+})
+
+test('Windows ignores a verification that returns after stop',async()=>{
+ const {ctx}=selectionFixture()
+ let reply
+ const actions=[]
+ ctx.native=(_,action)=>{
+  actions.push(action)
+  if(action==='verify')return new Promise(resolve=>{reply=resolve})
+  return {state:'disconnected'}
+ }
+ const verify=ctx.staticExitAction('verify')
+ await new Promise(resolve=>setImmediate(resolve))
+ await ctx.staticExitAction('disconnect')
+ reply({state:'connected',dns:true,system:true})
+ await verify
+ assert.deepEqual(actions,['verify','disconnect'])
+ assert.equal(vm.runInContext("exitStatus.state==='disconnected'&&!exitWorking&&!exitInterrupted",ctx),true)
+})
+
+test('Windows shares full measurements and only uses early successes with fast selection enabled',async()=>{
+ for(const quick of [false,true]){
+  const {ctx,db}=selectionFixture(false)
+  ctx.candidate.nodes.push({name:'第三节点'},{name:'最后节点'})
+  const calls=[]
+  ctx.native=async(_,action,payload)=>{
+   calls.push(action)
+   if(action==='startSelectionLatency')return {joined:true}
+   if(action==='latencyResult')return {rows:[{name:'最后节点',ok:true,delay:8},{name:'替换节点',ok:true,delay:40}]}
+   return {state:'connected',system:true,dns:true,relay:payload.relay}
+  }
+  vm.runInContext(`db.staticExit.connection=subscriptionSelection(candidate,exitDraft)
+    exitDraft={...exitDefaultDraft(),quickRelay:${quick}}
+    exitLatencyJob={id:candidate.id,text:candidate.text,stream:10,ready:new Set()}`,ctx)
+  const updates=['替换节点','较快节点','第三节点'].map((name,i)=>({name,ok:true,delay:40-i*10}))
+  ctx.exitDelayEvent({stream:9,result:{rows:updates}})
+  assert.equal(vm.runInContext('exitLatencyJob.ready.size',ctx),0)
+  ctx.exitDelayEvent({stream:10,result:{pending:true,updates}})
+  await ctx.staticExitAction('connect')
+  assert.deepEqual(calls,['startSelectionLatency',quick?'cancelLatency':'latencyResult','connect'])
+  assert.equal(db.staticExit.connection.relay,quick?'第三节点':'最后节点')
+ }
+})
+
+test('Windows automatic selection compares the same site and distinguishes provisional results',async()=>{
+ const {ctx}=selectionFixture(false)
+ ctx.native=async()=>({rows:[
+  {name:'替换节点',ok:true,delay:20,rank:110,site:2},
+  {name:'较快节点',ok:true,delay:70,rank:70,site:1}
+ ]})
+ vm.runInContext("exitLatencyJob={stream:1,id:'original',text:'original-yaml',ready:new Set()}",ctx)
+ ctx.exitDelayEvent({stream:1,result:{pending:true,updates:[{name:'当前节点',unconfirmed:true}]}})
+ assert.equal(vm.runInContext("exitLatencyJob.ready.size===0&&exitLatencyJob.review.size===1",ctx),true)
+ assert.match(vm.runInContext("exitNodeLabel('original','当前节点')",ctx),/未确认/)
+ assert.equal(await ctx.chooseFastestExitRelay(ctx.candidate),'较快节点')
+})
+
+test('a vault save completing after Windows stop cannot activate the old route',async()=>{
+ const {ctx,db}=selectionFixture(false)
+ const calls=[]
+ let finish
+ ctx.commit=async change=>{
+  if(!finish)await new Promise(resolve=>{finish=resolve})
+  change()
+  return true
+ }
+ ctx.native=async(_,action)=>{calls.push(action);return {state:'disconnected'}}
+ const connect=ctx.staticExitAction('connect')
+ await new Promise(resolve=>setImmediate(resolve))
+ await ctx.staticExitAction('disconnect')
+ finish()
+ await connect
+ assert.deepEqual(calls,['disconnect'])
+ assert.equal(db.staticExit.pending,undefined)
+})
+
+test('Windows buffers progress that arrives before the IPC start response',async()=>{
+ const {ctx}=selectionFixture(false)
+ const times=[]
+ ctx.performance={now:()=>0,getEntriesByName:()=>[],measure:name=>times.push(name)}
+ ctx.native=async(_,action)=>{
+  assert.equal(action,'startLatency')
+  ctx.exitDelayEvent({stream:3,result:{rows:[{name:'当前节点',ok:true,delay:1}]}})
+  ctx.exitDelayEvent({stream:4,result:{rows:[{name:'当前节点',ok:true,delay:69}]}})
+  return {stream:4}
+ }
+ await ctx.startExitLatency('',false,true,0)
+ assert.equal(vm.runInContext('exitLatencyJob',ctx),null)
+ assert.match(vm.runInContext("exitNodeLabel('original','当前节点')",ctx),/69 ms/)
+ assert.deepEqual(times,['worknook.exit.batch.first','worknook.exit.batch.90','worknook.exit.batch.complete'])
+})
+
+test('fast selection starts its 150 ms window after the first success',async()=>{
+ const {ctx}=selectionFixture(false)
+ let now=1000,first
+ ctx.Date={now:()=>now}
+ ctx.setTimeout=(run,ms)=>{now+=ms;queueMicrotask(run)}
+ ctx.native=async(_,action)=>{
+  if(action==='startSelectionLatency')return {}
+  if(action==='latencyResult'){
+   if(now<1400)return {pending:true}
+   first??=now
+   return {pending:true,updates:[{name:'较快节点',ok:true,delay:10}]}
+  }
+  assert.equal(action,'cancelLatency')
+  return true
+ }
+ assert.equal(await ctx.chooseFastestExitRelay(ctx.candidate,true),'较快节点')
+ assert.equal(now-first,150)
+})
+
+test('WebKit retains the existing polling and ordered disconnect path',async()=>{
+ const {ctx}=selectionFixture()
+ ctx.window={}
+ const calls=[]
+ ctx.native=async(_,action,payload)=>{
+  calls.push(action)
+  if(action==='startLatency'){
+   assert.equal('stream' in payload,false)
+   return {}
+  }
+  return {state:'disconnected'}
+ }
+ await ctx.startExitLatency('',false,true)
+ let release
+ ctx.blocked=new Promise(resolve=>{release=resolve})
+ vm.runInContext("exitStatusPending=blocked",ctx)
+ const stop=ctx.staticExitAction('disconnect')
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.deepEqual(calls,['startLatency'])
+ release()
+ await stop
+ assert.deepEqual(calls,['startLatency','cancelLatency','disconnect'])
+})

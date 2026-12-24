@@ -26,11 +26,21 @@ func TestWindowsPreparedActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var enabled atomic.Bool
+	var enabled, closed atomic.Bool
 	api := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "PATCH /configs":
-			enabled.Store(true)
+			var body struct{ Tun struct{ Enable bool } }
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				t.Error("bad patch")
+			}
+			enabled.Store(body.Tun.Enable)
+			w.WriteHeader(204)
+		case "DELETE /connections":
+			if enabled.Load() {
+				t.Error("closing streams before TUN stopped")
+			}
+			closed.Store(true)
 			w.WriteHeader(204)
 		case "GET /configs":
 			fmt.Fprintf(w, `{"tun":{"enable":%t}}`, enabled.Load())
@@ -44,7 +54,7 @@ func TestWindowsPreparedActivation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	server, client := net.Pipe()
-	worker := tunnelClient{client, tunnelScanner(client)}
+	worker := tunnelClient{&serviceSession{Conn: client}, tunnelScanner(client)}
 	defer worker.close()
 	done := make(chan error, 1)
 	var validations atomic.Int32
@@ -73,6 +83,7 @@ func TestWindowsPreparedActivation(t *testing.T) {
 	if err := prepare(); err != nil {
 		t.Fatal(err)
 	}
+	revoked := worker.session().ticket
 	route.Exit.Password = "changed-password"
 	if err := prepare(); err == nil {
 		t.Fatal("reused a stale route")
@@ -85,8 +96,24 @@ func TestWindowsPreparedActivation(t *testing.T) {
 	if err := prepare(); err != nil {
 		t.Fatal(err)
 	}
-	if reply, err := activate(); err != nil || !reply.Running || validations.Load() != 2 || !enabled.Load() {
+	ticket := worker.session().ticket
+	if ticket == "" || ticket == revoked || worker.session().prepared != routeFingerprint(route) {
+		t.Fatal("ticket missing or bound to a different route")
+	}
+	if _, err := worker.send(ctx, tunnelCommand{Action: "status"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.send(ctx, tunnelCommand{Action: "activate", Ticket: revoked}); err == nil || enabled.Load() {
+		t.Fatal("stale ticket activated")
+	}
+	if reply, err := worker.send(ctx, tunnelCommand{Action: "activate", Ticket: ticket}); err != nil || !reply.Running || validations.Load() != 2 || !enabled.Load() {
 		t.Fatal("activation", err, validations.Load())
+	}
+	if reply, err := worker.send(ctx, tunnelCommand{Action: "stop"}); err != nil || reply.Running || !reply.Warm || enabled.Load() || !closed.Load() || worker.session().ticket != ticket {
+		t.Fatal("warm stop did not release forwarding and close its streams", err)
+	}
+	if reply, err := worker.send(ctx, tunnelCommand{Action: "activate", Ticket: ticket}); err != nil || !reply.Running || !enabled.Load() || validations.Load() != 2 {
+		t.Fatal("warm activation required another prepare", err)
 	}
 	worker.close()
 	if err := <-done; err != nil {
@@ -329,13 +356,23 @@ func TestWindowsLocalTunnelTiming(t *testing.T) {
 		begin = time.Now()
 	}
 	for i := 0; i < 2; i++ {
-		command := tunnelCommand{Action: "start", Route: route}
-		if mode == "warm" {
-			if prepared, err := client.send(ctx, tunnelCommand{Action: "prepare", Route: route}); err != nil || !prepared.Warm {
-				t.Fatal("repeat prepare", err)
-			}
-			command = tunnelCommand{Action: "activate"}
+		s := client.session()
+		if s == nil {
+			t.Fatal("update the installed service for protocol v2")
 		}
+		if mode == "cold" {
+			if prepared, err := client.send(ctx, tunnelCommand{Action: "prepare", Route: route}); err != nil || !prepared.Warm {
+				t.Fatal("cold prepare", err)
+			}
+			snapshot, err = beforeTunnel(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s.prepared != routeFingerprint(route) {
+			t.Fatal("missing or stale preparation ticket")
+		}
+		command := tunnelCommand{Action: "activate", Ticket: s.ticket}
 		reply, err := client.send(ctx, command)
 		if err != nil || !reply.Running || reply.Device == "" {
 			t.Fatal("start", err)
@@ -357,7 +394,7 @@ func TestWindowsLocalTunnelTiming(t *testing.T) {
 		end := time.Now()
 		stopped, err := client.send(ctx, tunnelCommand{Action: "stop"})
 		actual, released := afterTunnel(ctx, reply.Device)
-		t.Log("start", started.Sub(begin), "route", routed.Sub(started), "DNS+TLS", end.Sub(routed), "total", end.Sub(begin), "stop", time.Since(end), "warm", stopped.Warm, "restored", actual == snapshot)
+		t.Log("start", started.Sub(begin), "route", routed.Sub(started), "DNS+TLS", end.Sub(routed), "total", end.Sub(begin), "workerStopMS", stopped.StopMS, "stop", time.Since(end), "warm", stopped.Warm, "restored", actual == snapshot)
 		if err != nil || !released || actual != snapshot || mode == "warm" && !stopped.Warm {
 			t.Fatal("stop/restore", err)
 		}

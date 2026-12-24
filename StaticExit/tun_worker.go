@@ -67,19 +67,28 @@ type tunnelLaunch struct {
 }
 
 type tunnelCommand struct {
+	Seq    uint64  `json:"seq,omitempty"`
+	Ticket string  `json:"ticket,omitempty"`
 	Action string  `json:"action"`
 	Route  request `json:"route,omitempty"`
 }
 
 type tunnelReply struct {
-	Proxy   *proxyEndpoint `json:"proxy,omitempty"`
-	Rows    []nodeLatency  `json:"rows,omitempty"`
-	Pending bool           `json:"pending,omitempty"`
-	Token   string         `json:"token,omitempty"`
-	Device  string         `json:"device,omitempty"`
-	Running bool           `json:"running,omitempty"`
-	Warm    bool           `json:"warm,omitempty"`
-	Error   string         `json:"error,omitempty"`
+	ZonePending bool           `json:"zonePending,omitempty"`
+	Seq         uint64         `json:"seq,omitempty"`
+	Version     int            `json:"version,omitempty"`
+	Ticket      string         `json:"ticket,omitempty"`
+	Fast        bool           `json:"fast,omitempty"`
+	StopMS      int64          `json:"stopMS,omitempty"`
+	ZoneError   string         `json:"zoneError,omitempty"`
+	Proxy       *proxyEndpoint `json:"proxy,omitempty"`
+	Rows        []nodeLatency  `json:"rows,omitempty"`
+	Pending     bool           `json:"pending,omitempty"`
+	Token       string         `json:"token,omitempty"`
+	Device      string         `json:"device,omitempty"`
+	Running     bool           `json:"running,omitempty"`
+	Warm        bool           `json:"warm,omitempty"`
+	Error       string         `json:"error,omitempty"`
 }
 
 type tunnelClient struct {
@@ -172,6 +181,9 @@ func newTunnel(ctx context.Context, core string) (*tunnelClient, error) {
 			return nil, errors.New(hello.Error)
 		}
 		_ = conn.SetDeadline(time.Time{})
+		if hello.Version >= 2 {
+			return &tunnelClient{&serviceSession{Conn: conn}, scanner}, nil
+		}
 		return &tunnelClient{conn, scanner}, nil
 	}
 }
@@ -202,9 +214,55 @@ func (c *tunnelClient) send(ctx context.Context, command tunnelCommand) (tunnelR
 	if err := c.conn.SetDeadline(limit); err != nil {
 		return reply, errors.New("网络服务已退出。")
 	}
-	if json.NewEncoder(c.conn).Encode(command) != nil || readTunnelLine(c.scanner, &reply) != nil {
+	session := c.session()
+	if session != nil {
+		session.seq++
+		command.Seq = session.seq
+	}
+	if ctx.Err() != nil {
+		return reply, ctx.Err()
+	}
+	if json.NewEncoder(c.conn).Encode(command) != nil {
+		c.close()
+		return reply, errors.New("网络服务通信失败。")
+	}
+	// A single reader still owns the response stream. Interrupt has no reply,
+	// is scoped to this operation ID, and is joined before another write.
+	if session != nil && command.Action != "stop" {
+		sent := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(sent)
+			_ = c.conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+			_ = json.NewEncoder(c.conn).Encode(tunnelCommand{Action: "interrupt", Seq: command.Seq})
+			_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		})
+		defer func() {
+			if !stop() {
+				<-sent
+			}
+		}()
+	}
+	if readTunnelLine(c.scanner, &reply) != nil || reply.Seq != command.Seq {
 		c.close()
 		return reply, errors.New("网络服务连接已中断。")
+	}
+	if session != nil && reply.Device != "" {
+		session.device = reply.Device
+	}
+	if session != nil {
+		switch command.Action {
+		case "prepare", "start":
+			if reply.Error == "" && reply.Ticket != "" {
+				session.prepared = routeFingerprint(command.Route)
+				session.ticket = reply.Ticket
+			} else if !reply.Running {
+				session.prepared, session.ticket = "", ""
+			}
+		case "stop":
+			if !reply.Warm || reply.Ticket != session.ticket {
+				session.prepared, session.ticket = "", ""
+			}
+		}
 	}
 	if reply.Error != "" {
 		return reply, errors.New(reply.Error)
@@ -293,10 +351,14 @@ func runTunnelSession(ctx context.Context, session *tunnelLaunch, timezone *time
 		_ = encoder.Encode(tunnelReply{Token: session.Token, Error: err.Error()})
 		return err
 	}
-	if err := encoder.Encode(tunnelReply{Token: session.Token}); err != nil {
+	hello := tunnelReply{Token: session.Token}
+	if runtime.GOOS == "windows" {
+		hello.Version = 2
+	}
+	if err := encoder.Encode(hello); err != nil {
 		return err
 	}
-	return serveTunnel(ctx, connection, func(config []byte) error {
+	return serveTunnelSession(ctx, connection, func(ctx context.Context, config []byte) error {
 		// Validate in the worker's private directory with the already pinned binary.
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -309,7 +371,7 @@ func runTunnelSession(ctx context.Context, session *tunnelLaunch, timezone *time
 			return errors.New("系统级配置未通过内核校验，未切换线路。")
 		}
 		return nil
-	}, func(config []byte, device string) (*coreProcess, error) {
+	}, func(ctx context.Context, config []byte, device string) (*coreProcess, error) {
 		var endpoint *proxyEndpoint
 		if runtime.GOOS == "darwin" {
 			var err error
@@ -336,21 +398,38 @@ func runTunnelSession(ctx context.Context, session *tunnelLaunch, timezone *time
 }
 
 func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte) error, launch func([]byte, string) (*coreProcess, error), stop func(*coreProcess, string) error, timezone *timezoneSession) error {
+	return serveTunnelSession(ctx, connection, func(_ context.Context, b []byte) error { return validate(b) }, func(_ context.Context, b []byte, d string) (*coreProcess, error) { return launch(b, d) }, stop, timezone)
+}
+func serveTunnelSession(ctx context.Context, connection net.Conn, validate func(context.Context, []byte) error, launch func(context.Context, []byte, string) (*coreProcess, error), stop func(*coreProcess, string) error, timezone *timezoneSession) error {
 	var current *coreProcess
 	var device string
 	var prepared []byte
 	var preparedRoute request
+	var ticket string
 	var canActivate bool
 	active := false
+	sessionCtx := ctx
+	var zonePending chan error
+	var zoneError string
+	finishZone := func(err error) {
+		zonePending = nil
+		zoneError = ""
+		if err != nil {
+			zoneError = "原系统时区尚未恢复。" + err.Error()
+		}
+	}
 	if timezone != nil {
 		defer func() {
+			if zonePending != nil {
+				finishZone(<-zonePending)
+			}
 			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			_ = timezone.restore(cleanup)
 		}()
 	}
 	defer func() {
-		if current != nil && !active && prepared != nil {
+		if current != nil && !active && (prepared != nil || runtime.GOOS == "windows") {
 			_ = stop(current, "")
 		} else {
 			_ = stop(current, device)
@@ -359,18 +438,37 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 	var probes manager
 	defer probes.stopLatency()
 	encoder := json.NewEncoder(connection)
-	commands := make(chan tunnelCommand)
+	type operation struct {
+		command tunnelCommand
+		ctx     context.Context
+		cancel  context.CancelFunc
+	}
+	commands := make(chan operation)
 	disconnected := make(chan struct{})
 	go func() {
 		defer close(disconnected)
 		scanner := tunnelScanner(connection)
+		var pending operation
+		defer func() {
+			if pending.cancel != nil {
+				pending.cancel()
+			}
+		}()
 		for scanner.Scan() {
 			var command tunnelCommand
 			if json.Unmarshal(scanner.Bytes(), &command) != nil {
 				return
 			}
+			if command.Action == "interrupt" {
+				if pending.cancel != nil && command.Seq != 0 && command.Seq == pending.command.Seq {
+					pending.cancel()
+				}
+				continue
+			}
+			task, cancel := context.WithCancel(ctx)
+			pending = operation{command, task, cancel}
 			select {
-			case commands <- command:
+			case commands <- pending:
 			case <-ctx.Done():
 				return
 			}
@@ -382,12 +480,21 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 			return nil
 		case <-disconnected:
 			return nil
-		case command := <-commands:
-			var reply tunnelReply
+		case err := <-zonePending:
+			finishZone(err)
+			continue
+		case op := <-commands:
+			command, ctx := op.command, op.ctx
+			reply := tunnelReply{Seq: command.Seq}
+
 			wasPrepared := canActivate
 			canActivate = false
 			switch command.Action {
 			case "timezone", "restoreTimezone":
+				if zonePending != nil {
+					finishZone(<-zonePending)
+				}
+				zoneError = ""
 				if timezone == nil {
 					reply.Error = "当前网络服务不支持时区设置。"
 					break
@@ -430,6 +537,24 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 					reply.Pending = true
 					reply.Rows = job.progress()
 				}
+			case "standby":
+				if runtime.GOOS != "windows" || active {
+					reply.Error = "无法准备待机内核。"
+					break
+				}
+				if current == nil || !current.running() {
+					device = tunnelDevice()
+					prepared = nil
+					config, err := standbyConfig(device)
+					if err == nil {
+						current, err = launch(ctx, config, "")
+					}
+					if err != nil {
+						reply.Error = err.Error()
+						break
+					}
+				}
+				reply.Warm, reply.Device = true, device
 			case "prepare":
 				probes.stopLatency()
 				if runtime.GOOS != "windows" || active {
@@ -441,21 +566,23 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 				}
 				// Only the outer operation differs between preload and connect.
 				// Compare every route field, including credentials and bypass rules.
+				command.Route.System = true
 				command.Route.Action = ""
+				command.Route.Seq = 0
 				if prepared != nil && current != nil && current.running() && current.control != nil && reflect.DeepEqual(command.Route, preparedRoute) {
 					reply.Warm, reply.Device = true, device
 					break
 				}
 				config, err := systemConfig(command.Route, device, systemProbeHost(command.Route.Exit))
 				if err == nil && !(current != nil && current.running() && bytes.Equal(prepared, config)) {
-					err = validate(config)
+					err = validate(ctx, config)
 					if err == nil {
 						var idle []byte
 						idle, err = withTunnelEnabled(config, false)
 						if err == nil && current != nil && current.running() && current.control != nil {
 							err = current.control.apply(ctx, idle)
 						} else if err == nil {
-							current, err = launch(idle, "")
+							current, err = launch(ctx, idle, "")
 						}
 						if err == nil {
 							prepared = config
@@ -487,7 +614,8 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 				command.Route.System = true
 				var config []byte
 				if command.Action == "activate" {
-					if !wasPrepared || active || prepared == nil || current == nil || !current.running() || current.control == nil {
+					ticketOK := ticket != "" && command.Ticket == ticket
+					if (!ticketOK && (command.Seq != 0 || !wasPrepared || command.Ticket != "")) || active || prepared == nil || current == nil || !current.running() || current.control == nil {
 						reply.Error = "预加载的线路已失效，请重新连接。"
 						break
 					}
@@ -495,26 +623,35 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 				} else {
 					config, err = systemConfig(command.Route, candidate, host)
 				}
+				fast := runtime.GOOS == "windows" && active && err == nil && current != nil && current.running() && current.control != nil && sameRelayPolicy(preparedRoute, command.Route) && selectedAlias(config) != ""
 				ready := err == nil && !active && current != nil && current.running() && current.control != nil && bytes.Equal(prepared, config)
-				if ready {
+				if fast {
+					err = current.control.switchRelay(ctx, config)
+					reply.Fast = err == nil
+					if current.control.config == nil {
+						_ = stop(current, device)
+						current = nil
+						prepared = nil
+					}
+				} else if ready {
 					err = current.control.setTunnel(ctx, true)
 					if err != nil {
 						_ = stop(current, device)
 						current, prepared = nil, nil
 					}
 				} else if err == nil {
-					err = validate(config)
+					err = validate(ctx, config)
 				}
-				if !ready && err == nil && current != nil && current.running() && current.control != nil {
+				if !fast && !ready && err == nil && current != nil && current.running() && current.control != nil {
 					err = current.control.apply(ctx, config)
 					if current.control.config == nil {
 						_ = stop(current, device)
 						current = nil
 					}
-				} else if !ready && err == nil {
+				} else if !fast && !ready && err == nil {
 					if err = stop(current, device); err == nil {
 						device = candidate
-						current, err = launch(config, device)
+						current, err = launch(ctx, config, device)
 					}
 				}
 				if err == nil {
@@ -523,6 +660,7 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 						prepared = config
 						preparedRoute = command.Route
 						preparedRoute.Action = ""
+						preparedRoute.Seq = 0
 					}
 					current.info.Relay = command.Route.Relay
 					current.source = command.Route.Text
@@ -538,16 +676,24 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 					reply.Running = true
 				}
 			case "stop":
-				probes.stopLatency()
-				var restored chan error
-				if timezone != nil {
-					restored = make(chan error, 1)
-					go func() { restored <- timezone.restore(ctx) }()
+				begin := time.Now()
+				if probes.latency != nil {
+					probes.latency.cancel()
+				}
+				if timezone != nil && zonePending == nil {
+					zonePending = make(chan error, 1)
+					go func(result chan<- error) {
+						cleanup, cancel := context.WithTimeout(sessionCtx, 10*time.Second)
+						defer cancel()
+						result <- timezone.restore(cleanup)
+					}(zonePending)
 				}
 				warm := prepared != nil && current != nil && current.running() && current.control != nil
 				if warm && active {
-					warm = current.control.setTunnel(ctx, false) == nil &&
-						waitTunnelRelease(ctx, 3*time.Second, func() bool { return tunnelInterfaceActive(device) })
+					warm = current.control.setTunnel(ctx, false) == nil
+					if warm && command.Seq == 0 {
+						warm = waitTunnelRelease(ctx, 3*time.Second, func() bool { return tunnelInterfaceActive(device) })
+					}
 				}
 				if warm {
 					active = false
@@ -561,9 +707,11 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 					prepared = nil
 					active = false
 				}
-				if restored != nil {
-					if err := <-restored; err != nil && reply.Error == "" {
-						reply.Error = err.Error()
+				reply.StopMS = time.Since(begin).Milliseconds()
+				if zonePending != nil && command.Seq == 0 {
+					finishZone(<-zonePending)
+					if reply.Error == "" {
+						reply.Error = zoneError
 					}
 				}
 			case "status":
@@ -573,9 +721,34 @@ func serveTunnel(ctx context.Context, connection net.Conn, validate func([]byte)
 			default:
 				return errors.New("无效的网络服务命令。")
 			}
+			if command.Action == "prepare" && reply.Error != "" && !active {
+				// Revoke the old ticket, but retain the validated config for
+				// a later, explicit prepare of the original selection.
+				ticket = ""
+			}
+			if prepared == nil {
+				ticket = ""
+			}
+			if prepared != nil && reply.Error == "" && command.Seq != 0 {
+				switch command.Action {
+				case "prepare", "start":
+					ticket = rand.Text()
+					reply.Ticket = ticket
+				case "stop":
+					reply.Ticket = ticket
+				}
+			}
+			reply.ZonePending = zonePending != nil
+			reply.ZoneError = zoneError
+			op.cancel()
 			canActivate = command.Action == "prepare" && reply.Warm && reply.Error == ""
 			if encoder.Encode(reply) != nil {
 				return io.ErrClosedPipe
+			}
+			if command.Action == "stop" {
+				// Join cancelled probes before the next command can modify the
+				// core, without delaying the verified stop acknowledgement.
+				probes.stopLatency()
 			}
 		}
 	}
@@ -678,12 +851,16 @@ func stopTunnelCore(process *coreProcess, device string) error {
 func waitTunnelRelease(ctx context.Context, budget time.Duration, active func() bool) bool {
 	wait, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	for pause := 20 * time.Millisecond; active(); pause = min(pause*2, 200*time.Millisecond) {
+	for pause := 20 * time.Millisecond; ; pause = min(pause*2, 200*time.Millisecond) {
+		signal := networkSignal()
+		if !active() {
+			return true
+		}
 		select {
 		case <-wait.Done():
 			return false
+		case <-signal:
 		case <-time.After(pause):
 		}
 	}
-	return true
 }

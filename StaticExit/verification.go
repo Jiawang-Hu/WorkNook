@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,9 +60,10 @@ type siteFailure struct{ reason string }
 func (e *siteFailure) Error() string { return e.reason }
 
 type probeResult struct {
-	ip    string
-	fatal error
-	retry error
+	tcpMS, tlsMS, firstByteMS int64
+	ip                        string
+	fatal                     error
+	retry                     error
 }
 
 func probeOnce(ctx context.Context, client *http.Client, address, expected string) probeResult {
@@ -101,17 +104,52 @@ func probeOnce(ctx context.Context, client *http.Client, address, expected strin
 	return probeResult{ip: ip}
 }
 
+// Trace only the verified winner. No host, address, certificate or path
+// escapes the request. A late transport callback cannot mutate the manager.
+func traceProbe(ctx context.Context, client *http.Client, site, expected string) probeResult {
+	begin := time.Now()
+	var dial, connected, handshake, secure, first atomic.Int64
+	elapsed := func() int64 { return time.Since(begin).Milliseconds() }
+	trace := &httptrace.ClientTrace{
+		ConnectStart: func(_ string, _ string) { dial.Store(elapsed()) },
+		ConnectDone: func(_ string, _ string, err error) {
+			if err == nil {
+				connected.Store(elapsed())
+			}
+		},
+		TLSHandshakeStart: func() { handshake.Store(elapsed()) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				secure.Store(elapsed())
+			}
+		},
+		GotFirstResponseByte: func() { first.Store(elapsed()) },
+	}
+	r := probeOnce(httptrace.WithClientTrace(ctx, trace), client, site, expected)
+	r.tcpMS = max(0, connected.Load()-dial.Load())
+	r.tlsMS = max(0, secure.Load()-handshake.Load())
+	r.firstByteMS = first.Load()
+	return r
+}
+
 // Start the backup pair after a head start, or as soon as both initial sites fail.
 // Drain completed responses before accepting success or changing the route.
 func checkExitSites(ctx context.Context, client *http.Client, targets []string, expected string) (string, error) {
+	return checkExitSitesTimed(ctx, client, targets, expected, nil)
+}
+func checkExitSitesTimed(ctx context.Context, client *http.Client, targets []string, expected string, timing *networkCheck) (string, error) {
 	task, cancel := context.WithCancel(ctx)
 	defer cancel()
+	probe := probeOnce
+	if runtime.GOOS == "windows" && timing != nil {
+		probe = traceProbe
+	}
 	replies := make(chan probeResult, len(targets))
 	pending := 0
 	launch := func(sites []string) {
 		for _, site := range sites {
 			pending++
-			go func() { replies <- probeOnce(task, client, site, expected) }()
+			go func() { replies <- probe(task, client, site, expected) }()
 		}
 	}
 	first := min(2, len(targets))
@@ -141,6 +179,9 @@ func checkExitSites(ctx context.Context, client *http.Client, targets []string, 
 				fatal = reply.fatal
 			}
 			if reply.ip != "" {
+				if timing != nil && found == "" {
+					timing.TCPMS, timing.TLSMS, timing.FirstByteMS = reply.tcpMS, reply.tlsMS, reply.firstByteMS
+				}
 				if found != "" && reply.ip != found {
 					fatal = errInconsistentIP
 				}

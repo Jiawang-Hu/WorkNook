@@ -1100,6 +1100,7 @@ async function run(action,el){
    while(savingMailIdentity)await savingMailIdentity
    if(!id||webID!==id)return
  }
+ if(action==='exit:disconnect'&&section==='staticExit'&&window.worknookDesktop)return staticExitAction('disconnect',el)
  if(busy||$('.confirmationDialog'))return
  if(action==='retry')return init()
  if(!db)return
