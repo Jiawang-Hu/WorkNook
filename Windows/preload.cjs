@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('webkit',{messageHandlers:{desktop:{
 }}})
 document.addEventListener('drop',e=>{
   e.preventDefault()
+  if (e.target.id==='memoHost') return
   if (!e.isTrusted || !e.dataTransfer.files.length) return
   const files=Array.from(e.dataTransfer.files,f=>webUtils.getPathForFile(f)).filter(Boolean)
   const allowed=e.dataTransfer.effectAllowed

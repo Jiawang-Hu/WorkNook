@@ -5,6 +5,7 @@ const path=require('node:path')
 const fs=require('node:fs')
 const {pathToFileURL}=require('node:url')
 const {execFileSync}=require('node:child_process')
+const {Memos}=require('./memo.cjs')
 const {Vault}=require('./vault.cjs')
 const {Materials}=require('./materials.cjs')
 const {Browser,secure}=require('./browser.cjs')
@@ -16,7 +17,7 @@ const assets=app.isPackaged || __dirname.endsWith('.asar') ? path.join(__dirname
 const index=path.join(assets,'index.html')
 const icon=path.join(assets,'icon.ico')
 const keys={k:'search','[':'previous',']':'next',n:'new',e:'edit',0:'dashboard',1:'mail',
-  2:'account',3:'project',4:'todo',5:'staticExit',',':'settings',l:'editAddress',t:'newTab',w:'closeActiveTab'}
+  2:'account',3:'project',4:'todo',5:'staticExit',6:'note',',':'settings',l:'editAddress',t:'newTab',w:'closeActiveTab'}
 
 async function start({testing=false,title='WorkNook'}={}) {
   await app.whenReady()
@@ -25,7 +26,7 @@ async function start({testing=false,title='WorkNook'}={}) {
   const win=new BrowserWindow({
     width:1204,height:726,minWidth:980,minHeight:640,show:false,useContentSize:true,
     title,icon,backgroundColor:'#eaf0ff',autoHideMenuBar:true,
-    webPreferences:{...secure,preload:path.join(__dirname,'preload.cjs'),spellcheck:false,backgroundThrottling:!testing}
+    webPreferences:{...secure,partition:'worknook-workspace',preload:path.join(__dirname,'preload.cjs'),spellcheck:false,backgroundThrottling:!testing}
   })
   const ui=win.webContents
   const materialDragIcon=nativeImage.createFromBuffer(fs.readFileSync(path.join(assets,'icon.png')))
@@ -33,6 +34,25 @@ async function start({testing=false,title='WorkNook'}={}) {
   const error=message=>send('materialError',{message})
   const vault=new Vault(path.join(app.getPath('userData'),'Library'),safeStorage)
   vault.onError=error
+  const memos=new Memos(vault,desktop,win)
+  app.once('will-quit',()=>memos.cleanOpenedAttachments())
+  ui.session.protocol.handle('nook-memo',request=>memos.imageResponse(request))
+  let finishingMemos=false
+  async function finishMemos() {
+    if (!memos.live || ui.isDestroyed()) return true
+    if (finishingMemos) return false
+    finishingMemos=true
+    try {
+      // A false reply also covers "continue editing". Keep the current editor
+      // and its selection, and let the workspace report any actual save error.
+      if (await ui.executeJavaScript('memoWorkspace?.finish() ?? true')) return true
+      show()
+    } catch {
+      show()
+      dialog.showErrorBox('WorkNook','无法确认备忘录保存状态，请重试。')
+    } finally { finishingMemos=false }
+    return false
+  }
   const picker=path.join(__dirname.endsWith('.asar')?path.dirname(__dirname):assets,'MaterialPicker.exe')
   const files=new Materials(vault,desktop,win,send,picker)
   const browser=new Browser(win,vault,assets,send,shortcuts,testing)
@@ -157,6 +177,13 @@ async function start({testing=false,title='WorkNook'}={}) {
       const {signal}=controller
       try {
         if (canInstall) {
+          // The parent must be interactive while it asks about unsaved edits.
+          if (memos.live) {
+            modal.hide()
+            if (!await finishMemos()) { modal.destroy();return }
+            signal.throwIfAborted()
+            modal.show()
+          }
           status('正在准备更新…')
           await installUpdate(notice,status,signal)
           modal.destroy()
@@ -227,6 +254,17 @@ async function start({testing=false,title='WorkNook'}={}) {
     if (action==='load') return JSON.stringify((await vault.open()).db)
     if (!vault.state) throw Error('资料库尚未打开')
     switch (action) {
+      case 'memoLoad': case 'memoSave': case 'memoImage':
+      case 'memoFile': case 'memoSaveAttachment': case 'memoOpenAttachment':
+      case 'memoRecognize': case 'memoCloud':
+      case 'memoCopy': case 'memoExport': return memos.handle(d)
+      case 'memoDragAttachment': {
+        if (browser.current || !memos.live) throw Error('当前无法拖出附件。')
+        const file=memos.stageAttachment(value)
+        try { ui.startDrag({file,icon:materialDragIcon}) }
+        catch (error) { memos.discardAttachmentCopy(file);throw error }
+        return true
+      }
       case 'appVersion': return version
       case 'recentPages': return vault.state.recent
       case 'staticExit': return staticExit.handle(d)
@@ -279,16 +317,22 @@ async function start({testing=false,title='WorkNook'}={}) {
   })
   win.on('show',showPendingUpdate)
   win.on('restore',showPendingUpdate)
-  win.on('close',e=>{
+  win.on('close',async e=>{
     clearCopy()
     send('conceal')
-    if (!closing && tray) {e.preventDefault();win.hide()}
+    if (!closing && tray) {
+      e.preventDefault()
+      if (await finishMemos() && !closing && !win.isDestroyed()) win.hide()
+    }
   })
   app.on('second-instance',show)
-  app.on('before-quit',event=>{
+  let finishing=false
+  app.on('before-quit',async event=>{
     if (quitReady) return
     event.preventDefault()
-    if (closing) return
+    if (closing || finishing) return
+    finishing=true
+    if (!await finishMemos()) { finishing=false;return }
     closing=true
     clearTimeout(updates)
     clearCopy()

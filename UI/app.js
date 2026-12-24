@@ -6,7 +6,7 @@ const native=(action,value='',data={})=>{
  return window.worknookDesktop?window.worknookDesktop.request(request):window.webkit.messageHandlers.desktop.postMessage(request)
 }
 const uuid=()=>crypto.randomUUID()
-const names={dashboard:'驾驶舱',mail:'邮箱',account:'账号',project:'项目',todo:'待办事项',staticExit:'静态出口'}
+const names={dashboard:'驾驶舱',mail:'邮箱',account:'账号',project:'项目',todo:'待办事项',note:'备忘录',staticExit:'静态出口'}
 const moduleTitle=id=>names[id]+(['mail','account','project'].includes(id)?'管理':'')
 const providers={
  'Gmail':'https://mail.google.com/', 'Outlook':'https://outlook.live.com/mail/',
@@ -191,6 +191,9 @@ async function init(){
   render()
   warmPages(recent,restored).catch(()=>{})
   if(db.staticExit)monitorStaticExit()
+  if(typeof mountMemo==='function'){
+   native('memoCloud','resume').then(status=>{if(status?.resume&&!memoWorkspace)return mountMemo()}).catch(()=>{})
+  }
  }catch(e){
   $('#root').innerHTML=`<div class="center blank">${esc(e.message)}<button class="outline" data-act="retry">重试</button></div>`
  }
@@ -200,7 +203,8 @@ const updateCheckLabel=()=>checkingUpdate?'正在检查…':'检查更新'
 function sidebar(){
  const entries=Object.keys(names).map((id,i)=>{
   const title=moduleTitle(id)
-  return `<button class="module" data-act="nav" data-id="${id}" aria-label="${title}" aria-current="${section===id?'page':'false'}" title="${title}  ${window.worknookDesktop?'Ctrl+':'⌘'}${i}">
+  const shortcut=id==='note'?6:id==='staticExit'?5:i
+  return `<button class="module" data-act="nav" data-id="${id}" aria-label="${title}" aria-current="${section===id?'page':'false'}" title="${title}  ${window.worknookDesktop?'Ctrl+':'⌘'}${shortcut}">
    ${icon(id==='mail'&&section===id?'mailFilled':id,20)}<span>${title}</span></button>`
  }).join('')
  return `<aside class="sidebar">
@@ -621,6 +625,13 @@ function render({details=false,task}={}){
  const scroll=$('nav')?.scrollTop||0
  $('#root').className=compact?'compact':''
  $('#root').dataset.section=section
+ if(section==='note'){
+  const hiding=hideBrowser()
+  $('#root').innerHTML=sidebar()
+  $('nav').scrollTop=scroll
+  $('[aria-current="page"]').scrollIntoView({block:'nearest'})
+  return Promise.all([hiding,mountMemo()])
+ }
  if(section==='staticExit'){
   const hiding=hideBrowser()
   $('#root').innerHTML=sidebar()+'<main class="staticExit" aria-label="静态出口"></main>'
@@ -1104,11 +1115,19 @@ async function run(action,el){
  if(busy||$('.confirmationDialog'))return
  if(action==='retry')return init()
  if(!db)return
+ if(section==='note'){
+  if(memoWorkspace?.modal())return
+  if(['search','new','next','previous','edit','memoUndo','memoRedo'].includes(action))return memoWorkspace?.command(action)
+ }
  if(action.startsWith('exit:')&&(section==='staticExit'||$('.settingsDialog')))return staticExitAction(action.slice(5),el)
  const id=el?.dataset.id
  const r=['delete','deleteItem','deleteTodo'].includes(action)&&formItem?formItem:current()
  if(action==='nav'||Object.hasOwn(names,action)){
   const next=id||action
+  if(section==='note'&&memoWorkspace){
+   if(next==='note')return memoWorkspace.command('today')
+   if(!await memoWorkspace.leave())return
+  }
   if(next===section&&section!=='dashboard')return
   if(section==='dashboard'&&next==='todo')todoStatus=''
   if(section==='staticExit')closeExitMenu()
@@ -1328,6 +1347,7 @@ async function run(action,el){
    finally{setCheckingUpdate(false)}
    break
   case 'releaseNotes':await native('external','https://github.com/Jiawang-Hu/WorkNook/releases');break
+  case 'recognitionSettings':await recognitionSettings();break
   case 'settings':
    dialog('设置',`${button('close','close','关闭设置','settingsClose',20)}
     <section class="settingsGroup" aria-labelledby="settingsGeneralTitle">
@@ -1341,6 +1361,11 @@ async function run(action,el){
        <button type="button" class="link settingsRelease" data-act="releaseNotes">在 GitHub 查看发布记录${icon('open',13)}</button>
       </div>
       <button type="button" class="outline updateCheck" data-act="checkForUpdates" aria-busy="${checkingUpdate}" ${checkingUpdate?'disabled':''}><span>${updateCheckLabel()}</span></button>
+     </section>
+     <section class="settingsRow">
+      <span class="settingsIcon">${icon('bot',24)}</span>
+      <div class="settingsCopy"><h3>智能识别</h3><p>备忘录图片文字识别和语义检索</p></div>
+      <button type="button" class="outline" data-act="recognitionSettings">配置服务</button>
      </section>
      </div>
     </section>

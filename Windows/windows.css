@@ -1,5 +1,5 @@
 :root { font-family:"Segoe UI Variable","Microsoft YaHei UI",sans-serif }
-#root:not(.compact) { --side:clamp(164px,12.65vw,224px) }
+#root:not(.compact), #root:not(.compact)+#memoHost { --side:clamp(164px,12.65vw,224px) }
 .sidebar { position:relative;--brandHeight:clamp(62px,5vw,80px) }
 .sidebar .lights { height:var(--brandHeight);padding:0 }
 #root:not(.compact) .lights { position:absolute;top:0;right:8px }

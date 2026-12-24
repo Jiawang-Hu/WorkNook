@@ -8,18 +8,24 @@
     "prestart": "node prepare.mjs && node static-exit-build.mjs",
     "pretest": "node prepare.mjs",
     "start": "electron .",
-    "test": "node --test tests/*.test.cjs && electron tests/smoke.cjs && electron tests/update-reminder.cjs",
+    "test": "node --test tests/*.test.cjs && electron tests/memo-window.cjs && electron tests/smoke.cjs && electron tests/update-reminder.cjs",
     "build": "node build.mjs",
     "build:release": "node build.mjs --release"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "electron": "45.3.1",
+    "jszip": "3.10.2",
     "resedit": "^2.0.3"
   },
   "dependencies": {
     "@electron/asar": "^3.4.1",
+    "@hyzyla/pdfium": "3.0.1",
+    "docx": "9.5.1",
+    "image-size": "2.4.0",
     "parse5": "7.3.0",
+    "sax": "1.8.1",
+    "sqlite-vec": "0.1.9",
     "zxing-wasm": "3.1.9"
   }
 }

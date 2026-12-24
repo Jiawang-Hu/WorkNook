@@ -8,9 +8,16 @@ Windows x64 版当前版本为 WorkNook 1.24.2，基于 WorkNook 1.24.0。驾驶
 
 - 标题栏右上角依次是最小化、最大化或还原、关闭。双击标题栏可切换最大化和还原，拖动标题栏可移动窗口。关闭窗口后，应用保留在系统托盘。单击托盘图标或再次启动即可继续。右键托盘图标可检查更新或退出。
 - 按 Ctrl+0 回到驾驶舱，Ctrl+1 至 Ctrl+4 依次切到邮箱、账号、项目和待办。Ctrl+N 新建，Ctrl+E 编辑，Ctrl+K 搜索，Ctrl+[ 和 Ctrl+] 切换条目，Ctrl+逗号打开设置。
+- 按 Ctrl+6 打开[备忘录](../docs/memo-windows-handoff.md)。今日速记自动存草稿，Ctrl+Enter 提交。已有记录自动保存，Ctrl+S 可立即写入，Ctrl+Z 撤销，Ctrl+Shift+Z 重做。在类别下新建日志后，离开时会询问是否创建。空白日志可直接返回。双击普通附件可打开副本，也可以把副本拖到桌面或文件资源管理器。
 - 在邮箱或项目网页中按 Ctrl+T 新建标签，Ctrl+L 编辑地址，Ctrl+W 关闭标签，F5 刷新。Ctrl+Q 完全退出。
 - 从文件资源管理器拖入项目、子项目或待办资料区时移动原件，支持跨磁盘。按住 Ctrl 拖入可复制。在资料树中可拖动排序或跨项目、待办移动，拖出到资源管理器会创建副本。按 Ctrl+V 粘贴或从磁盘导入也会创建副本。
 - 点「添加资料」→「从磁盘选择导入」直接打开系统文件选择器。可多选文件、文件夹或混合选择，使用窗口内的「选择所选文件或文件夹」按钮确认所选资料。返回待添加列表后统一确认，取消时原件不发生移动。资料列表按住 Ctrl 可多选，按 Delete 会要求确认后再移到回收站。
+
+## 备忘录和智能识别
+
+Ctrl+F 可搜索记录、图片和文件。文件库支持文件名和正文检索，结果会显示匹配片段和位置。已提交的新旧图片和支持的文件自动处理，复用已有结果。可本地解析的文件只存索引和位置，命中片段从原件读取。本机解析 PDF 文字层、Office 文档和文本文件。
+
+「设置 → 智能识别 → 配置服务」可分别保存 PaddleOCR、硅基流动和可选的智谱凭据。启用后，已提交的待识别图片按内容发送至相应服务。已提交的 PDF 只会将没有可用文字的非空扫描页转为图片发送给 PaddleOCR。图片语义检索向硅基流动发送画面描述等信息及确认的查询词。文件页检索在本机完成。图像识别可能自动回退到按量计费的 Qwen3.5-35B-A3B。详见[识别流程与数据范围](../docs/memo-windows-handoff.md#智能识别)。
 
 ## 本机数据
 
@@ -19,11 +26,15 @@ Windows x64 版当前版本为 WorkNook 1.24.2，基于 WorkNook 1.24.0。驾驶
 | 路径 | 内容 |
 | --- | --- |
 | `Library\Library.nook` | 使用 AES-256-GCM 加密的账号、密码、项目、待办、浏览位置和排序。随机密钥由 Electron safeStorage 通过 Windows DPAPI 保护。 |
+| `Library\Library.nook.memos\content-v2` | 明文的备忘录、草稿、最近删除、图片、识别结果、附件和导出位置。 |
+| `Library\Library.nook.memos` | 未加密的图片向量库、文件索引及扫描页识别正文。识别凭据 `recognition-keys` 仍加密保存。 |
 | `Library\Projects` | 按项目标识和项目名称隔离的普通文件。 |
 | `Library\TodoMaterials` | 按待办标识保存的普通文件。 |
 | `Partitions` | Chromium 为各邮箱、项目保存的独立网页环境。 |
 
 同一 Windows 用户会话中的人可以打开应用查看密码。复制密码约 30 秒后会尝试根据系统剪贴板序列号清空仍未更改的当前剪贴板，Windows 剪贴板历史和其他工具可能保留副本。请保留系统备份和重要账号的其他恢复方式，单独复制加密文件无法在另一台计算机上还原。
+
+**升级前请完全退出应用，同时备份 `Library.nook` 和整个 `Library.nook.memos` 目录。** 新版启动后可能在后台自动迁移旧资料并清理旧文件。能读取此目录或备份的人可以读取备忘录内容。回退时请使用升级前的配套备份。
 
 ## 平台差异
 
@@ -56,7 +67,7 @@ Gmail、Outlook、Microsoft 365、QQ 邮箱、iCloud 和部分自定义 HTTPS �
 ```powershell
 node --test Tests/*.mjs
 Set-Location Windows
-npm.cmd ci
+npm.cmd ci --include=optional
 npm.cmd start
 ```
 
@@ -65,13 +76,16 @@ npm.cmd start
 ```powershell
 npm.cmd test
 npm.cmd run build
+.\node_modules\.bin\electron.cmd tests/memo-packaged.cjs
 .\node_modules\.bin\electron.cmd tests/smoke.cjs --packaged --login
 .\node_modules\.bin\electron.cmd tests/static-exit.cjs
 ```
 
 默认构建输出为 `.build/WorkNook-win-x64/WorkNook.exe` 和同级 ZIP。日常更新先确认正在使用的程序路径，使用 `node build.mjs --output-name=现有目录名` 覆盖该目录和同名 ZIP。构建时从共享界面、登录脚本和 Swift 中的保持登录及 Outlook 规则生成 Windows 资源，编译原生文件选择器及静态出口组件，再将应用和本地二维码引擎打包进 `resources/app.asar`。保留 `resources/MaterialPicker.exe` 和 `resources/static-exit/`。静态出口目录包含 Go 组件、经校验的 Mihomo 本地构建、分流数据、许可证及源码链接。
 
-Windows x64 的 Mihomo 使用 Go 1.27.5、Mihomo v1.19.35 和 sing-tun v0.4.30。构建脚本会选用固定工具链，首次构建需要下载缺少的 Go 模块。Windows 补丁见 `tun-core-build.mjs` 和 `tun-idle.go.in`。构建和服务安装均校验内核 SHA-256。切换路由时只复用本次会话创建的网卡，停用时结束数据包会话、移除路由并清空该网卡的地址和 DNS。
+Windows x64 的 Mihomo 使用 Go 1.27.5、Mihomo v1.19.35 和 sing-tun v0.4.30。构建脚本会选用固定工具链，首次构建需要下载缺少的 Go 模块。Windows 补丁见 `tun-core-build.mjs`、`tun-idle.go.in` 和 `tun-channel.go.in`。构建和服务安装均校验内核 SHA-256。切换路由时只复用本次会话创建的网卡，停用时结束数据包会话、移除路由并清空该网卡的地址和 DNS。
+
+点击连接后，内核可在启用虚拟网卡的同时准备所选线路的 TCP 出口检测连接。预留的连接仅匹配同一代理及目标主机，最多保留 6 秒，使用一次后移除。切换系统路由后仍通过 TUN 实际验证 TLS、出口 IP 和随机域名的系统 DNS 结果。
 
 真实网卡测试会临时切换系统路由，测试期间其他外网流量会中断。取得用户同意并关闭其他 VPN 和正在运行的 WorkNook 后，将 `WORKNOOK_TEST_NETWORK_SERVICE` 设为匹配已安装版本的 `WorkNookStaticExit.exe` 绝对路径，`WORKNOOK_TEST_LOCAL_TUN` 分别设为 `cold` 和 `warm`，在 StaticExit 中运行 `go test -run TestWindowsLocalTunnelTiming -v -count=1`。测试通过本机 SOCKS 和临时 HTTPS 服务验证实测路径，检查网卡复用以及断开后原路由和 DNS 的恢复。
 

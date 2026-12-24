@@ -31,11 +31,16 @@ const staging=fs.mkdtempSync(path.join(output,'windows-package-'))
 const app=path.join(staging,'app')
 fs.mkdirSync(app)
 fs.cpSync(assets,path.join(app,'assets'),{recursive:true,filter:source=>path.basename(source)!=='MaterialPicker.exe'})
-for (const file of ['main','browser','policy','preload','vault','materials','authenticator','connections','update','static-exit']) {
+for (const file of ['main','browser','policy','preload','vault','memo','memo-cloud','memo-file-parser','memo-file-db','memo-vectors','memo-ocr','memo-export','memo-document','materials','authenticator','connections','update','static-exit']) {
   fs.copyFileSync(path.join(root,file+'.cjs'),path.join(app,file+'.cjs'))
 }
 for (const [location,metadata] of Object.entries(require('./package-lock.json').packages)) {
-  if (location && !metadata.dev) fs.cpSync(path.join(root,location),path.join(app,location),{recursive:true})
+  if (location==='node_modules/@hyzyla/pdfium') {
+    for (const part of ['package.json','LICENSE.md','THIRD_PARTY_NOTICES.md','dist/index.cjs','dist/pdfium.wasm'])
+      fs.cpSync(path.join(root,location,part),path.join(app,location,part))
+    continue
+  }
+  if (location && !metadata.dev && !location.startsWith("node_modules/sqlite-vec")) fs.cpSync(path.join(root,location),path.join(app,location),{recursive:true})
 }
 fs.mkdirSync(path.join(app,'tests'))
 fs.copyFileSync(path.join(root,'tests/interactive.cjs'),path.join(app,'tests/interactive.cjs'))
@@ -46,6 +51,9 @@ for (const file of fs.readdirSync(dist)) {
   fs.cpSync(path.join(dist,file),path.join(folder,file),{recursive:true})
 }
 fs.mkdirSync(path.join(folder,'resources'),{recursive:true})
+// SQLite loads native extensions from disk, outside of the ASAR.
+fs.copyFileSync(require('sqlite-vec').getLoadablePath(),path.join(folder,'resources/vec0.dll'))
+fs.copyFileSync(path.join(root,'memo-sqlite-vec-LICENSE'),path.join(folder,'resources/memo-sqlite-vec-LICENSE'))
 fs.copyFileSync(path.join(assets,'MaterialPicker.exe'),path.join(folder,'resources/MaterialPicker.exe'))
 const exitResources=path.join(folder,'resources/static-exit')
 fs.mkdirSync(path.join(exitResources,'geodata'),{recursive:true})
