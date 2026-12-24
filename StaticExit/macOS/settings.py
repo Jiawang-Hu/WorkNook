@@ -62,6 +62,25 @@ def migrate_backup(files):
     return backup
 
 
+def prepare_chrome_session_restore():
+    # Chrome consumes this on startup. It skips the profile picker for a restart
+    # and restores the open profiles even when the picker is enabled for normal launches.
+    path = b.CHROME_ROOT / 'Local State'
+    try:
+        if path.is_symlink() or not path.is_file() or b.chrome_pids():
+            return
+        state = b.read_json(path, None)
+        if not isinstance(state, dict):
+            return
+        was = state.setdefault('was', {})
+        if isinstance(was, dict) and was.get('restarted') is not True:
+            was['restarted'] = True
+            b.put_json(path, state)
+    except (OSError, ValueError):
+        # The host still passes --restore-last-session if Local State is unavailable.
+        pass
+
+
 def chrome_language(enabled):
     journal = b.LIBRARY / 'chrome-language.json'
     saved = b.read_json(journal, None)

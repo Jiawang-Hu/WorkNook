@@ -11,6 +11,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     lazy var materialClipboard = NSPasteboard.withUniqueName()
     var testMaterialSelection:[URL]?
     var testOpenPanel: ((NSOpenPanel) -> [URL]?)?
+    var testSavePanel: ((NSSavePanel) -> URL?)?
     var testMaterialOp:(String,[URL])?
     var testMaterialMenu:((NSMenu)->Void)?
     var testOpenExternal:((URL)->Bool)?
@@ -23,6 +24,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     var profiles:[UUID:BrowserProfile] = [:]
     let siteConnections = SiteConnections()
     private let staticExit = StaticExitBridge()
+    let memos = MemoController()
     private(set) var environments = BrowserEnvironments()
 
     private func profileFor(_ id:UUID,kind:PageKind,url:URL) -> BrowserProfile {
@@ -204,6 +206,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         #endif
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(memos,forURLScheme:"nook-memo")
         config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"desktop")
         let content = w.contentView!
         ui = Desktop(frame:content.bounds,configuration:config)
@@ -296,6 +299,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                    key == "v" || key == "c" || (key == "a" && !self.ui.materialTree) {
                     self.send("materialShortcut",["id":self.ui.materialProject,"key":key])
                     return nil
+                }
+                // Match the Ctrl editing shortcuts used by the Windows workspace.
+                if self.memoModuleActive, self.window.attachedSheet == nil,
+                   e.modifierFlags.intersection([.command,.control,.option,.shift]) == .control,
+                   let key = e.charactersIgnoringModifiers?.lowercased(),
+                   let action = ["a":"selectAll:", "c":"copy:", "v":"paste:", "x":"cut:"][key] {
+                    self.window.focusWorkspace()
+                    if NSApp.sendAction(Selector(action),to:nil,from:nil) { return nil }
                 }
                 // Recover a lost responder before AppKit dispatches the original key.
                 self.window.focusWorkspace()
@@ -482,6 +493,17 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         BrowserData.cleanup()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { false }
+    private var memoModuleActive = false
+    var canDragMemoAttachment:Bool {
+        memoModuleActive && memos.loaded && !quitting && current == nil && window.attachedSheet == nil
+    }
+    func windowShouldClose(_ sender:NSWindow)->Bool {
+        guard memoModuleActive, memos.loaded else { return true }
+        finishMemoEditing { [weak sender] allowed in
+            if allowed { sender?.close() }
+        }
+        return false
+    }
     func windowWillClose(_ notification:Notification) {
         dismissSuggestions()
         finishInputRequest(false)
@@ -501,9 +523,40 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         return false
     }
     private var quitting = false
+    private var finishingMemo = false
+    private func finishMemoEditing(_ complete:@escaping (Bool)->Void) {
+        guard !finishingMemo else { return }
+        finishingMemo = true
+        ui.callAsyncJavaScript("return await memoWorkspace?.finish() ?? true",arguments:[:],in:nil,in:.page) { [weak self] result in
+            guard let self else { return }
+            self.finishingMemo = false
+            complete((try? result.get() as? Bool) == true)
+        }
+    }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
         guard !quitting else { return .terminateNow }
+        if memos.loaded {
+            // Keep the normal event loop running. A nested AppKit termination
+            // loop cannot service the WebKit reply and async index writer.
+            finishMemoEditing { [weak self] saved in
+                guard let self else { return }
+                if saved {
+                    self.prepareToQuit()
+                    sender.terminate(nil)
+                }
+                else {
+                    if !self.window.isVisible { self.window.makeKeyAndOrderFront(nil) }
+                    if !self.memoModuleActive { self.send("note") }
+                }
+            }
+            return .terminateCancel
+        }
+        prepareToQuit()
+        return .terminateNow
+    }
+    private func prepareToQuit() {
         quitting = true
+        memos.cleanOpenedAttachments()
         siteConnections.suspend()
         cancelPendingLibrary()
         finishInputRequest(false)
@@ -515,7 +568,6 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         clearCopy()
         hideBrowser()
         for profile in profiles.values { profile.close() }
-        return .terminateNow
     }
     private func clearCopy() {
         if let secretCopy, NSPasteboard.general.changeCount == secretCopy {
@@ -534,12 +586,17 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         appMenu.addItem(withTitle:"退出 WorkNook",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         let edit = NSMenu(title:"编辑")
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = edit
-        for (name,action,key) in [("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
+        for (name,key,command) in [("撤销","z","memoUndo"),("重做","Z","memoRedo")] {
+            let item = edit.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
+            item.target = self
+            item.representedObject = command
+        }
+        for (name,action,key) in [("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")] {
             edit.addItem(withTitle:name,action:Selector(action),keyEquivalent:key)
         }
         let workspace = NSMenu(title:"工作空间")
         main.addItem(withTitle:"",action:nil,keyEquivalent:"").submenu = workspace
-        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("驾驶舱","0","dashboard"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("静态出口","5","staticExit"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
+        for (name,key,command) in [("搜索","k","search"),("上一项","[","previous"),("下一项","]","next"),("新建","n","new"),("编辑条目","e","edit"),("驾驶舱","0","dashboard"),("邮箱管理","1","mail"),("账号管理","2","account"),("项目管理","3","project"),("待办事项","4","todo"),("备忘录","6","note"),("静态出口","5","staticExit"),("设置",",","settings"),("编辑网页地址","l","editAddress"),("新建网页标签","t","newTab"),("关闭标签或窗口","w","close")] {
             let item = workspace.addItem(withTitle:name,action:#selector(shortcut(_:)),keyEquivalent:key)
             item.target = self
             item.representedObject = command
@@ -554,7 +611,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
     @objc func shortcut(_ item:NSMenuItem) {
         if let cmd = item.representedObject as? String {
-            if cmd == "close" {
+            if cmd == "memoUndo" || cmd == "memoRedo" {
+                if memoModuleActive && current == nil && window.attachedSheet == nil { send(cmd) }
+                else { NSApp.sendAction(Selector(cmd == "memoUndo" ? "undo:" : "redo:"),to:nil,from:nil) }
+            } else if cmd == "close" {
                 if let current, current.kind != .preview { send("closeActiveTab") }
                 else { window.performClose(nil) }
             }
@@ -735,6 +795,15 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 locations = vault.readLocations()
                 deliverLibrary(content,reply:reply)
                 return
+            case "memoLoad","memoCloud","memoSave","memoImage","memoFile","memoSaveAttachment","memoOpenAttachment","memoRecognize","memoCopy","memoExport":
+                guard vault.canSave else { throw VaultFailure.notReady }
+                Task { @MainActor in
+                    do {
+                        let response = try await memos.handle(action,value:value,data:data,app:self)
+                        reply(response,nil)
+                    } catch { reply(nil,error.localizedDescription) }
+                }
+                return
             case "recentPages":
                 reply(["lastMail":UserDefaults.standard.string(forKey:"lastMail") ?? "",
                        "lastAccount":lastAccount ?? "",
@@ -863,6 +932,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 #endif
                 guard NSWorkspace.shared.open(destination) else { reply(nil,"无法打开此网址"); return }
             case "enterModule":
+                memoModuleActive = value == "note"
                 if let kind = PageKind(rawValue:value), kind.supportsEmbeddedTabs { siteConnections.returned(to:kind) }
             case "anticipate":
                 guard let id = UUID(uuidString:value), profiles[id] == nil,

@@ -324,6 +324,35 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 .settingsDialog :is(.outline,.foot button){min-width:96px;border-radius:11px}
 .settingsDialog .outline{border:1px solid #c6cce4;background:#f5f6fd}
 .settingsDialog .outline:hover:not(:disabled){background:#e9edff}
+.recognitionPanel{padding:0 16px}
+.recognitionGroup{padding:14px 0}
+.recognitionGroup+.recognitionGroup{border-top:1px solid #dce0f2}
+.recognitionGroup h4{display:flex;align-items:center;margin:0 0 9px;font-size:15px;font-weight:650}
+.recognitionBody{min-height:0;overflow:auto;scrollbar-width:thin}
+.recognitionAdd{font-size:14px;font-weight:550;padding-inline:4px}
+.recognitionChoice{display:flex;gap:10px;align-items:center;width:100%;margin-bottom:8px;padding:10px 13px;background:#fff;border:1px solid #c6cce4;border-radius:10px;font-size:14px;font-weight:600}
+.recognitionChoice:hover,.recognitionChoice:focus-visible{border-color:#878bf9;background:#f7f8ff}
+.recognitionService{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;padding:10px 12px;border-radius:11px;background:#f9faff;border:1px solid #e1e5f5}
+.recognitionService:not([hidden])+.recognitionService{margin-top:8px}
+.recognitionModelTitle{display:flex;align-items:center;gap:10px;flex-wrap:wrap;row-gap:2px;min-height:24px}
+.recognitionModelTitle:has(+input:not([hidden])){grid-column:1/-1;margin-bottom:7px}
+.recognitionModelTitle b{font-size:14px;font-weight:640}
+.recognitionState,.recognitionChoice span{font-size:12px;color:var(--sub);font-weight:400}
+.recognitionState:empty{display:none}
+.recognitionService .link{font-size:13px;min-height:24px}
+.recognitionService input{height:38px;min-width:0;background:#fff;border:1px solid #dce0f2;border-radius:9px;padding:0 11px;color:var(--ink)}
+.recognitionService input:focus{border-color:#878bf9}
+.recognitionService input:disabled{color:var(--muted);cursor:default}
+.recognitionService small{grid-column:1/-1;color:var(--sub)}
+.recognitionService small:not(:empty){margin-top:5px}
+.recognitionDialog .outline{min-height:38px}
+#recognitionStats{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:15px 0;text-align:center;color:var(--sub);font-size:13px}
+#recognitionStats strong{display:block;font-size:21px;color:var(--ink);font-variant-numeric:tabular-nums}
+#recognitionStats div+div{border-left:1px solid #dce0f2}
+#recognitionStats div:last-child strong{color:var(--accent)}
+.recognitionDialog{display:flex;flex-direction:column;overflow:hidden}
+.recognitionDialog h2,.recognitionDialog .foot{flex:none}
+.recognitionDialog .foot{margin-top:16px}
 .settingsUpdate .updateCheck{min-width:108px;padding-inline:12px}
 .settingsUpdate .updateCheck:disabled{opacity:.72}
 @media(prefers-reduced-motion:no-preference){
@@ -351,7 +380,7 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast svg{color:#62f0e8}
 #toast.error svg{color:#ff9eaa}
-#root:has(.webbar)+#overlay:empty+#toast{top:20px;bottom:auto;max-width:62vw}
+#root:has(.webbar)~#overlay:empty+#toast{top:20px;bottom:auto;max-width:62vw}
 @media(max-width:1120px){
  .titleLine .primary{padding-inline:12px}
  .titleLine h2{gap:6px;font-size:19px}
@@ -371,3 +400,16 @@ input[type=checkbox]{margin:0;accent-color:var(--accent);width:16px;height:16px;
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 
 .webbar [data-act=details]{background:#eef1ff;color:var(--accent)}
+
+/* Keep the memo editor mounted while changing sections, including its draft and selection. */
+#root[data-section=note]{grid-template-columns:var(--side) minmax(0,1fr)}
+#memoHost{display:none;position:fixed;inset:0 0 0 calc(var(--gap) + var(--side))}
+#root.compact+#memoHost{--side:90px}
+#root[data-section=note]+#memoHost{display:block}
+@media(max-width:1120px){#root:not(.compact) .module:not(.settings){padding-inline:10px}}
+@media(max-height:740px){
+ .sidebar nav{padding-top:12px}
+ .sidebar .module+.module{margin-top:6px}
+ .sidebar .module{height:41px}
+ .sidebar .brand{padding:.8em 0 1.06em}
+}

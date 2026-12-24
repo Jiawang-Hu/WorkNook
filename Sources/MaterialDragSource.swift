@@ -19,17 +19,20 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
     private var press:NSEvent?
     private var latestMotion:NSEvent?
     private var requested = false
+    private var memoPress = false
     private var workspaceDrag:WorkspaceDrag?
     private var workspaceSequence = 0
     private weak var dragView:Desktop?
     private var activeSession:NSDraggingSession?
     private var startingSession = false
+    private var cancelAttachmentCopy:(()->Void)?
     private var releaseCheck:Timer?
     private var releasedAt:TimeInterval?
     private var recoveryEvent:NSEvent?
     private(set) var treeItem:TreeItem?
     func cancel() {
         press = nil
+        memoPress = false
         latestMotion = nil
         if workspaceDrag != nil { finishDrag() }
     }
@@ -41,6 +44,7 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
     func track(_ event:NSEvent, in app:App) -> Bool {
         if event.type == .leftMouseUp {
             press = nil
+            memoPress = false
             latestMotion = nil
             guard let drag = workspaceDrag, let view = dragView else { return false }
             workspaceDrag = nil
@@ -48,8 +52,9 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
             finishDrag()
             return true
         }
+        let memo = app.canDragMemoAttachment
         guard let view = app.ui, app.current == nil, app.window.attachedSheet == nil,
-              view.materialBatch.isEmpty, let target = view.materialTarget else {
+              memo || (view.materialBatch.isEmpty && view.materialTarget != nil) else {
             cancel()
             return false
         }
@@ -58,18 +63,25 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
             if dragView != nil { finishDrag() }
             requested = false
             let point = view.materialPoint(event)
-            press = target.contains(point) && !event.modifierFlags.contains(.control) ? event : nil
+            let overSource = memo ? view.bounds.contains(view.convert(event.locationInWindow,from:nil))
+                                  : view.materialTarget?.contains(point) == true
+            press = overSource && !event.modifierFlags.contains(.control) ? event : nil
+            memoPress = press != nil && memo
         case .leftMouseDragged:
             if workspaceDrag != nil {
                 updateWorkspaceDrag(with:event,in:app)
                 return true
             }
-            guard let down = press else { return false }
+            guard let down = press, memo == memoPress else { return false }
             latestMotion = event
-            guard !requested else { return view.materialTree }
+            guard !requested else { return !memo && view.materialTree }
             let start = view.materialPoint(down), p = view.materialPoint(event)
             guard hypot(p.x-start.x,p.y-start.y) >= 4 else { return false }
             requested = true
+            if memo {
+                requestMemoDrag(down,start:start,in:app)
+                return false
+            }
             let project = view.materialProject, tree = view.materialTree
             view.callAsyncJavaScript("return document.querySelector(selector)?.dragAt(x,y)",
                                      arguments:["selector":tree ? ".materialTree" : ".materials","x":start.x,"y":start.y],
@@ -110,7 +122,33 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
     }
 
     func cancelWorkspaceGesture(in view:Desktop) {
-        if workspaceDrag != nil || (view.materialTree && press != nil) { cancel() }
+        if workspaceDrag != nil || memoPress || (view.materialTree && press != nil) { cancel() }
+    }
+
+    private func requestMemoDrag(_ down:NSEvent,start:NSPoint,in app:App) {
+        guard let view = app.ui else { return }
+        Task { @MainActor [weak self, weak app] in
+            guard let self, let app else { return }
+            do {
+                let result = try await view.callAsyncJavaScript("return memoWorkspace?.attachmentAt(x,y)",
+                    arguments:["x":start.x,"y":start.y],in:nil,contentWorld:.page)
+                guard self.press === down, app.canDragMemoAttachment,
+                      let value = result as? String, let id = UUID(uuidString:value) else { return }
+                let file = try await app.memos.stageAttachmentDrag(id)
+                guard self.press === down, app.canDragMemoAttachment, let motion = self.latestMotion else {
+                    app.memos.discardAttachmentCopy(file)
+                    return
+                }
+                self.press = nil
+                self.memoPress = false
+                self.latestMotion = nil
+                if !self.begin([file],with:motion,in:view,onCancel:{ [weak app] in
+                    app?.memos.discardAttachmentCopy(file)
+                }) { app.memos.discardAttachmentCopy(file) }
+            } catch {
+                if self.press === down { app.send("memoAttachmentError",["message":error.localizedDescription]) }
+            }
+        }
     }
 
     private func updateWorkspaceDrag(with event:NSEvent, in app:App) {
@@ -133,7 +171,9 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
         } catch { app.send("materialError",["message":error.localizedDescription]) }
     }
 
-    private func begin(_ urls:[URL], with event:NSEvent, in view:Desktop, treeItem:TreeItem? = nil) {
+    @discardableResult
+    private func begin(_ urls:[URL], with event:NSEvent, in view:Desktop, treeItem:TreeItem? = nil,
+                       onCancel:(()->Void)? = nil) -> Bool {
         let point = view.convert(event.locationInWindow,from:nil)
         let items = urls.enumerated().map { index,url in
             let item = NSDraggingItem(pasteboardWriter:url as NSURL)
@@ -148,18 +188,20 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
             self.treeItem = treeItem
             dragView = view
             testItems(items)
-            return
+            return true
         }
         #endif
-        guard NSEvent.pressedMouseButtons & 1 != 0 else { return }
+        guard NSEvent.pressedMouseButtons & 1 != 0 else { return false }
         self.treeItem = treeItem
         dragView = view
+        cancelAttachmentCopy = onCancel
         startingSession = true
         let session = view.beginDraggingSession(with:items,event:event,source:self)
         startingSession = false
         activeSession = session
         session.draggingFormation = .stack
         startReleaseCheck()
+        return true
     }
 
     private func startReleaseCheck() {
@@ -208,6 +250,7 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
 
     func draggingSession(_ session:NSDraggingSession, endedAt screenPoint:NSPoint, operation:NSDragOperation) {
         guard activeSession === session else { return }
+        if operation.isEmpty { cancelAttachmentCopy?() }
         finishDrag()
     }
 
@@ -246,6 +289,8 @@ final class MaterialDragSource: NSObject, NSDraggingSource {
 
     private func finishDrag() {
         press = nil
+        memoPress = false
+        cancelAttachmentCopy = nil
         latestMotion = nil
         requested = false
         releaseCheck?.invalidate()

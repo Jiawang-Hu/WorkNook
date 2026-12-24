@@ -31,7 +31,13 @@ StaticExit/macOS/prepare.sh
 if [[ -d "$out" ]]; then mv "$out" "$(mktemp -d .build/prior-build.XXXXXX)/bundle"; fi
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
 StaticExit/macOS/bundle.sh "$out/Contents/Resources"
-swiftc -target "$swiftTarget" -module-cache-path .build/modules Sources/*.swift KeyService/Protocol.swift NetworkService/NetworkProtocol.swift "${flags[@]}" -o "$out/Contents/MacOS/Nook"
+vec=Vendor/sqlite-vec
+clang -target "$swiftTarget" -O2 -DNDEBUG -DSQLITE_CORE -DSQLITE_VEC_STATIC -DSQLITE_VEC_OMIT_FS \
+  -include stdio.h -c "$vec/sqlite-vec.c" -o .build/sqlite-vec.o
+swiftc -target "$swiftTarget" -module-cache-path .build/modules -Xcc -DSQLITE_CORE \
+  -import-objc-header "$vec/sqlite-vec.h" .build/sqlite-vec.o -lsqlite3 \
+  Sources/*.swift KeyService/Protocol.swift NetworkService/NetworkProtocol.swift "${flags[@]}" -o "$out/Contents/MacOS/Nook"
+cp "$vec/LICENSE-MIT" "$out/Contents/Resources/sqlite-vec-LICENSE"
 cp Info.plist "$out/Contents/"
 cp UI/* "$out/Contents/Resources/"
 if [[ "$bundleID" == local.nook.test ]]; then

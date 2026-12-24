@@ -635,7 +635,11 @@ class Manager:
             self.zone_warning = settings.restore_legacy_timezone()
             return self.status()
         if action == 'chromeLanguage':
-            settings.chrome_language(req['enabled'])
+            try:
+                settings.chrome_language(req['enabled'])
+            finally:
+                if req.get('restoreChromeSession') is True:
+                    settings.prepare_chrome_session_restore()
             return self.status()
         if action == 'timezone':
             self.timezone(req['enabled'])

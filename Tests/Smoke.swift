@@ -1,5 +1,7 @@
 import AppKit
 import WebKit
+import CryptoKit
+import SQLite3
 let profileRun = ProcessInfo.processInfo.environment["NOOK_PROFILE_RUN"].flatMap(UUID.init(uuidString:))
 let qqFocusTest = profileRun != nil && ["qq-form","qq-menu"].contains(ProcessInfo.processInfo.environment["NOOK_PHASE"] ?? "")
 let foregroundTest = profileRun != nil && ProcessInfo.processInfo.environment["NOOK_PHASE"] == "focus"
@@ -1167,6 +1169,539 @@ extension App {
             try png.write(to:URL(fileURLWithPath:".build/\(name).png"))
         }
         switch ProcessInfo.processInfo.environment["NOOK_PHASE"] {
+        case "memo-search":
+            try await testMemoMigration()
+            try testFileIndexMigration()
+            try await testFileSearch()
+            let store = try vault.memoStorage()
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let parts = [
+                "word/document.xml":#"<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>车辆保</w:t></w:r><w:r><w:t>险合同与理赔材料</w:t></w:r></w:p></w:body></w:document>"#,
+                "xl/sharedStrings.xml":"<sst><si><t>商业保险</t></si><si><t>未使用的单元格</t></si></sst>",
+                "xl/worksheets/sheet1.xml":#"<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>2100</v></c></row></sheetData></worksheet>"#,
+                "ppt/slides/slide1.xml":#"<a:sld xmlns:a="urn:a"><a:p><a:r><a:t>保险业务培训</a:t></a:r></a:p></a:sld>"#
+            ]
+            for (name,text) in parts {
+                let file = folder.appendingPathComponent(name)
+                try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try Data(text.utf8).write(to:file)
+            }
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath:"/usr/bin/zip")
+            zip.currentDirectoryURL = folder
+            zip.arguments = ["-q","-r","fixture.zip","word","xl","ppt"]
+            try zip.run()
+            zip.waitUntilExit()
+            let office = try Data(contentsOf:folder.appendingPathComponent("fixture.zip")).base64EncodedString()
+            window.setContentSize(NSSize(width:1190,height:800))
+            try await runUI("""
+                await run('note')
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                const check=(ok,msg)=>{if(!ok)throw Error(msg)}
+                const files=new DataTransfer()
+                const bytes=Uint8Array.from(atob('\(office)'),c=>c.charCodeAt(0))
+                for(const name of ['条款.docx','年度支出.xlsx','分享会.pptx'])files.items.add(new File([bytes],name))
+                const lines=Array.from({length:65},(_,i)=>'记录 '+i)
+                lines[8]='';lines[31]='跨页保';lines[32]='险情记录'
+                lines[46]='备注，保险单号 ＡＢ１２３４'
+                lines[47]='备注，项目①号'
+                lines[48]='前'.repeat(5600)+'项目 ⑩ 号'
+                files.items.add(new File([lines.join('\\r\\n')],'记录.txt'))
+                q('#quickTitle').value='车辆资料归档'
+                q('#quickTitle').dispatchEvent(new Event('input'))
+                q('#files').files=files.files
+                q('#files').dispatchEvent(new Event('change'))
+                const wait=async fn=>{for(let i=0;i<200&&!fn();i++)await new Promise(r=>setTimeout(r,40))}
+                await wait(()=>q('.memoAttachment')&&!q('#record').disabled)
+                await memoWorkspace.finish()
+                const id=q('[data-attachment-id]').dataset.attachmentId
+                const read=()=>native('memoCloud','filePrepare',{file:id})
+                check((await read()).error==='file','draft was indexed')
+                q('#record').click()
+                await wait(()=>!q('.draftImage')&&q('.strip'))
+                await memoWorkspace.finish()
+                await wait(()=>memoWorkspace.recognition.counts().files===4)
+                check(memoWorkspace.recognition.counts().files===4,'file indexing '+JSON.stringify(await native('memoCloud','fileList')))
+                const state=JSON.parse(await native('memoLoad'))
+                check(!state.notes[0].body.some(v=>v?.recognition),'documents entered recognition')
+                q('[data-place=documents]').click()
+                check(root.querySelectorAll('.fileResult').length===4&&!q('#legacyMedia'),'file library')
+                const search=t=>{q('#keyword').value=t;q('#keyword').dispatchEvent(new Event('input'))}
+                for(const [term,original,line] of [['项目1号','项目①号',48],['项目10号','项目 ⑩ 号',49]]){
+                 search(term)
+                 await wait(()=>q('.documentHit mark')?.textContent===original)
+                 check(q('.documentHit mark')?.textContent===original&&q('.documentHit b').textContent==='第 '+line+' 行','original character and line '+term)
+                }
+                search('保险')
+                await wait(()=>root.querySelectorAll('.documentHit mark').length===4)
+                check(q('#asFiles').textContent==='文件 4'&&q('#asNotes').textContent==='记录 1','hits by file')
+                check(root.querySelectorAll('.documentHit mark').length===4,'missing excerpts '+q('main').textContent)
+                check([...root.querySelectorAll('.documentHit')].some(el=>el.querySelector('b').textContent==='第 47 行'&&el.querySelector('mark')?.textContent==='保险'),'grouped line label and highlight')
+                check(!q('main').textContent.includes('未使用的单元格'),'unused sheet string')
+                """)
+            try await workspaceSnapshot("memo-document-hits")
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                const check=(ok,msg)=>{if(!ok)throw Error(msg)}
+                const search=t=>{q('#keyword').value=t;q('#keyword').dispatchEvent(new Event('input'))}
+                search('条款')
+                check(q('.fileInfo b').textContent==='条款.docx','name match')
+                """)
+            try await Task.sleep(for:.milliseconds(250))
+            try await workspaceSnapshot("memo-search")
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                if(q('#extraTags,#resultContent,#readAgain,[data-read-file],.fileSnippet'))throw Error('document recognition controls')
+                if(!q('.fileName[data-open-file]'))throw Error('filename must open attachment')
+                q('.fileOrigin').click()
+                if(!q('.memoAttachment'))throw Error('source link')
+                if(q('[data-file-result]'))throw Error('obsolete file tag control')
+                """)
+            let caches = try FileManager.default.contentsOfDirectory(at:store.root,includingPropertiesForKeys:nil)
+                .filter { $0.lastPathComponent.hasPrefix("text-v1-file-") }
+            precondition(caches.isEmpty)
+            print("PASS: memo migration, office and text snippets, mixed PDF cache, scope and deletion")
+            return true
+        case "memo-cloud":
+            let blankPhoto = Data(#"{"result":{"layoutParsingResults":[{"markdown":{"text":""}}]}}"#.utf8)
+            let missingPage = Data(#"{"result":{"layoutParsingResults":[]}}"#.utf8)
+            let missingText = Data(#"{"result":{"layoutParsingResults":[{"markdown":{}}]}}"#.utf8)
+            let noText = try MemoCloud.pages(blankPhoto)
+            precondition(noText.isEmpty)
+            precondition((try? MemoCloud.pages(missingPage)) == nil)
+            precondition((try? MemoCloud.pages(missingText)) == nil)
+            let legacyStore = try vault.memoStorage()
+            try legacyStore.write(Data(#"{"glm":"mock-legacy","siliconflow":"mock-siliconflow","siliconflow35":"mock-obsolete","imageModel":"siliconflow35","paddle":"mock-paddle"}"#.utf8),
+                                  as:"recognition-keys")
+            await memos.cloud.simulate { request in
+                let url = request.url!,auth = request.value(forHTTPHeaderField:"Authorization")
+                if url.host=="api.siliconflow.cn" || url.host=="open.bigmodel.cn" {
+                    let json = try JSONSerialization.jsonObject(with:request.httpBody!) as! [String:Any]
+                    if url.path=="/v1/embeddings" {
+                        precondition(url.host=="api.siliconflow.cn" && auth=="Bearer mock-siliconflow")
+                        let inputs=json["input"] as! [String]
+                        precondition(inputs==["车头受损 保险杠 理赔"] || inputs==["交通碰撞"])
+                        if json["model"] as? String=="BAAI/bge-m3" { return (Data(),503) }
+                        precondition(json["model"] as? String=="BAAI/bge-large-zh-v1.5")
+                        let vector=[Float](repeating:0.0625,count:1024)
+                        return (try JSONSerialization.data(withJSONObject:["data":[["index":0,"embedding":vector]]]),200)
+                    }
+                    let messages = json["messages"] as? [[String:Any]]
+                    let parts = messages?.first?["content"] as? [[String:Any]]
+                    let image = (parts?.first?["image_url"] as? [String:String])?["url"] ?? ""
+                    precondition(image.hasPrefix("data:image/"))
+                    let sample = image.hasPrefix("data:image/png;")
+                    if url.host=="open.bigmodel.cn" {
+                        precondition(json["model"] as? String=="glm-4.6v-flash" && auth=="Bearer mock-legacy")
+                        precondition((json["thinking"] as? [String:String])?["type"]=="disabled")
+                        if !sample { return (Data(#"{"error":{"code":"1305"}}"#.utf8),429) }
+                    } else {
+                        precondition(json["enable_thinking"] as? Bool==false && auth=="Bearer mock-siliconflow")
+                        if json["model"] as? String=="Qwen/Qwen3.5-4B" {
+                            if !sample { return (Data(),429) }
+                        } else {
+                            precondition(json["model"] as? String=="Qwen/Qwen3.5-35B-A3B" && !sample)
+                        }
+                    }
+                    let answer = #"{"description":"车头受损","objects":["保险杠"],"relatedKeywords":["理赔"]}"#
+                    let data = try JSONSerialization.data(withJSONObject:["choices":[["message":["content":answer]]]])
+                    return (data,200)
+                }
+                if url.host=="result.bcebos.com" {
+                    precondition(auth==nil)
+                    return (Data(#"{"result":{"layoutParsingResults":[{"markdown":{"text":"事故记录"}}]}}"#.utf8),200)
+                }
+                precondition(auth=="Bearer mock-paddle-edit" && url.host=="paddleocr.aistudio-app.com")
+                if request.httpMethod=="POST" {
+                    precondition(request.httpBody!.range(of:Data("PaddleOCR-VL-1.8".utf8)) != nil)
+                    return (Data(#"{"data":{"jobId":"test-job"}}"#.utf8),200)
+                }
+                precondition(url.lastPathComponent=="test-job")
+                return (Data(#"{"data":{"state":"done","resultUrl":{"jsonUrl":"https://result.bcebos.com/sample"}}}"#.utf8),200)
+            }
+            precondition(!MemoCloud.allowedResult(URL(string:"https://bcebos.com.invalid/sample")!))
+            precondition(!MemoCloud.allowedResult(URL(string:"http://result.bcebos.com/sample")!))
+            window.setContentSize(NSSize(width:1190,height:800))
+            try await runUI("""
+                await run('settings')
+                await run('recognitionSettings')
+                if(!$('#recognitionStats strong'))throw Error('Missing settings')
+                """)
+            try await Task.sleep(for:.milliseconds(450))
+            try await workspaceSnapshot("memo-cloud-settings")
+            let sample = NSTextField(labelWithString:"LocalPolicyNumber")
+            sample.frame = NSRect(x:0,y:0,width:360,height:80)
+            let pdf = sample.dataWithPDF(inside:sample.bounds).base64EncodedString()
+            try await runUI("""
+                const check=(v,msg)=>{if(!v)throw Error(msg)}
+                const wait=async test=>{for(let i=0;i<430;i++){if(test())return;await new Promise(r=>setTimeout(r,60))}throw Error('timeout')}
+                const legacy=await native('memoCloud','status')
+                check(legacy.paddle&&legacy.siliconflow&&legacy.storedGlm&&!legacy.glm&&!legacy.siliconflow35,'legacy keys')
+                const row=model=>$('[data-service="'+model+'"]')
+                const input=(model,value)=>{
+                 const field=row(model).querySelector('input')
+                 check(!field.hidden&&!field.disabled,'hidden '+model)
+                 field.value=value
+                 field.dispatchEvent(new Event('input'))
+                }
+                const submit=async()=>{
+                 $('#dialog [type=submit]').click()
+                 await wait(()=>$('.settingsUpdate'))
+                 await run('recognitionSettings')
+                }
+                for(const service of ['paddle','siliconflow']){
+                 const el=row(service)
+                 check(!el.hidden&&el.querySelector('input').hidden,'saved key should collapse')
+                 el.querySelector('.recognitionEdit').click()
+                 input(service,'mock-cancel')
+                 el.querySelector('.recognitionEdit').click()
+                 check(el.querySelector('input').hidden&&!el.querySelector('input').value,'cancel edit')
+                }
+                check(!row('siliconflow35')&&row('glm').hidden&&$('#recognitionPicker').hidden,'model list')
+                $('#imageModels .recognitionAdd').click()
+                check(!$('#recognitionPicker').hidden,'missing picker')
+                $('.recognitionChoice').click()
+                check(!row('glm').hidden&&row('glm').querySelector('input').hidden,'missing saved GLM')
+                row('paddle').querySelector('.recognitionEdit').click()
+                input('paddle','mock-paddle-edit')
+                for(const service of ['paddle','siliconflow','glm']){
+                 const el=row(service)
+                 el.querySelector('.recognitionTest').click()
+                 await wait(()=>el.querySelector('small').textContent.includes('连接成功'))
+                }
+                await submit()
+                const status=await native('memoCloud','status')
+                check(status.paddle&&status.siliconflow&&status.glm&&!JSON.stringify(status).includes('mock'),'activation or credential leak')
+                check(!row('glm').hidden&&$('.recognitionAdd').hidden,'GLM not restored')
+                for(const service of ['paddle','siliconflow','glm']){
+                 if(service!=='glm')row(service).querySelector('.recognitionEdit').click()
+                 row(service).querySelector('.recognitionRemove').click()
+                }
+                await submit()
+                check(!row('paddle').querySelector('input').hidden&&!row('siliconflow').querySelector('input').hidden&&row('glm').hidden,'first use fields')
+                check(!(await native('memoCloud','status')).siliconflow,'stale 35B key')
+                """)
+            try await Task.sleep(for:.milliseconds(250))
+            try await workspaceSnapshot("memo-cloud-first")
+            try await runUI("""
+                const check=(v,msg)=>{if(!v)throw Error(msg)}
+                const wait=async test=>{for(let i=0;i<430;i++){if(test())return;await new Promise(r=>setTimeout(r,60))}throw Error('timeout')}
+                $('.recognitionAdd').click()
+                $('.recognitionChoice').click()
+                for(const [model,key] of Object.entries({glm:'mock-legacy',siliconflow:'mock-siliconflow',paddle:'mock-paddle-edit'})){
+                 const field=$('[data-service="'+model+'"] input')
+                 check(!field.hidden&&!field.disabled,'missing input')
+                 field.value=key
+                 field.dispatchEvent(new Event('input'))
+                }
+                $('#dialog [type=submit]').click()
+                await wait(()=>$('.settingsUpdate'))
+                await run('recognitionSettings')
+                check(!$('.recognitionService:not([hidden]) input:not([hidden])'),'saved input visible')
+                """)
+            try await Task.sleep(for:.milliseconds(250))
+            try await workspaceSnapshot("memo-cloud-added")
+            try await runUI("""
+                const check=(v,msg)=>{if(!v)throw Error(msg)}
+                const wait=async test=>{for(let i=0;i<430;i++){if(test())return;await new Promise(r=>setTimeout(r,60))}throw Error('timeout')}
+                await run('close')
+                await run('note')
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                const canvas=document.createElement('canvas')
+                canvas.width=960;canvas.height=300
+                const ctx=canvas.getContext('2d')
+                ctx.fillStyle='white';ctx.fillRect(0,0,960,300)
+                ctx.fillStyle='black';ctx.font='bold 68px Arial';ctx.fillText('WorkNook 2026',60,165)
+                const files=new DataTransfer()
+                files.items.add(new File([await new Promise(r=>canvas.toBlob(r))],'demo.png',{type:'image/png'}))
+                const pdf=Uint8Array.from(atob('\(pdf)'),c=>c.charCodeAt(0))
+                files.items.add(new File([pdf],'sample.pdf',{type:'application/pdf'}))
+                q('#files').files=files.files
+                q('#files').dispatchEvent(new Event('change'))
+                await wait(()=>q('.draftImage')&&!q('#record').disabled)
+                q('#record').click()
+                await wait(()=>memoWorkspace.recognition.counts().photos===1)
+                await memoWorkspace.finish()
+                const json=await native('memoLoad'),item=JSON.parse(json).notes[0].body.find(i=>i?.file)
+                check(!json.includes('mock')&&item.ocr.length&&item.recognition.glm.provider==='siliconflow35'&&item.recognition.paddle.text==='事故记录','fallback result missing')
+                q('[data-place=documents]').click()
+                q('#keyword').value='LocalPolicyNumber';q('#keyword').dispatchEvent(new Event('input'))
+                await wait(()=>q('.documentHit mark')?.textContent==='LocalPolicyNumber')
+                check(q('.documentHit mark')&&!json.includes('LocalPolicyNumber'),'local PDF hit without embedded text')
+                const attachment=JSON.parse(json).notes[0].body.find(i=>i?.kind==='file')
+                check(attachment&&!attachment.recognition,'PDF queued')
+                check((await native('memoCloud','read',{file:attachment.file,pdf:true,service:'paddle'})).error==='file','PDF allowed')
+                q('#asNotes').click()
+                for(const term of ['理赔','保险杠','事故记录','WorkNook']){
+                  q('#keyword').value=term;q('#keyword').dispatchEvent(new Event('input'))
+                  check(q('.matchInfo mark')?.textContent===term,'search error '+term)
+                }
+                q('.matchInfo').click()
+                q('#readImage').click()
+                check(!q('#extraTags')&&!q('#sheet').textContent.includes('自定义检索词'),'obsolete photo tags')
+                check(q('#resultContent').textContent.includes('保险杠')&&q('#resultContent').textContent.includes('Qwen3.5-35B-A3B'),'model or result missing')
+                """)
+            try await Task.sleep(for:.milliseconds(250))
+            try await workspaceSnapshot("memo-cloud-results")
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                q('#readDone').click()
+                q('#origin').click()
+                if(!q('figure .frame')||!q('figure .remove')||q('figcaption,figure .prompt,.imageResult'))throw Error('image editor actions')
+                """)
+            try await Task.sleep(for:.milliseconds(250))
+            try await workspaceSnapshot("memo-image-editor")
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                q('#return').click()
+                q('#keyword').value='交通碰撞'
+                q('#keyword').dispatchEvent(new Event('input'))
+                if(q('.picture,#searchPhotos')||!q('#asPhotos[aria-busy=true]')||!q('.semanticStatus'))throw Error('automatic search did not start')
+                """)
+            try await workspaceSnapshot("memo-vectors-loading")
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot,q=s=>root.querySelector(s)
+                const deadline=Date.now()+12000
+                while(!q('.picture')&&Date.now()<deadline)await new Promise(r=>setTimeout(r,60))
+                if(q('.semanticMatches .picture img')?.alt!=='demo.png'||q('.semanticTitle')?.textContent!=='其他相关内容')
+                 throw Error('missing semantic photo: '+q('main').textContent.slice(0,180))
+                if(!q('#asNotes[aria-pressed=true]')||q('#asPhotos[aria-busy=true],.semanticStatus'))throw Error('record search did not finish')
+                if(q('#asFiles').textContent!=='文件 0'||q('#asNotes').textContent!=='记录 0')throw Error('vector leaked to notes')
+                """)
+            try await workspaceSnapshot("memo-vectors")
+            let store = try vault.memoStorage()
+            let vectorFile = try Data(contentsOf:store.root.appendingPathComponent(MemoPhotoDB.filename))
+            precondition(vectorFile.starts(with:Data("SQLite format 3".utf8)))
+            precondition(vectorFile.range(of:Data("车头受损".utf8)) == nil)
+            let sampleVector = [Float](repeating:0.0625,count:1024).withUnsafeBytes { Data($0) }
+            precondition(vectorFile.range(of:sampleVector.prefix(128)) != nil && vectorFile.range(of:Data("USING vec0".utf8)) != nil)
+            let saved = try JSONSerialization.jsonObject(with:Data(store.index().utf8)) as! [String:Any]
+            let row = (saved["notes"] as! [[String:Any]])[0]
+            let id = (row["body"] as! [Any]).compactMap { ($0 as? [String:Any])?["file"] as? String }.first!
+            let reopen = try MemoPhotoDB(storage:store,photos:[id:"车头受损 保险杠 理赔"])
+            let fallback = try reopen.search(sampleVector,model:MemoPhotoDB.models[1],scope:[id])
+            let primary = try reopen.search(sampleVector,model:MemoPhotoDB.models[0])
+            precondition(fallback.first?["file"] as? String==id && primary.isEmpty)
+            try reopen.retire([id])
+            let removed = try reopen.search(sampleVector,model:MemoPhotoDB.models[1])
+            precondition(removed.isEmpty)
+            let encrypted = try Data(contentsOf:store.root.appendingPathComponent("recognition-keys"))
+            precondition(encrypted.range(of:Data("mock-".utf8))==nil)
+            print("PASS: smart recognition settings, encrypted credentials, automatic model fallback, search and results")
+            return true
+        case "memo-attachment-drag":
+            try await runUI("""
+                await run('note')
+                const root=$('#memoHost').shadowRoot
+                const files=new DataTransfer()
+                files.items.add(new File(['拖出测试内容'],'演示文稿.pptx',{type:'application/vnd.openxmlformats-officedocument.presentationml.presentation'}))
+                files.items.add(new File(['第二份资料'],'清单.txt',{type:'text/plain'}))
+                const picker=root.querySelector('#files')
+                picker.files=files.files
+                picker.dispatchEvent(new Event('change'))
+                for(let i=0;i<100&&!root.querySelector('[data-open-file]');i++)await new Promise(resolve=>setTimeout(resolve,30))
+                const cards=root.querySelectorAll('.memoAttachment')
+                if(cards.length!==2||cards[0].parentElement!==cards[1].parentElement||cards[0].nextElementSibling!==cards[1])
+                    throw Error('Attachments must share a row without an editor block between them')
+                root.querySelector('#expand').click()
+                if(root.querySelector('.memoAttachments')?.children.length!==2)throw Error('Expanded editor lost the attachment group')
+                """)
+            var items:[NSDraggingItem] = []
+            ui.materialDragSource.testItems = { items = $0 }
+            defer {
+                ui.materialDragSource.testItems = nil
+                ui.materialDragSource.finishTestDrag()
+                memos.cleanOpenedAttachments()
+            }
+            let result = try await ui.callAsyncJavaScript("""
+                const rect=$('#memoHost').shadowRoot.querySelector('[data-open-file]').getBoundingClientRect()
+                return [rect.x+rect.width/2,rect.y+rect.height/2]
+                """,arguments:[:],in:nil,contentWorld:.page)
+            guard let xy = result as? [CGFloat] else { throw failure("Missing memo attachment bounds") }
+            let point = ui.convert(NSPoint(x:xy[0],y:ui.isFlipped ? xy[1] : ui.bounds.height-xy[1]),to:nil)
+            _ = ui.materialDragSource.track(mouseEvent(.leftMouseDown,point),in:self)
+            _ = ui.materialDragSource.track(mouseEvent(.leftMouseDragged,NSPoint(x:point.x+12,y:point.y)),in:self)
+            for _ in 0..<40 where items.isEmpty { try await Task.sleep(for:.milliseconds(30)) }
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let writers = items.compactMap { $0.item as? NSPasteboardWriting }
+            guard writers.count == 1,board.writeObjects(writers) else { throw failure("Missing file on memo drag pasteboard") }
+            let urls = ProjectFiles.files(from:board)
+            guard let file = urls.first,file.lastPathComponent == "演示文稿.pptx",
+                  try String(contentsOf:file,encoding:.utf8) == "拖出测试内容" else {
+                throw failure("Memo drag did not produce an intact attachment copy")
+            }
+            try await runUI("""
+                const root=$('#memoHost').shadowRoot
+                if(root.querySelectorAll('.memoAttachment').length!==2)throw Error('Drag removed a source attachment')
+                if(!await memoWorkspace.finish())throw Error('Could not save the draft')
+                """)
+            print("PASS: grouped attachments in both editors and native memo attachment drag file URL")
+            return false
+        case "memo-input":
+            window.setContentSize(NSSize(width:1190,height:800))
+            window.ignoresMouseEvents = false
+            window.alphaValue = 1
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps:true)
+            window.focusWorkspace()
+            try await runUI("await run('note')")
+            func memoClick(_ selector:String) async throws {
+                let result = try await ui.callAsyncJavaScript("""
+                    const button=$('#memoHost').shadowRoot.querySelector(selector)
+                    const rect=button.getBoundingClientRect()
+                    window.memoTestClick=new Promise(resolve=>{
+                        const timer=setTimeout(()=>resolve(false),1200)
+                        button.addEventListener('click',()=>{clearTimeout(timer);resolve(true)},{once:true})
+                    })
+                    return [rect.x+rect.width/2,rect.y+rect.height/2]
+                    """,arguments:["selector":selector],in:nil,contentWorld:.page)
+                guard let xy = result as? [CGFloat] else { throw failure("Missing memo control") }
+                let point = ui.convert(NSPoint(x:xy[0],y:ui.isFlipped ? xy[1] : ui.bounds.height-xy[1]),to:nil)
+                for type in [NSEvent.EventType.mouseMoved,.leftMouseDown,.leftMouseUp] {
+                    NSApp.sendEvent(mouseEvent(type,point))
+                    try await Task.sleep(for:.milliseconds(35))
+                }
+                try await runUI("if(!await window.memoTestClick)throw Error('Memo click was not delivered to \(selector)')")
+            }
+            func compose(_ text:String, candidate:Bool = false) async throws {
+                guard let client = window.firstResponder as? NSTextInputClient else { throw failure("Missing memo input client") }
+                let unspecified = NSRange(location:NSNotFound,length:0)
+                client.setMarkedText("han",selectedRange:NSRange(location:3,length:0),replacementRange:unspecified)
+                try await Task.sleep(for:.milliseconds(80))
+                if candidate {
+                    client.insertText(text,replacementRange:unspecified)
+                } else {
+                    client.setMarkedText(text,selectedRange:NSRange(location:text.utf16.count,length:0),replacementRange:unspecified)
+                    try await Task.sleep(for:.milliseconds(80))
+                    client.unmarkText()
+                }
+                try await Task.sleep(for:.milliseconds(100))
+            }
+            try await runUI("$('#memoHost').shadowRoot.querySelector('[data-place=all]').click()")
+            for candidate in [false,true] {
+                try await runUI("$('#memoHost').shadowRoot.querySelector('#keyword').focus()")
+                try await Task.sleep(for:.milliseconds(100))
+                try await compose("汽车",candidate:candidate)
+                try await runUI("""
+                    const q=s=>$('#memoHost').shadowRoot.querySelector(s)
+                    if(q('#keyword').value!=='汽车'||q('#clear').hidden||!q('#asNotes')||!q('.results').textContent.includes('汽车'))
+                        throw Error('IME commit did not start search: '+q('#keyword').value+' / '+q('main h1').textContent)
+                    q('#clear').click()
+                    if(!q('[data-place=all][aria-pressed=true]'))throw Error('Clearing search lost the original view')
+                    """)
+            }
+            try await runUI("$('#memoHost').shadowRoot.querySelector('[data-place=day]').click()")
+            try await Task.sleep(for:.milliseconds(250))
+            for editor in ["#thought",".prose"] {
+                if editor == ".prose" { try await memoClick("#expand") }
+                try await memoClick(editor)
+                for (command,text,candidate) in [("bold","甲",false),("italic","乙",false),("italic","丙",true),("bold","丁",false)] {
+                    try await memoClick("#format")
+                    try await memoClick("[data-cmd=\(command)]")
+                    try await runUI("if(!$('#memoHost').shadowRoot.querySelector('#floating').hidden)throw Error('Format popup stayed open')")
+                    try await compose(text,candidate:candidate)
+                }
+                try await compose("戊",candidate:true)
+                try await runUI("""
+                    const el=$('#memoHost').shadowRoot.querySelector('\(editor)')
+                    const actual=memoParagraphs(el.innerHTML).flatMap(p=>p.runs||[]).flatMap(run=>
+                        [...run.text].map(char=>[char,run.flags.includes('b'),run.flags.includes('i')]))
+                    const expected=[['甲',true,false],['乙',true,true],['丙',true,false],['丁',false,false],['戊',false,false]]
+                    if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error('IME typing formats '+el.innerHTML)
+                    el.textContent=''
+                    el.dispatchEvent(new Event('input',{bubbles:true}))
+                    """)
+            }
+            print("PASS: native Chinese IME search, marked text and commits in both editors")
+            return false
+        case "memo","memo-reopen":
+            let initial = ProcessInfo.processInfo.environment["NOOK_PHASE"] == "memo"
+            let destination = URL(fileURLWithPath:".build/memo-output-"+profileRun!.uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:true)
+            testOpenPanel = { panel in
+                precondition(panel.canChooseDirectories && !panel.canChooseFiles)
+                return [destination]
+            }
+            let attachmentCopy = destination.appendingPathComponent("attachment-copy.txt")
+            testSavePanel = { panel in
+                precondition(panel.nameFieldStringValue == "访谈提纲.txt")
+                return attachmentCopy
+            }
+            var openedAttachments:[URL] = []
+            testOpenExternal = { file in
+                precondition(file.lastPathComponent == "访谈提纲.txt")
+                precondition(file.deletingLastPathComponent().lastPathComponent.hasPrefix("WorkNook-attachment-"))
+                precondition((try? String(contentsOf:file,encoding:.utf8)) == "测试附件内容")
+                openedAttachments.append(file)
+                return true
+            }
+            let source = Bundle.main.url(forResource:"test",withExtension:"js")!
+            let code = try String(contentsOf:source,encoding:.utf8)
+            let phases = initial ? ["memo","memo-all","memo-small","memo-batch","memo-export"] : ["memo-reopen"]
+            for stage in phases {
+                window.setContentSize(stage=="memo-small" ? NSSize(width:940,height:620) : NSSize(width:1290,height:836))
+                try await runUI("const stage='\(stage)'\n" + code)
+                print("PASS", stage)
+                if stage != "memo-export" {
+                    try await Task.sleep(for:.milliseconds(350))
+                    try await workspaceSnapshot(stage)
+                }
+            }
+            let store = try vault.memoStorage()
+            precondition(openedAttachments.count == 1)
+            memos.cleanOpenedAttachments()
+            precondition(!FileManager.default.fileExists(atPath:openedAttachments[0].path))
+            let bytes = try Data(contentsOf:store.content.appendingPathComponent("records"))
+            precondition(bytes.range(of:Data("工作室常用链接".utf8)) != nil)
+            let limit = MemoDocument.height*2/5
+            precondition(!MemoDocument.needsPage(remaining:limit))
+            precondition(MemoDocument.needsPage(remaining:limit-0.01))
+            if initial {
+                try await runUI("""
+                    const root=$('#memoHost').shadowRoot
+                    const title=root.querySelector('.article h1')
+                    title.textContent='关闭窗口时自动保存'
+                    title.dispatchEvent(new Event('input',{bubbles:true}))
+                    """)
+                window.performClose(nil)
+                for _ in 0..<100 where window.isVisible { try await Task.sleep(for:.milliseconds(50)) }
+                guard !window.isVisible else { throw failure("Memo close blocked by a save prompt") }
+                let saved = try Data(contentsOf:store.content.appendingPathComponent("records"))
+                guard saved.range(of:Data("关闭窗口时自动保存".utf8)) != nil else { throw failure("Window closed before saving") }
+                print("PASS memo window close and automatic save")
+                guard let word = testMaterialOp?.1.first,word.lastPathComponent=="工作日志 (2).docx" else {
+                    throw failure("Missing the second Word export")
+                }
+                let unzip = Process(), output = Pipe()
+                unzip.executableURL = URL(fileURLWithPath:"/usr/bin/unzip")
+                unzip.arguments = ["-p",word.path,"word/document.xml"]
+                unzip.standardOutput = output
+                try unzip.run()
+                let xml = output.fileHandleForReading.readDataToEndOfFile()
+                unzip.waitUntilExit()
+                guard unzip.terminationStatus == 0 else { throw failure("Could not read the Word export") }
+                let document = try XMLDocument(data:xml)
+                let breaks = try document.nodes(forXPath:"//w:br | //w:body/w:p[not(w:r or w:pPr/w:pageBreakBefore)]")
+                let paragraphs = try document.nodes(forXPath:"//w:body/w:p/w:r/w:t").compactMap(\.stringValue).joined()
+                let cells = try document.nodes(forXPath:"//w:tc/w:p").map { $0.stringValue ?? "" }
+                let longText = String(repeating:"新版先把搜索做顺手。输入关键词后，直接显示匹配的那一行。",count:5)
+                guard breaks.isEmpty,paragraphs.contains(longText),paragraphs.contains("表格后的正文"),
+                      cells == [String(repeating:"会议记录。",count:16),""] else {
+                    throw failure("Word export inserted a layout break or lost paragraph or table content")
+                }
+                let copied = try String(contentsOf:attachmentCopy,encoding:.utf8)
+                precondition(copied == "测试附件内容")
+                let attachments = try FileManager.default.contentsOfDirectory(at:store.content,includingPropertiesForKeys:nil)
+                    .filter { $0.lastPathComponent.hasPrefix("file-") }
+                precondition(attachments.count == 1)
+                let attachment = try Data(contentsOf:attachments[0])
+                precondition(attachment == Data(copied.utf8))
+            } else {
+                vault.cleanup()
+            }
+            return true
         case "dashboard":
             let file = Bundle.main.url(forResource:"test",withExtension:"js")!
             let code = try String(contentsOf:file,encoding:.utf8)
@@ -2954,5 +3489,204 @@ extension App {
         else { throw VaultFailure.invalid }
         print("PASS: foreground mailbox dialog accepted account and password keystrokes, six mailboxes restored")
         fflush(stdout)
+    }
+}
+
+
+// Simulate a v1 installation without opening the user's library.
+private func testMemoMigration() async throws {
+    let fm = FileManager.default
+    let url = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at:url,withIntermediateDirectories:true)
+    defer { try? fm.removeItem(at:url) }
+    let store = MemoStorage(root:url,secret:SymmetricKey(size:.bits256))
+    let image=UUID(),file=UUID(),key="file-"+file.uuidString
+    let data=Data("测试附件原件".utf8),photo=Data([137,80,78,71])
+    let item:[String:Any] = ["kind":"file","name":"测试.pdf","file":file.uuidString,"searchTags":["存档"],
+                             "recognition":["paddle":["text":"旧识别文字"]]]
+    let pic:[String:Any] = ["file":image.uuidString,"searchTags":["图像标记"],"caption":"原有说明","recognition":["glm":["description":"车辆"]]]
+    let record:[String:Any] = ["version":1,"books":["工作"],"notes":[["body":["正文",item,pic]]],
+                               "drafts":[["body":[item]]],"bin":[["body":[item]]]]
+    let legacy=try JSONSerialization.data(withJSONObject:record)
+    for (name,bytes) in ["records":legacy,key:data,image.uuidString:photo,"text-v1-"+key:data,"recognition-keys":Data("mock-key".utf8)] {
+        try store.seal(bytes,as:name).write(to:url.appendingPathComponent(name))
+    }
+    let index=MemoIndex()
+    try Data([0]).write(to:url.appendingPathComponent(key))
+    do {
+        _ = try await index.load(store)
+        preconditionFailure("corrupt v1 must not commit")
+    } catch {}
+    precondition(!fm.fileExists(atPath:store.content.path) && fm.fileExists(atPath:url.appendingPathComponent("records").path))
+    try store.seal(data,as:key).write(to:url.appendingPathComponent(key))
+    let model=MemoPhotoDB.models[0]
+    let vector=[Float](repeating:0.25,count:1024).withUnsafeBytes { Data($0) }
+    let bytes=try store.seal(vector,as:"photo-embedding-v1/"+image.uuidString+"/"+model+"/车辆")
+    let hex=bytes.map{String(format:"%02x",$0)}.joined()
+    var db:OpaquePointer?
+    precondition(sqlite3_open(url.appendingPathComponent(MemoPhotoDB.filename).path,&db)==SQLITE_OK)
+    precondition(sqlite3_exec(db,"CREATE TABLE photos(file TEXT,model TEXT,sealed BLOB); INSERT INTO photos VALUES ('\(image.uuidString)','\(model)',X'\(hex)')",nil,nil,nil)==SQLITE_OK)
+    sqlite3_close(db)
+    let migrated=try await index.load(store)
+    precondition(!migrated.contains("存档") && !migrated.contains("图像标记") && migrated.contains("原有说明") && migrated.contains("车辆") && !migrated.contains("旧识别文字"))
+    try await index.save(String(decoding:legacy,as:UTF8.self),discarded:[],to:store)
+    let second=try await index.load(store)
+    precondition(!second.contains("存档") && !second.contains("图像标记") && second.contains("原有说明") && !second.contains("旧识别文字") && !fm.fileExists(atPath:url.appendingPathComponent("text-v1-"+key).path))
+    try store.write(legacy,as:"records")
+    let restored=try await index.load(store)
+    let onDisk=try store.index()
+    precondition(restored==onDisk && !onDisk.contains("存档") && !onDisk.contains("旧识别文字") && !onDisk.contains("图像标记") && onDisk.contains("原有说明"))
+    let raw=try Data(contentsOf:store.content.appendingPathComponent(key))
+    let photoBytes=try Data(contentsOf:store.content.appendingPathComponent(image.uuidString))
+    let api=try Data(contentsOf:url.appendingPathComponent("recognition-keys"))
+    let secret=try store.read("recognition-keys")
+    precondition(raw==data && photoBytes==photo && api != secret && secret==Data("mock-key".utf8))
+    let vectors=try MemoPhotoDB(storage:store,photos:[image.uuidString:"车辆"])
+    let result=try vectors.search(vector,model:model,scope:[image.uuidString])
+    precondition(result.first?["file"] as? String==image.uuidString)
+    let changed=try MemoPhotoDB(storage:store,photos:[image.uuidString:"新描述"])
+    precondition(changed.ready[model]?.isEmpty != false)
+}
+
+private func testFileSearch() async throws {
+    let longLine=String(repeating:"模拟正文",count:3000)+"商业 保 险条款"
+    let snippet=MemoFileParser.preview(longLine,term:"保险")
+    precondition(snippet.hasSuffix("商业 保 险条款") && snippet.count<256)
+    let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at:url) }
+    let store=MemoStorage(root:url,secret:SymmetricKey(size:.bits256)),cloud=MemoCloud()
+    let index=MemoIndex()
+    _=try await index.load(store)
+    let output=NSMutableData()
+    var media=CGRect(x:0,y:0,width:400,height:180)
+    let context=CGContext(consumer:CGDataConsumer(data:output)!,mediaBox:&media,nil)!
+    context.beginPDFPage(nil)
+    context.textPosition=CGPoint(x:24,y:100)
+    CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string:"商业保险合同",attributes:[.font:NSFont.systemFont(ofSize:18)])),context)
+    context.endPDFPage()
+    context.beginPDFPage(nil)
+    context.fill(CGRect(x:25,y:30,width:100,height:20))
+    context.endPDFPage()
+    context.beginPDFPage(nil)
+    context.endPDFPage()
+    context.closePDF()
+    let id=try store.importAttachment((output as Data).base64EncodedString()).uuidString
+    func state(_ mode:String) -> String {
+        let item=#"{"kind":"file","file":"\#(id)","name":"混合.pdf"}"#
+        let row=#"{"body":[\#(item)]}"#
+        return #"{"version":1,"books":["工作"],"drafts":[],"notes":[\#(mode=="notes" ? row:"")],"bin":[\#(mode=="bin" ? row:"")]}"#
+    }
+    func call(_ index:MemoIndex,_ op:String,_ params:[String:Any]=[:]) async throws -> [String:Any] {
+        try await index.documentAction(op,params.merging(["file":id]){$1},in:store,cloud:cloud) as! [String:Any]
+    }
+    try await index.save(state("notes"),discarded:[],to:store)
+    let local=try await call(index,"filePrepare")
+    precondition(local["state"] as? String=="ocr")
+    let waiting=try await call(index,"fileOCR")
+    precondition(waiting["error"] as? String=="missing")
+    try store.write(Data(#"{"paddle":"test-key"}"#.utf8),as:"recognition-keys")
+    await cloud.simulate { request in
+        if request.httpMethod=="POST" {
+            precondition(request.httpBody!.range(of:Data("input.jpg".utf8)) != nil)
+            return (Data(#"{"data":{"jobId":"scan-single"}}"#.utf8),200)
+        }
+        if request.url?.host=="result.bcebos.com" {
+            precondition(request.value(forHTTPHeaderField:"Authorization")==nil)
+            return (Data(#"{"result":{"layoutParsingResults":[{"markdown":{"text":"扫描保险批单"}}]}}"#.utf8),200)
+        }
+        precondition(request.url?.lastPathComponent=="scan-single")
+        return (Data(#"{"data":{"state":"done","resultUrl":{"jsonUrl":"https://result.bcebos.com/sample"}}}"#.utf8),200)
+    }
+    let submitted=try await call(index,"fileOCR")
+    precondition(submitted["poll"] as? Bool==true)
+    let reopen=MemoIndex()
+    _=try await reopen.load(store)
+    let second=try await call(reopen,"fileOCR")
+    precondition(second["updated"] as? Bool==true)
+    // A blank trailing page is skipped even if the key has been removed.
+    try store.write(Data("{}".utf8),as:"recognition-keys")
+    let finished=try await call(reopen,"fileOCR")
+    precondition(finished["state"] as? String=="ready")
+    let query=["terms":["商业","批单","保障","保险"]]
+    let matches=try await call(reopen,"fileQuery",query)["hits"] as! [[String:String]]
+    precondition(matches.count==3)
+    let bytes=try Data(contentsOf:url.appendingPathComponent(MemoFileDB.filename))
+    precondition(bytes.range(of:Data("商业保险合同".utf8))==nil && bytes.range(of:Data("扫描保险批单".utf8)) != nil)
+    for term in ["商业","批单"] {
+        let part=matches.first{$0["term"]==term}!
+        let snippet=try await call(reopen,"fileSnippet",part)
+        precondition((snippet["text"] as? String)?.contains(term)==true)
+    }
+    try await reopen.save(state("bin"),discarded:[],to:store)
+    let hidden=try await call(reopen,"fileQuery",query)["hits"] as! [[String:String]]
+    precondition(hidden.isEmpty)
+    try await reopen.save(state("notes"),discarded:[],to:store)
+    let restored=try await call(reopen,"fileQuery",query)["hits"] as! [[String:String]]
+    precondition(restored.count==3)
+    try await reopen.save(state(""),discarded:[],to:store)
+    let db=try MemoFileDB(store)
+    let remaining=try db.states()
+    precondition(remaining.isEmpty)
+}
+
+private func testFileIndexMigration() throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {try? FileManager.default.removeItem(at:root)}
+    let store=MemoStorage(root:root,secret:SymmetricKey(size:.bits256))
+    let pdf=UUID().uuidString
+    var lines=(1...99).map{"记录 \($0)"}
+    lines[0]="🌳 🌲";lines[9]="";lines[13]="车辆保";lines[14]="险情"
+    lines[31]="山川";lines[32]="河流";lines[63]="空格 分开";lines[64]="前保险杠"
+    lines[97]="末尾 ＷＮ８０６２"
+    let data=Data(lines.joined(separator:"\r\n").utf8)
+    let text=try store.importAttachment(data.base64EncodedString()).uuidString
+    func legacy() throws {
+        let old=try MemoSQLite(storage:store,filename:MemoFileDB.filename)
+        try old.exec("""
+            CREATE TABLE documents(file TEXT PRIMARY KEY,name TEXT NOT NULL,state TEXT NOT NULL);
+            CREATE TABLE parts(id INTEGER PRIMARY KEY AUTOINCREMENT,file TEXT NOT NULL,position TEXT NOT NULL,page INTEGER NOT NULL,ocr TEXT,job TEXT,started INTEGER);
+            CREATE INDEX by_file ON parts(file,page);
+            CREATE VIRTUAL TABLE terms USING fts5(tokens,tokenize='ascii',content='');
+            """)
+        try old.run("INSERT INTO documents VALUES(?,'扫描.pdf','ocr'),(?,'回归.txt','ready')",[pdf,text])
+        try old.run("INSERT INTO parts(file,position,page,ocr) VALUES(?,'第 1 页',1,'扫描合同'),(?,'第 2 页',2,'')",[pdf,pdf])
+        try old.run("INSERT INTO terms(rowid,tokens) VALUES(1,?)",[MemoFileDB.tokens("扫描合同")])
+        try old.run("INSERT INTO parts(file,position,page,job,started) VALUES(?,'第 3 页',3,'test-job',strftime('%s','now'))",[pdf])
+        for part in try MemoFileParser.read(data,name:"回归.txt") {
+            try old.run("INSERT INTO parts(file,position,page) VALUES(?,?,0)",[text,part.position])
+            let id=String(sqlite3_last_insert_rowid(old.db))
+            try old.run("INSERT INTO terms(rowid,tokens) VALUES(?,?)",[id,MemoFileDB.tokens(part.text)])
+        }
+    }
+    try legacy()
+    let enabled=[text:"回归.txt",pdf:"扫描.pdf"]
+    for pass in 1...2 {
+        let db=try MemoFileDB(store)
+        let scans=try db.search(["扫描合同"],enabled:enabled)
+        let cached=try db.part("1",file:pdf),empty=try db.part("2",file:pdf),job=try db.pending(pdf)
+        precondition(scans.first?["position"]=="第 1 页" && cached.1=="扫描合同" && empty.1=="")
+        precondition(job?.page==3 && job?.job=="test-job")
+        let misses=try db.search(["车辆保险","山川河流"],enabled:enabled)
+        precondition(misses.isEmpty)
+        for (term,num) in [("保险",65),("wn8062",98),("空格分开",64),("河流",33),("险情",15)] {
+            let result=try db.search([term],enabled:enabled)
+            guard let id=result.first?["part"] else {throw VaultFailure.invalid}
+            let raw=try db.part(id,file:text)
+            guard let block=MemoFileLocation.block(raw.0,name:"回归.txt") else {throw VaultFailure.invalid}
+            let match=try MemoFileParser.matchingLine(data,block:block,term:term)
+            precondition(match?.position=="第 \(num) 行" && match?.text==lines[num-1] && raw.1==nil)
+        }
+        try db.statement("SELECT count(*),count(ocr),sum(typeof(file)='integer' AND typeof(position)='integer') FROM parts") { s in
+            let row=try db.step(s)
+            precondition(row && db.column(s,0)=="7" && db.column(s,1)=="2" && db.column(s,2)=="7")
+        }
+        if pass==2 {
+            try db.sync(["file-"+pdf:"扫描.pdf"])
+            let left=try db.search(["保险","扫描合同"],enabled:enabled)
+            precondition(left.count==1 && left.first?["file"]==pdf)
+        }
+    }
+    for label in ["工作表 3 · XFD1048576","工作表 1 · 单元格 7","工作表 9 · AA42"] {
+        precondition(MemoFileLocation.label(MemoFileLocation.pack(label),name:"表.xlsx")==label)
     }
 }

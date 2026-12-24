@@ -885,6 +885,45 @@ class Integration(unittest.TestCase):
             service.assert_called_once_with('restore_legacy_timezone', timezone='Asia/Shanghai')
         self.assertFalse(journal.exists())
 
+    def test_chrome_language_relaunch_prepares_session_restore(self):
+        path = b.CHROME_ROOT / 'Local State'
+        profile = {'show_picker_on_startup': True, 'last_active_profiles': ['Default', 'Profile 1']}
+        original = {'profile': profile, 'was': {'restarted': False, 'other': 1}}
+        expected = {'profile': profile, 'was': {'restarted': True, 'other': 1}}
+        request = {'action': 'chromeLanguage', 'enabled': True}
+        b.put_json(path, original)
+        with patch.object(b, 'chrome_pids', return_value=[]), patch.object(w.settings, 'chrome_language') as change:
+            self.manager.handle(request)
+            self.assertEqual(b.read_json(path, {}), original)
+            self.manager.handle({**request, 'restoreChromeSession': True})
+            self.assertEqual(b.read_json(path, {}), expected)
+            b.put_json(path, original)
+            change.side_effect = RuntimeError('语言设置失败')
+            with self.assertRaisesRegex(RuntimeError, '语言设置失败'):
+                self.manager.handle({**request, 'enabled': False, 'restoreChromeSession': True})
+            self.assertEqual(b.read_json(path, {}), expected)
+
+    def test_chrome_session_restore_leaves_unavailable_state_alone(self):
+        path = b.CHROME_ROOT / 'Local State'
+        with patch.object(b, 'chrome_pids', return_value=[]):
+            w.settings.prepare_chrome_session_restore()
+            self.assertFalse(path.exists())
+            b.write(path, '{broken')
+            w.settings.prepare_chrome_session_restore()
+            self.assertEqual(path.read_text(), '{broken')
+            path.unlink()
+            target = self.root / 'external.json'
+            b.put_json(target, {'was': {'restarted': False}})
+            path.symlink_to(target)
+            w.settings.prepare_chrome_session_restore()
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(b.read_json(target, {}), {'was': {'restarted': False}})
+        path.unlink()
+        b.put_json(path, {'was': {'restarted': False}})
+        with patch.object(b, 'chrome_pids', return_value=[1]):
+            w.settings.prepare_chrome_session_restore()
+        self.assertEqual(b.read_json(path, {}), {'was': {'restarted': False}})
+
     def test_concurrent_channel_reorders_responses(self):
         parent, child = socket.socketpair()
         channel = w.NetworkChannel(child)

@@ -132,6 +132,17 @@ final class Vault {
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true, attributes:[.posixPermissions:0o700])
         try bytes.write(to:file, options:.atomic)
     }
+    private var memoRoot:URL { file.appendingPathExtension("memos") }
+    var hasMemoRecords:Bool {
+        ["content-v2/records","records"].contains { FileManager.default.fileExists(atPath:memoRoot.appendingPathComponent($0).path) }
+    }
+    func memoStorage() throws -> MemoStorage {
+        guard canSave else { throw VaultFailure.notReady }
+        let existing = FileManager.default.fileExists(atPath:file.path) ||
+                       FileManager.default.fileExists(atPath:memoRoot.path)
+        return try MemoStorage(root:memoRoot,secret:key(create:!existing))
+    }
+
     private var materialRoot:URL { file.appendingPathExtension("materials") }
     private var todoRoot:URL { file.appendingPathExtension("todo-materials") }
     // Prepare new/renamed directories before acknowledging a project save.
@@ -206,6 +217,7 @@ final class Vault {
     func cleanup() {
         try? FileManager.default.removeItem(at:file)
         try? FileManager.default.removeItem(at:locationsFile)
+        try? FileManager.default.removeItem(at:memoRoot)
         try? FileManager.default.removeItem(at:materialRoot)
         try? FileManager.default.removeItem(at:todoRoot)
         var result = errSecNotAvailable

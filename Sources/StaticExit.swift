@@ -111,9 +111,6 @@ final class StaticExitBridge {
         var request = data.filter { ["url", "filename", "text", "subscriptionID", "relay", "exit", "chinaDirect", "bypass", "followTimezone", "enabled", "files", "system", "apps"].contains($0.key) }
         request["action"] = action
         if action == "connect" || action == "prewarm" { request["system"] = true }
-        var bytes = try JSONSerialization.data(withJSONObject: request)
-        guard bytes.count < 64 * 1024 * 1024 else { throw StaticExitFailure("静态出口请求过大。") }
-        bytes.append(0x0a)
         let current: StaticExitWorker
         if let worker, worker.process.isRunning {
             current = worker
@@ -131,8 +128,12 @@ final class StaticExitBridge {
             worker = current
         }
         let chrome = action == "chromeLanguage" ? try await quitChromeIfRunning() : nil
+        if chrome != nil { request["restoreChromeSession"] = true }
         let result: Any
         do {
+            var bytes = try JSONSerialization.data(withJSONObject: request)
+            guard bytes.count < 64 * 1024 * 1024 else { throw StaticExitFailure("静态出口请求过大。") }
+            bytes.append(0x0a)
             result = try await exchange(bytes, with: current)
         } catch {
             if let chrome, !(await reopenChrome(chrome)) {
@@ -196,6 +197,7 @@ final class StaticExitBridge {
 
     private func reopenChrome(_ url: URL) async -> Bool {
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
         configuration.arguments = ["--restore-last-session"]
         do {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
