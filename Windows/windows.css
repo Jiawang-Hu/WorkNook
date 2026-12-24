@@ -1,4 +1,32 @@
-:root { font-family:"Segoe UI Variable","Microsoft YaHei UI",sans-serif }
+:root {
+ font-family:"Segoe UI Variable","Microsoft YaHei UI",sans-serif;
+ --line:#e1e8f1;
+ --hover:#eef4fb;
+ --selected:#e1edff;
+ --item-selection:linear-gradient(112deg,#e8f2ff,var(--selected));
+ --lift:0 2px 5px #253b5b0b,0 8px 26px #253b5b0d,inset 0 1px #fff;
+ --library-shadow:var(--lift);
+ --library-background:linear-gradient(135deg,#fff,#f8fafd 75%);
+ --search-background:#fff;
+ --sheet:linear-gradient(125deg,#fff,#fbfcfe 90%);
+ --workspace-background:linear-gradient(125deg,#ffffff85,#f8fbff99),#edf4fc url(horizon.svg) center/100% 100% no-repeat;
+}
+#root {
+ background:radial-gradient(ellipse at 18% 0,#fafcff,transparent 55%),
+  linear-gradient(135deg,#eff4fa,#e9f0f9 65%,#f5f8fc);
+}
+.searchBox { background:#edf2f9 }
+.projectDetail .sheet,.dialog { background:var(--sheet) }
+.projectDetail .sheet { box-shadow:var(--lift) }
+.settingsPanel { background:#f1f5fa }
+.recognitionService { background:#fcfdff;border-color:var(--line) }
+.projectFields { background:#f5f8fc;border-color:var(--line) }
+.projectTodoName.selected { background:var(--item-selection) }
+.treeList>li>.treeHeading { background:#e8f0fb }
+.treeList>li>ul>li:not([data-branch^="todo:"])>.treeHeading { background:#f1f5fb }
+.dashboard .wg-stage { background:linear-gradient(145deg,#f3f7fc,#f9fbfd 52%,#eef4fa) }
+.exitOverview { background:var(--workspace-background) }
+
 #root:not(.compact), #root:not(.compact)+#memoHost { --side:clamp(164px,12.65vw,224px) }
 .sidebar { position:relative;--brandHeight:clamp(62px,5vw,80px) }
 .sidebar .lights { height:var(--brandHeight);padding:0 }

@@ -37,6 +37,7 @@ async function check(){
  await run('note')
  const shadow=$('#memoHost').shadowRoot,q=s=>shadow.querySelector(s)
  expect(q('.lookup kbd')?.textContent==='Ctrl+F','search shortcut')
+ expect(q('#dayPick .lucide-calendar-days')&&getComputedStyle(q('.dayHead'),'::after').backgroundImage.includes('memo-notebook.png'),'desktop daily note header')
  const el=q('#thought')
  el.focus()
  for(const html of ['第一行<br>第二行','第一行<br>','<br>第二行','<br>','']){
